@@ -72,6 +72,24 @@ pub struct DeveloperKey {
     pub kinds: Option<Vec<String>>,
 }
 
+/// Encode a raw Ed25519 public key as 44 characters of standard Base64 with padding.
+pub fn encode_public_key<'buffer>(key: &[u8; 32], buffer: &'buffer mut [u8; 44]) -> &'buffer str {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    for (chunk, output) in key.chunks(3).zip(buffer.chunks_exact_mut(4)) {
+        let mut block = [0; 3];
+        block[..chunk.len()].copy_from_slice(chunk);
+        let value = u32::from_be_bytes([0, block[0], block[1], block[2]]);
+        for (index, byte) in output.iter_mut().enumerate() {
+            *byte = if index <= chunk.len() {
+                ALPHABET[(value >> (18 - 6 * index) & 63) as usize]
+            } else {
+                b'='
+            };
+        }
+    }
+    core::str::from_utf8(buffer).expect("Base64 uses only ASCII")
+}
+
 fn base64_value(byte: u8) -> Option<u8> {
     match byte {
         b'A'..=b'Z' => Some(byte - b'A'),
@@ -246,6 +264,14 @@ mod tests {
         // The legacy grant covers two-component identifiers only.
         assert!(!key.authorizes("xila.tools.clock", None));
         assert!(!key.authorizes("example.xila.weather", None));
+    }
+
+    #[test]
+    fn encodes_the_published_xila_key_in_canonical_form() {
+        let developer = decode_developer_key(XILA.as_bytes()).unwrap();
+        let key = developer.public_key_bytes().unwrap();
+        let mut buffer = [0; 44];
+        assert_eq!(encode_public_key(&key, &mut buffer), developer.public_key);
     }
 
     fn namespace(keys: &[&str]) -> Namespace {

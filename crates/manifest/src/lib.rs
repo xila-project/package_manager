@@ -20,7 +20,7 @@ pub use developer::{
     encode_developer,
 };
 pub use developer_key::{
-    DEVELOPER_KEY_SCHEMA_URL, DeveloperKey, PackageKind, decode_developer_key,
+    DEVELOPER_KEY_SCHEMA_URL, DeveloperKey, PackageKind, decode_developer_key, encode_public_key,
 };
 pub use metadata::Metadata;
 use miniserde::{Deserialize, Serialize};

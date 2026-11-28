@@ -1,5 +1,6 @@
 use std::{fs, process::Command};
 use tempfile::tempdir;
+use xila_package_manifest::encode_public_key;
 
 #[test]
 fn command_generates_updates_and_packs() {
@@ -461,23 +462,6 @@ fn registry_entry_is_generated_from_and_checked_against_a_signed_bundle() {
     ]));
 }
 
-fn base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut output = String::new();
-    for chunk in bytes.chunks(3) {
-        let value =
-            chunk.iter().fold(0u32, |acc, &b| (acc << 8) | u32::from(b)) << (8 * (3 - chunk.len()));
-        for index in 0..4 {
-            output.push(if index <= chunk.len() {
-                TABLE[((value >> (18 - 6 * index)) & 63) as usize] as char
-            } else {
-                '='
-            });
-        }
-    }
-    output
-}
-
 #[test]
 fn registry_check_validates_keys_placement_and_archives() {
     let temp = tempdir().unwrap();
@@ -521,7 +505,10 @@ fn registry_check_validates_keys_placement_and_archives() {
     let key = |namespaces: &str| {
         format!(
             r#"{{"id":"xila","author":"Xila Project","algorithm":"ed25519","public_key":"{}","openssh":null,"namespaces":[{namespaces}]}}"#,
-            base64(&fs::read(path("dev.pub")).unwrap())
+            encode_public_key(
+                &fs::read(path("dev.pub")).unwrap().try_into().unwrap(),
+                &mut [0; 44]
+            )
         )
     };
     let key_file = registry.join("keys/developers/xila.json");
@@ -621,8 +608,14 @@ fn registry_init_creates_a_registry_that_signs_and_verifies_end_to_end() {
     assert!(temp.path().join("registry/keys/developers").is_dir());
     assert!(temp.path().join("registry/packages").is_dir());
     let root = fs::read_to_string(path("registry/root.json")).unwrap();
-    let repository_public = fs::read(path("private/repository.pub")).unwrap();
-    assert!(root.contains(&base64(&repository_public)), "{root}");
+    let repository_public = fs::read(path("private/repository.pub"))
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert!(
+        root.contains(encode_public_key(&repository_public, &mut [0; 44])),
+        "{root}"
+    );
     assert!(root.contains(r#""id":"repository""#), "{root}");
     #[cfg(unix)]
     {
@@ -647,7 +640,7 @@ fn registry_init_creates_a_registry_that_signs_and_verifies_end_to_end() {
         path("registry/keys/developers/tester.json"),
         format!(
             r#"{{"id":"tester","author":"Tester","algorithm":"ed25519","public_key":"{}","openssh":null}}"#,
-            base64(&fs::read(path("dev.pub")).unwrap())
+            encode_public_key(&fs::read(path("dev.pub")).unwrap().try_into().unwrap(), &mut [0; 44])
         ),
     )
     .unwrap();

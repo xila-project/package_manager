@@ -19,8 +19,8 @@ use xila_package_manifest::{
     INDEX_SCHEMA_URL, Index, IndexFile, Manifest, NAMESPACE_DOMAIN, NAMESPACES_DIRECTORY, NamedKey,
     Namespace, PackageKind, ROOT_DOMAIN, ROOT_PATH, ROOT_SCHEMA_URL, RegistryEntry, Root,
     SIGNATURE_SUFFIX, TRUST_FORMAT_VERSION, decode_developer_key, decode_namespace,
-    decode_registry_entry, encode_index, encode_registry_entry, encode_root, is_legacy_identifier,
-    namespace_covers, namespace_path, signed_message,
+    decode_registry_entry, encode_index, encode_public_key, encode_registry_entry, encode_root,
+    is_legacy_identifier, namespace_covers, namespace_path, signed_message,
 };
 use xila_package_verification::PublicKey;
 
@@ -319,24 +319,6 @@ fn read_raw_public_key(path: &Path) -> Result<[u8; 32]> {
         .map_err(|_| invalid("public key must be exactly 32 raw bytes"))?)
 }
 
-fn base64(bytes: &[u8; 32]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut output = String::with_capacity(44);
-    for chunk in bytes.chunks(3) {
-        let mut block = [0u8; 3];
-        block[..chunk.len()].copy_from_slice(chunk);
-        let value = u32::from_be_bytes([0, block[0], block[1], block[2]]);
-        for index in 0..4 {
-            output.push(if index <= chunk.len() {
-                TABLE[(value >> (18 - 6 * index) & 63) as usize] as char
-            } else {
-                '='
-            });
-        }
-    }
-    output
-}
-
 fn signature_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(SIGNATURE_SUFFIX);
@@ -382,11 +364,16 @@ pub fn root(
         version,
         root_keys: vec![NamedKey {
             id: root_id.into(),
-            public_key: base64(&root_key.verifying_key().to_bytes()),
+            public_key: encode_public_key(&root_key.verifying_key().to_bytes(), &mut [0; 44])
+                .into(),
         }],
         repository_keys: vec![NamedKey {
             id: repository_id.into(),
-            public_key: base64(&read_raw_public_key(repository_public_key)?),
+            public_key: encode_public_key(
+                &read_raw_public_key(repository_public_key)?,
+                &mut [0; 44],
+            )
+            .into(),
         }],
     };
     let text = encode_root(&root).map_err(|_| {
@@ -442,7 +429,8 @@ fn write_signed_site(
     let trusted = TrustedRoot::bootstrap(&root_bytes, &root_signature, &pinned, 0)
         .map_err(|error| invalid(&format!("{ROOT_PATH}: {error}")))?;
     let key = crate::key::read_seed(repository_seed)?;
-    let public = base64(&key.verifying_key().to_bytes());
+    let mut buffer = [0; 44];
+    let public = encode_public_key(&key.verifying_key().to_bytes(), &mut buffer);
     if !trusted
         .root()
         .repository_keys
