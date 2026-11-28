@@ -1473,8 +1473,8 @@ mod tests {
         use ed25519_dalek::{Signer, SigningKey};
         use xila_package_manifest::{
             ENTRY_DOMAIN, INDEX_FORMAT_VERSION, INDEX_SCHEMA_URL, IndexFile, NamedKey, ROOT_DOMAIN,
-            ROOT_SCHEMA_URL, Root, TRUST_FORMAT_VERSION, encode_public_key, encode_registry_entry,
-            encode_root, signed_message,
+            ROOT_SCHEMA_URL, Root, encode_public_key, encode_registry_entry, encode_root,
+            signed_message,
         };
         use xila_package_verification::Sha256Verifier;
 
