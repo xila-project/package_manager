@@ -72,6 +72,7 @@ let manifest = Manifest {
         license: "MIT".into(),
         source: "https://github.com/example/weather".into(),
         homepage: None,
+        author: Some("Example Weather".into()),
     }),
 };
 let json = encode(&manifest).unwrap();
@@ -103,3 +104,8 @@ See [the format discussion](https://github.com/xila-project/core/issues/402).
 - [0014. Use reverse-DNS identifiers with signed namespace files](../../documentation/decisions/0014-reverse-dns-identifiers-and-namespace-files.md)
 - [0015. Check native target compatibility by architecture rules](../../documentation/decisions/0015-native-target-compatibility.md)
 - [0017. Keep version 1 packages uncompressed and defer per-file LZ4](../../documentation/decisions/0017-uncompressed-v1-and-deferred-lz4.md)
+
+Registry entries pin a package signing key and generation. Rotation records
+bind the next generation and both keys to the package identifier. The
+installed origin stores the verified generation for subsequent upgrades.
+See the [registry trust model](../../documentation/registry-trust.md).
