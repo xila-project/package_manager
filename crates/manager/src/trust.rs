@@ -310,7 +310,7 @@ mod tests {
     use ed25519_dalek::{Signer, SigningKey};
     use xila_package_manifest::{
         Archive, INDEX_SCHEMA_URL, IndexFile, ROOT_SCHEMA_URL, TRUST_FORMAT_VERSION, encode_index,
-        encode_registry_entry, encode_root,
+        encode_public_key, encode_registry_entry, encode_root,
     };
 
     const DEVELOPER: &str = r#"{"id":"xila","author":"Xila Project","algorithm":"ed25519","public_key":"6D1cvlGzCAITQrmkWjJgn97DW1s6p3zvDNe8a87pcbc=","openssh":null,"namespaces":["xila"]}"#;
@@ -320,29 +320,10 @@ mod tests {
         SigningKey::from_bytes(&[seed; 32])
     }
 
-    fn base64(bytes: &[u8; 32]) -> String {
-        const TABLE: &[u8; 64] =
-            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let mut output = String::new();
-        for chunk in bytes.chunks(3) {
-            let mut block = [0u8; 3];
-            block[..chunk.len()].copy_from_slice(chunk);
-            let value = u32::from_be_bytes([0, block[0], block[1], block[2]]);
-            for index in 0..4 {
-                if index <= chunk.len() {
-                    output.push(TABLE[(value >> (18 - 6 * index) & 63) as usize] as char);
-                } else {
-                    output.push('=');
-                }
-            }
-        }
-        output
-    }
-
     fn named(id: &str, key: &SigningKey) -> NamedKey {
         NamedKey {
             id: id.into(),
-            public_key: base64(&key.verifying_key().to_bytes()),
+            public_key: encode_public_key(&key.verifying_key().to_bytes(), &mut [0; 44]).into(),
         }
     }
 

@@ -13,7 +13,8 @@ use xila_package_manifest::{
     NAMESPACE_DOMAIN, NAMESPACE_FORMAT_VERSION, NAMESPACE_SCHEMA_URL, NamedKey, Namespace,
     NamespaceOwner, REGISTRY_ENTRY_SCHEMA_URL, REGISTRY_FORMAT_VERSION, ROOT_DOMAIN,
     ROOT_SCHEMA_URL, RegistryEntry, Root, SCHEMA_URL, TRUST_FORMAT_VERSION, XilaVersion,
-    encode_index, encode_namespace, encode_registry_entry, encode_root, signed_message,
+    encode_index, encode_namespace, encode_public_key, encode_registry_entry, encode_root,
+    signed_message,
 };
 use xila_package_verification::{PublicKey, Sha256Verifier};
 use xila_package_writer::{SourceFile, write_package};
@@ -49,30 +50,6 @@ fn write(directory: &Path, name: &str, bytes: &[u8]) {
     std::fs::write(directory.join(name), bytes).unwrap();
 }
 
-/// Canonical base64 (with padding) of a 32-byte key, as used in key files.
-fn base64_key(bytes: &[u8; 32]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut output = String::with_capacity(44);
-    for chunk in bytes.chunks(3) {
-        let mut block = [0_u8; 3];
-        block[..chunk.len()].copy_from_slice(chunk);
-        let value = u32::from_be_bytes([0, block[0], block[1], block[2]]);
-        output.push(TABLE[(value >> 18) as usize & 63] as char);
-        output.push(TABLE[(value >> 12) as usize & 63] as char);
-        output.push(if chunk.len() > 1 {
-            TABLE[(value >> 6) as usize & 63] as char
-        } else {
-            '='
-        });
-        output.push(if chunk.len() > 2 {
-            TABLE[value as usize & 63] as char
-        } else {
-            '='
-        });
-    }
-    output
-}
-
 fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256Verifier::new();
     hasher.update(bytes).unwrap();
@@ -96,11 +73,13 @@ fn trust_chain_seed() -> Vec<u8> {
         version: 1,
         root_keys: vec![NamedKey {
             id: "root-next".into(),
-            public_key: base64_key(&root_key.verifying_key().to_bytes()),
+            public_key: encode_public_key(&root_key.verifying_key().to_bytes(), &mut [0; 44])
+                .into(),
         }],
         repository_keys: vec![NamedKey {
             id: "repository".into(),
-            public_key: base64_key(&repository_key.verifying_key().to_bytes()),
+            public_key: encode_public_key(&repository_key.verifying_key().to_bytes(), &mut [0; 44])
+                .into(),
         }],
     };
     let root_bytes = encode_root(&root).unwrap();
@@ -111,7 +90,8 @@ fn trust_chain_seed() -> Vec<u8> {
         id: "xila".into(),
         author: "Xila Project".into(),
         algorithm: "ed25519".into(),
-        public_key: base64_key(&developer_key.verifying_key().to_bytes()),
+        public_key: encode_public_key(&developer_key.verifying_key().to_bytes(), &mut [0; 44])
+            .into(),
         openssh: None,
         namespaces: Some(vec!["xila".into()]),
         kinds: Some(vec!["wasm".into(), "native".into()]),
