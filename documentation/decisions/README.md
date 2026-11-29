@@ -1,0 +1,24 @@
+# Design decisions
+
+This folder holds the Architecture Decision Records (ADR) of this repository. Each record is one Markdown file named `NNNN-short-title.md`, where `NNNN` is a four-digit number in date order inside this repository. A record states one design decision, the context, the reasons, the impact on the design priorities (RAM, flash memory, CPU time, security and stability, maintainability), the rejected alternatives and the consequences. Records are written in ASD-STE100 Simplified Technical English: one idea per sentence, short active sentences, present tense, the same term for the same concept, no em or en dashes. A record has `Source: Recorded (link)` when a pull request, issue, commit or document states the decision, or `Source: Inferred` when the code and the history show a deliberate choice without a recorded decision. Never rewrite an accepted record: a change of decision is a new record that supersedes the old one, and the old one gets `Superseded by NNNN`. Read this folder before you change a design that a record covers, and add or supersede a record when you make a design choice.
+
+| Number | Title | Status | Date |
+| ------ | ----- | ------ | ---- |
+| 0001 | Share one no_std verification library | Accepted | 2026-10-26 |
+| 0002 | Use miniserde for JSON, with one owner for the canonical encodings | Accepted | 2026-10-26 |
+| 0003 | Keep the crates private and release the binary with release-plz in git-only mode | Accepted | 2026-10-26 |
+| 0004 | Use a restricted uncompressed USTAR container for .xpk packages | Accepted | 2026-10-28 |
+| 0005 | Keep two manifests and sign the complete file inventory | Accepted | 2026-10-28 |
+| 0006 | Share the no_std inventory, hash and signing code between host and device | Accepted | 2026-10-28 |
+| 0007 | Store executables in executables/ inside a bundle | Accepted | 2026-11-02 |
+| 0008 | Carry the launcher shortcut as an ordinary signed file | Accepted | 2026-11-02 |
+| 0009 | Generate and check registry documents only with xila-package | Accepted | 2026-11-02 |
+| 0010 | Sign packages in CI with a secret-backed Ed25519 key | Accepted | 2026-11-02 |
+| 0011 | Use one signature domain per registry document kind | Accepted | 2026-11-04 |
+| 0012 | Expose the xila-package command line as a library | Accepted | 2026-11-18 |
+| 0013 | Declare the minimum Xila version in packages instead of an ABI number | Accepted | 2026-11-21 |
+| 0014 | Use reverse-DNS identifiers with signed namespace files | Accepted | 2026-11-22 |
+| 0015 | Check native target compatibility by architecture rules | Accepted | 2026-11-22 |
+| 0016 | Use a bounded deterministic planner instead of a SAT solver | Accepted | 2026-11-22 |
+| 0017 | Keep version 1 packages uncompressed and defer per-file LZ4 | Accepted | 2026-11-22 |
+| 0018 | Install packages as crash-consistent journaled transactions | Accepted | 2026-11-22 |

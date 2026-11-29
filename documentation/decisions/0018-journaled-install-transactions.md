@@ -1,0 +1,35 @@
+# 0018. Install packages as crash-consistent journaled transactions
+
+- Status: Accepted
+- Date: 2026-11-22
+- Source: Recorded (https://github.com/xila-project/package_manager/pull/74)
+
+## Context
+
+A package install copies many files. A power cut or a crash in the middle must not leave a half-installed package that the launcher can start, or a package database that disagrees with the file system.
+
+## Decision
+
+Package changes run as transactions journaled in `/configuration/system/packages/transaction.json`. The journal records the intended steps. On start, the device finishes or undoes an interrupted transaction (`package recover`) before any other package operation. Only after the journal commits does the installer activate the new files, and the previous version stays recoverable until the transaction completes. The transaction logic lives in `xila-package-manager` as `no_std` plus `alloc` code so the device and host tests share it.
+
+## Impact on the design priorities
+
+- RAM: the journal is a small bounded record, not a copy of the package. Not measured.
+- Flash memory: one journal file per interrupted operation.
+- CPU time: one extra write and read of the journal per operation. Not measured.
+- Security and stability: a crash never activates unverified or half-written content; this is the stability guarantee that pairs with the fail-closed verification of record 0004.
+- Maintainability: one recovery path for install, upgrade, remove and interrupted downloads.
+
+## Alternatives that were rejected
+
+- Best-effort install with a cleanup on next boot: rejected because it can leave an activated but unverified executable after a crash.
+- A full package database with per-file records: rejected as too large for 256 KB devices; the journal records operations, not file lists.
+
+## Consequences
+
+The installer in the applications repository applies the steps that this library plans. Recovery is idempotent and safe to run at every boot.
+
+## References
+
+- `crates/manager/src/` (transaction module)
+- https://github.com/xila-project/package_manager/pull/74

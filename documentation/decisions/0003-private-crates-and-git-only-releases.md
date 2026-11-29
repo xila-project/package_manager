@@ -1,0 +1,36 @@
+# 0003. Keep the crates private and release the binary with release-plz in git-only mode
+
+- Status: Accepted
+- Date: 2026-10-26
+- Source: Recorded (https://github.com/xila-project/package_manager/pull/10, https://github.com/xila-project/package_manager/pull/17, https://github.com/xila-project/package_manager/blob/main/release-plz.toml, README section "Versioning, GitHub releases and coverage")
+
+## Context
+
+The workspace holds several crates: verification, manifest, bundle, reader, writer, builder and manager. The host executable `xila-package` must be downloadable as a binary. Nothing is released to users yet, and the crates are not ready for crates.io.
+
+## Decision
+
+Every crate is named `xila-package-*` and sets `publish = false`. No crate is sent to crates.io. release-plz runs in `git_only = true` mode and tracks only the native `xila-package-builder` binary. It creates the tag `xila-package-builder-v<version>` and a GitHub Release with archives of the `xila-package` executable for Linux x86_64 and ARM64, macOS ARM64 and Windows x86_64, plus SHA-256 checksums. Releases happen on `main` after the release-plz version bump pull request merges. The very first release needed one explicit manual workflow run with `bootstrap_initial_release=true`, because the initial version already existed and `release_always` is false. Coverage uses `cargo-llvm-cov` pinned in `mise.toml`, uploaded to Codecov.
+
+## Impact on the design priorities
+
+- RAM: no runtime impact.
+- Flash memory: no runtime impact.
+- CPU time: no runtime impact.
+- Security and stability: a committed `Cargo.lock` makes CI and the published binaries reproducible. The bootstrap flag refuses to run twice, so the first tag is never republished.
+- Maintainability: one release flow for the whole workspace; per-crate tags are not needed before 1.0.
+
+## Alternatives that were rejected
+
+- Publishing the library crates to crates.io now: rejected because the formats are experimental and the API is not frozen. Pull request #70 prepares the crates for a later crates.io publication.
+- A hand-written release script per platform: rejected in favor of release-plz plus one workflow.
+
+## Consequences
+
+Consumers pin this repository by Git commit or branch. The builder release v0.5.0 is the reference binary for registry validation (see the registry repository).
+
+## References
+
+- `release-plz.toml`
+- `.github/workflows/release.yml`
+- README section "Versioning, GitHub releases and coverage"
