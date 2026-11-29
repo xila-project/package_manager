@@ -19,7 +19,7 @@ All JSON in this repository uses `miniserde`, with `no_std` plus `alloc`. No `se
 - RAM: `miniserde` streams values and keeps no document tree larger than the decoded structure. The manifest stays bounded at 64 KiB raw and 128 inventory entries.
 - Flash memory: one JSON parser instead of two. Not measured separately.
 - CPU time: not measured.
-- Security and stability: one strict decoder for signed bytes removes the risk of two parsers disagreeing on the same document. The strict digest and key decoders reject noncanonical input.
+- Security and stability: one strict decoder for signed bytes removes the risk of two parsers disagreeing on the same document. The strict digest and key decoders reject noncanonical input. Fuzzing of every parser of this repository (package_manager#91 and #92, 2026-11-27, about 200 million executions, no crash after the fix) found one unbounded allocation: deeply nested JSON allocates about 40 bytes per input byte, so a 1 MiB index.json at the size cap allocated 40.3 MB and would abort a no_std device on allocation failure. Every decode entry point now rejects nesting deeper than 64 levels before parsing.
 - Maintainability: one place defines what the bytes of a document are. A signature therefore covers exactly one byte string.
 
 ## Alternatives that were rejected
@@ -36,3 +36,5 @@ All JSON in this repository uses `miniserde`, with `no_std` plus `alloc`. No `se
 - `crates/manifest/src/lib.rs`
 - `crates/bundle/src/lib.rs`
 - README section "Portable logic reused by Xila"
+- [Fuzz the package and registry parsers](https://github.com/xila-project/package_manager/issues/91).
+- [test(fuzz): fuzz the package and registry parsers](https://github.com/xila-project/package_manager/pull/92).
