@@ -101,21 +101,19 @@ fn base64_value(byte: u8) -> Option<u8> {
     }
 }
 
-/// Decode the canonical 44-character base64 form of 32 bytes.
+/// Decode the canonical 44-character base64 form of 32 bytes. A 32-byte key
+/// pads to exactly one `=` at the end; padding anywhere else is rejected, so
+/// a key has a single accepted text representation.
 pub(crate) fn decode_key(encoded: &str) -> Option<[u8; 32]> {
     let bytes = encoded.as_bytes();
-    if bytes.len() != 44 || bytes[43] != b'=' {
+    if bytes.len() != 44 || bytes[43] != b'=' || bytes[..43].contains(&b'=') {
         return None;
     }
     let mut output = [0u8; 33];
     for (chunk, out) in bytes[..44].chunks(4).zip(output.chunks_mut(3)) {
         let mut accumulator = 0u32;
-        for (index, &byte) in chunk.iter().enumerate() {
-            let value = if byte == b'=' && index == 3 {
-                0
-            } else {
-                base64_value(byte)?
-            };
+        for &byte in chunk.iter() {
+            let value = if byte == b'=' { 0 } else { base64_value(byte)? };
             accumulator = (accumulator << 6) | u32::from(value);
         }
         out.copy_from_slice(&accumulator.to_be_bytes()[1..]);
@@ -427,6 +425,16 @@ mod tests {
             |k: &mut DeveloperKey| {
                 k.public_key = "6D1cvlGzCAITQrmkWjJgn97DW1s6p3zvDNe8a87pcb!=".into()
             },
+            // Padding is only valid as the very last character.
+            |k: &mut DeveloperKey| {
+                k.public_key = "6D1cvlGzCAITQrmkWjJgn97DW1s6p3zvDNe8a87pcb==".into()
+            },
+            |k: &mut DeveloperKey| {
+                k.public_key = "6D1cvlG=CAITQrmkWjJgn97DW1s6p3zvDNe8a87pcbc=".into()
+            },
+            |k: &mut DeveloperKey| {
+                k.public_key = "=D1cvlGzCAITQrmkWjJgn97DW1s6p3zvDNe8a87pcbc=".into()
+            },
             |k: &mut DeveloperKey| k.namespaces = Some(Vec::new()),
             |k: &mut DeveloperKey| k.namespaces = Some(alloc::vec!["Xila".into()]),
             |k: &mut DeveloperKey| k.namespaces = Some(alloc::vec!["example.xila".into()]),
@@ -442,5 +450,29 @@ mod tests {
             change(&mut key);
             assert_eq!(key.validate(), Err(Error::InvalidDeveloperKey));
         }
+    }
+
+    #[test]
+    fn rejects_base64_padding_anywhere_but_the_last_byte() {
+        let developer = decode_developer_key(XILA.as_bytes()).unwrap();
+        let mut buffer = [0; 44];
+        let canonical = encode_public_key(&developer.public_key_bytes().unwrap(), &mut buffer);
+        // Every `=` before the final padding character gives the same key a
+        // second text representation; all of them must be rejected.
+        for position in 0..43 {
+            let mut padded = String::from(canonical);
+            padded.replace_range(position..position + 1, "=");
+            let json = XILA.replace(canonical, &padded);
+            assert_eq!(
+                decode_developer_key(json.as_bytes()),
+                Err(Error::InvalidDeveloperKey),
+                "padding at byte {position} must be rejected"
+            );
+        }
+        // The canonical form itself still decodes.
+        assert_eq!(
+            decode_developer_key(XILA.as_bytes()).as_ref(),
+            Ok(&developer)
+        );
     }
 }

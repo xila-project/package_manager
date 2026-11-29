@@ -394,6 +394,14 @@ mod tests {
             |r: &mut Root| r.repository_keys.clear(),
             |r: &mut Root| r.repository_keys[0].public_key = KEY_A.into(),
             |r: &mut Root| r.root_keys[0].public_key = "AAAA".into(),
+            // Padding inside the base64 key, not only at the end.
+            |r: &mut Root| {
+                r.root_keys[0].public_key = "6D1cvlG=CAITQrmkWjJgn97DW1s6p3zvDNe8a87pcbc=".into()
+            },
+            |r: &mut Root| {
+                r.repository_keys[0].public_key =
+                    "11qYAYK=CrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=".into()
+            },
             |r: &mut Root| r.root_keys[0].id = "Root".into(),
             |r: &mut Root| {
                 let key = r.repository_keys[0].clone();
@@ -407,6 +415,24 @@ mod tests {
         let mut value = root();
         value.format_version = 2;
         assert_eq!(value.validate(), Err(Error::UnsupportedVersion));
+    }
+
+    #[test]
+    fn rejects_interior_padding_in_keys_through_decode_root() {
+        let encoded = encode_root(&root()).unwrap();
+        for key in [KEY_A, KEY_B] {
+            for position in 0..43 {
+                let mut padded = String::from(key);
+                padded.replace_range(position..position + 1, "=");
+                let json = encoded.replace(key, &padded);
+                assert_eq!(
+                    decode_root(json.as_bytes()),
+                    Err(Error::InvalidRoot),
+                    "padding at byte {position} of {key} must be rejected"
+                );
+            }
+        }
+        assert_eq!(decode_root(encoded.as_bytes()).as_ref(), Ok(&root()));
     }
 
     #[test]

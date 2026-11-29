@@ -323,6 +323,26 @@ mod tests {
     }
 
     #[test]
+    fn rejects_interior_padding_in_the_root_key_through_decode_repository() {
+        let repository = Repository::new("xila", "https://registry.xila.dev", KEY).unwrap();
+        let encoded = encode_repository(&repository).unwrap();
+        for position in 0..43 {
+            let mut padded = String::from(KEY);
+            padded.replace_range(position..position + 1, "=");
+            let json = encoded.replace(KEY, &padded);
+            assert_eq!(
+                decode_repository(json.as_bytes()),
+                Err(Error::InvalidRepository),
+                "padding at byte {position} must be rejected"
+            );
+        }
+        assert_eq!(
+            decode_repository(encoded.as_bytes()).as_ref(),
+            Ok(&repository)
+        );
+    }
+
+    #[test]
     fn origin_round_trips() {
         let origin = Origin {
             schema: Some(ORIGIN_SCHEMA_URL.into()),
