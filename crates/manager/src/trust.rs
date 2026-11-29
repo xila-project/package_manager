@@ -454,6 +454,34 @@ mod tests {
     }
 
     #[test]
+    fn oversized_documents_are_rejected_before_signature_checks() {
+        let trusted = trusted();
+        let big = vec![b' '; manifest::MAX_MANIFEST_BYTES + 1];
+        let pinned = [key(1).verifying_key().to_bytes()];
+        assert_eq!(
+            TrustedRoot::bootstrap(&big, &[0; 64], &pinned, 0).err(),
+            Some(Error::Metadata(manifest::Error::TooLarge))
+        );
+        assert_eq!(
+            trusted.update(&big, &[0; 64]).err(),
+            Some(Error::Metadata(manifest::Error::TooLarge))
+        );
+        assert_eq!(
+            trusted.verify_entry(&big, &[0; 64]).err(),
+            Some(Error::Metadata(manifest::Error::TooLarge))
+        );
+        let big_index = vec![b' '; manifest::MAX_INDEX_BYTES + 1];
+        assert_eq!(
+            trusted.verify_index(&big_index, &[0; 64], 0, None).err(),
+            Some(Error::Metadata(manifest::Error::TooLarge))
+        );
+        assert_eq!(
+            format!("{}", Error::Unauthorized),
+            "package key is invalid or is not authorized by the installed key"
+        );
+    }
+
+    #[test]
     fn root_rotation_needs_the_previous_root_key_and_a_higher_version() {
         let trusted = trusted();
         // Rotate both keys: version 2 signed by the old root key.

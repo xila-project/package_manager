@@ -557,3 +557,38 @@ pub async fn recover<S: Storage>(
     }
     Ok(recovery)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use xila_package_manifest::PackageKey;
+
+    fn origin(name: &str, version: &str) -> Origin {
+        Origin {
+            schema: None,
+            format_version: manifest::ORIGIN_FORMAT_VERSION,
+            repository: Some("xila".into()),
+            name: name.into(),
+            version: version.into(),
+            archive_sha256: "a".repeat(64),
+            package_key: Some(PackageKey::new(1, &[42; 32]).unwrap()),
+        }
+    }
+
+    #[test]
+    fn upgrades_require_the_same_identifier_and_report_key_failures() {
+        let installed = origin("dev.xila.clock", "0.1.0");
+        let offered = origin("dev.xila.other", "0.2.0");
+        assert_eq!(
+            check_upgrade::<core::convert::Infallible>(Some(&installed), &offered, &[]),
+            Err(Error::Record(manifest::Error::InvalidIdentifier))
+        );
+        assert_eq!(
+            format!(
+                "{}",
+                Error::<core::convert::Infallible>::PackageKey(crate::trust::Error::Unauthorized)
+            ),
+            "package key continuity failed: package key is invalid or is not authorized by the installed key"
+        );
+    }
+}

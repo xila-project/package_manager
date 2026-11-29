@@ -179,4 +179,13 @@ mod tests {
         assert!(!domain.matches("io.github.alice"));
         assert!(!valid_identifier("xila.clock"));
     }
+
+    #[test]
+    fn unknown_owner_kinds_never_match() {
+        let owner = NamespaceOwner {
+            kind: "email".into(),
+            name: "xila.example".into(),
+        };
+        assert!(!owner.matches("example.xila"));
+    }
 }

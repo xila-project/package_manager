@@ -353,6 +353,22 @@ mod tests {
     }
 
     #[test]
+    fn repository_origins_require_the_verified_package_key() {
+        let mut origin = Origin {
+            schema: None,
+            format_version: ORIGIN_FORMAT_VERSION,
+            repository: Some("xila".into()),
+            name: "dev.xila.clock".into(),
+            version: "0.1.0".into(),
+            archive_sha256: "a".repeat(64),
+            package_key: None,
+        };
+        assert_eq!(origin.validate(), Err(Error::InvalidPackageKey));
+        origin.package_key = Some(crate::PackageKey::new(1, &[42; 32]).unwrap());
+        assert_eq!(origin.validate(), Ok(()));
+    }
+
+    #[test]
     fn semantic_versions_order_like_semver() {
         let ordered = [
             "0.9.0",

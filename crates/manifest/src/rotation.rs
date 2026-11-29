@@ -101,3 +101,61 @@ pub fn encode_rotation(rotation: &Rotation) -> Result<String, Error> {
     rotation.validate()?;
     Ok(miniserde::json::to_string(rotation))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    fn rotation() -> Rotation {
+        Rotation {
+            schema: Some(ROTATION_SCHEMA_URL.into()),
+            format_version: ROTATION_FORMAT_VERSION,
+            name: "dev.xila.clock".into(),
+            generation: 2,
+            previous_key: encode_public_key(&[1; 32], &mut [0; 44]).into(),
+            new_key: encode_public_key(&[2; 32], &mut [0; 44]).into(),
+        }
+    }
+
+    #[test]
+    fn package_keys_validate_their_generation_and_encoding() {
+        let mut pin = PackageKey::new(1, &[7; 32]).unwrap();
+        assert_eq!(pin.validate(), Ok(()));
+        for generation in [0, MAX_KEY_GENERATION + 1] {
+            pin.generation = generation;
+            assert_eq!(pin.validate(), Err(Error::InvalidPackageKey));
+        }
+        pin.generation = MAX_KEY_GENERATION;
+        pin.public_key = "too short".into();
+        assert_eq!(pin.validate(), Err(Error::InvalidPackageKey));
+    }
+
+    #[test]
+    fn rotations_validate_schema_version_name_and_keys() {
+        let mut record = rotation();
+        assert_eq!(record.validate(), Ok(()));
+        record.schema = Some("https://example.invalid/schema.json".into());
+        assert_eq!(record.validate(), Err(Error::InvalidSchema));
+        record.schema = None;
+        record.format_version += 1;
+        assert_eq!(record.validate(), Err(Error::UnsupportedVersion));
+        record.format_version = ROTATION_FORMAT_VERSION;
+        record.generation = 1;
+        assert_eq!(record.validate(), Err(Error::InvalidRotation));
+        record.generation = 2;
+        record.name = "xila".into();
+        assert_eq!(record.validate(), Err(Error::InvalidRotation));
+        record.name = "dev.xila.clock".into();
+        record.new_key = record.previous_key.clone();
+        assert_eq!(record.validate(), Err(Error::InvalidRotation));
+    }
+
+    #[test]
+    fn decode_rotation_rejects_oversized_documents() {
+        assert_eq!(
+            decode_rotation(&vec![b' '; MAX_ROTATION_BYTES + 1]),
+            Err(Error::TooLarge)
+        );
+    }
+}
