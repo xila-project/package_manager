@@ -27,6 +27,7 @@ A `.xpk` file is a restricted, uncompressed USTAR archive. The first entry is `.
 - CPIO, SWUpdate, APK, IPK and custom framing: rejected because restricted USTAR is simple, deterministic and verifiable block by block.
 - Buffering the whole archive in memory: rejected; it does not fit on 256 KB devices.
 - Per-file compression: deferred, see record 0017.
+- A custom XPK framing: measured in the earlier monorepository on a synthetic corpus at about 1 percent smaller than ustar, but rejected because the evidence was not enough to own a permanent proprietary format; CPIO `newc` stayed a candidate (core commit 78d90bf6, `docs/packages/container-format-evaluation.md`, 2026-10-20). The original design proposal in closed pull request #1 reached the same profile: restricted USTAR, manifest first, detached Ed25519 signature second.
 
 ## Consequences
 
@@ -37,3 +38,5 @@ The version 1 manifest and its limits (64 KiB, 128 files) are part of the format
 - `crates/reader`, `crates/writer`
 - `docs/package-container-proposal.md`
 - https://github.com/xila-project/package_manager/issues/27
+- https://github.com/xila-project/package_manager/pull/1
+- https://github.com/xila-project/core/blob/78d90bf6/docs/packages/container-format-evaluation.md
