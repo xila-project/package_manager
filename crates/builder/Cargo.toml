@@ -29,5 +29,5 @@ getrandom = "0.4"
 # Whole-archive digests for registry entries; already in the lock graph.
 sha2 = { version = "0.11", default-features = false }
 
-[dev-dependencies]
+miniserde = "0.1"
 tempfile = "3"

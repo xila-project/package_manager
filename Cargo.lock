@@ -421,6 +421,7 @@ dependencies = [
  "getargs",
  "getargs-derive",
  "getrandom",
+ "miniserde",
  "sha2",
  "tempfile",
  "xila-package-bundle",

@@ -22,3 +22,4 @@ This folder holds the decision records of this repository. Each record is one Ma
 | 0016   | Use a bounded deterministic planner instead of a SAT solver                      | Accepted | 2026-11-22 |
 | 0017   | Keep version 1 packages uncompressed and defer per-file LZ4                      | Accepted | 2026-11-22 |
 | 0018   | Install packages as crash-consistent journaled transactions                      | Accepted | 2026-11-22 |
+| 0019   | Build project packages with the language toolchain                              | Accepted | 2026-11-29 |

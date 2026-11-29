@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/developer-manifest.schema.json",
   "title": "Xila developer manifest (experimental version 2)",
-  "description": "Editable developer configuration for xila-package bundle build. No files, sizes, hashes or signatures are written by developers; they are generated from the payload directory.",
+  "description": "Editable developer configuration for xila-package build and xila-package bundle build. No files, sizes, hashes or signatures are written by developers; they are generated from the payload directory.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -71,6 +71,28 @@
           "$ref": "#/$defs/application"
         }
       ]
+    },
+    "build": {
+      "description": "Optional C project inputs for xila-package build.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "artifact": {
+          "description": "Project-relative path of the executable produced by make or CMake. {target} expands to the selected target.",
+          "$ref": "#/$defs/relativePath"
+        },
+        "shortcuts": {
+          "description": "Project-relative paths of launcher shortcut descriptors. The current builder supports one shortcut.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/relativePath"
+          }
+        },
+        "cmake_toolchain": {
+          "description": "Project-relative CMake toolchain file. {target} expands to the selected target.",
+          "$ref": "#/$defs/relativePath"
+        }
+      }
     },
     "metadata": {
       "description": "Optional descriptive information (summary, license, source, homepage).",

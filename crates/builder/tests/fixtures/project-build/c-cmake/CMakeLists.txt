@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.20)
+project(greeting LANGUAGES C)
+if(NOT GREETING_TOOLCHAIN)
+  message(FATAL_ERROR "The fixture toolchain file is required.")
+endif()
+add_executable(greeting main.c)

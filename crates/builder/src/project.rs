@@ -1,0 +1,354 @@
+//! Build a project with its own toolchain and stage its declared package files.
+
+use std::{
+    ffi::OsString,
+    fs::{self, OpenOptions},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+use miniserde::{
+    Deserialize,
+    json::{self, Array, Number, Object, Value},
+};
+use xila_package_manifest::{
+    DEVELOPER_MANIFEST_FILENAME, DeveloperManifest, EXECUTABLES_DIRECTORY, FORMAT_VERSION,
+    decode_developer, encode_developer, validate_path,
+};
+
+use crate::{Result, bundle, invalid, key, manifest_error};
+
+#[derive(Clone, Copy)]
+enum BuildSystem {
+    Cargo,
+    Make,
+    CMake,
+}
+
+impl BuildSystem {
+    fn detect(root: &Path, requested: Option<&str>) -> Result<Self> {
+        let cargo = root.join("Cargo.toml").is_file();
+        let make = root.join("Makefile").is_file();
+        let cmake = root.join("CMakeLists.txt").is_file();
+        match (requested, cargo, make, cmake) {
+            (Some("make"), _, true, _) | (None, false, true, false) => Ok(Self::Make),
+            (Some("cmake"), _, _, true) | (None, false, false, true) => Ok(Self::CMake),
+            (None, true, _, _) => Ok(Self::Cargo),
+            (None, false, true, true) => {
+                Err(invalid("both Makefile and CMakeLists.txt exist; select --build-system").into())
+            }
+            (None, false, false, false) => {
+                Err(invalid("expected Cargo.toml, Makefile or CMakeLists.txt").into())
+            }
+            (Some("make"), _, false, _) => Err(invalid("make requires a Makefile").into()),
+            (Some("cmake"), _, _, false) => Err(invalid("CMake requires CMakeLists.txt").into()),
+            (Some(_), _, _, _) => Err(invalid("--build-system must be make or cmake").into()),
+        }
+    }
+
+    fn compile(self, root: &Path, target: &str, inputs: &BuildInputs) -> Result<()> {
+        match self {
+            Self::Cargo => {
+                let mut cargo = Command::new("cargo");
+                cargo.args(["build", "--release", "--target", target]);
+                if let Some(features) = &inputs.features
+                    && !features.is_empty()
+                {
+                    cargo.args(["--features", &features.join(",")]);
+                }
+                if let Some(configuration) = &inputs.cargo_configuration {
+                    cargo
+                        .arg("--config")
+                        .arg(project_file(root, configuration)?);
+                }
+                run(&mut cargo, root, target, "cargo build")
+            }
+            Self::Make => run(&mut Command::new("make"), root, target, "make"),
+            Self::CMake => {
+                let directory = root.join("target/xila-package/cmake").join(target);
+                let mut configure = Command::new("cmake");
+                configure
+                    .args(["-S", ".", "-B"])
+                    .arg(&directory)
+                    .arg("-DCMAKE_BUILD_TYPE=Release");
+                if let Some(toolchain) = &inputs.cmake_toolchain {
+                    let mut argument = OsString::from("-DCMAKE_TOOLCHAIN_FILE=");
+                    argument.push(project_file(root, &toolchain.replace("{target}", target))?);
+                    configure.arg(argument);
+                }
+                run(&mut configure, root, target, "CMake configuration")?;
+                run(
+                    Command::new("cmake")
+                        .arg("--build")
+                        .arg(directory)
+                        .args(["--config", "Release"]),
+                    root,
+                    target,
+                    "cmake --build",
+                )
+            }
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+struct BuildInputs {
+    artifact: Option<String>,
+    shortcuts: Option<Vec<String>>,
+    features: Option<Vec<String>>,
+    cargo_configuration: Option<String>,
+    cmake_toolchain: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CargoMetadata {
+    packages: Vec<CargoPackage>,
+}
+
+#[derive(Deserialize)]
+struct CargoPackage {
+    manifest_path: String,
+    metadata: Option<CargoPackageMetadata>,
+}
+
+#[derive(Deserialize)]
+struct CargoPackageMetadata {
+    xila: Option<Object>,
+}
+
+fn cargo_metadata(root: &Path) -> Result<Object> {
+    let manifest_path = root.join("Cargo.toml").canonicalize()?;
+    let output = Command::new("cargo")
+        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .current_dir(root)
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|error| invalid(&format!("could not start cargo metadata: {error}")))?;
+    if !output.status.success() {
+        return Err(invalid(&format!("cargo metadata failed: {}", output.status)).into());
+    }
+    let metadata: CargoMetadata = json::from_str(std::str::from_utf8(&output.stdout)?)
+        .map_err(|_| invalid("invalid cargo metadata output"))?;
+    metadata
+        .packages
+        .into_iter()
+        .find(|package| {
+            Path::new(&package.manifest_path)
+                .canonicalize()
+                .as_ref()
+                .ok()
+                == Some(&manifest_path)
+        })
+        .and_then(|package| package.metadata?.xila)
+        .ok_or_else(|| invalid("Cargo.toml requires [package.metadata.xila]").into())
+}
+
+fn read_metadata(root: &Path, system: BuildSystem) -> Result<(DeveloperManifest, BuildInputs)> {
+    #[derive(Deserialize)]
+    struct CMetadata {
+        build: Option<BuildInputs>,
+    }
+
+    let (manifest, inputs) = match system {
+        BuildSystem::Cargo => {
+            let mut xila = cargo_metadata(root)?;
+            let inputs = json::from_str(&json::to_string(&xila))
+                .map_err(|_| invalid("invalid Cargo package build inputs"))?;
+            xila.insert(
+                "format_version".into(),
+                Value::Number(Number::U64(FORMAT_VERSION.into())),
+            );
+            xila.entry("capabilities".into())
+                .or_insert_with(|| Value::Array(Array::new()));
+            (json::to_string(&xila), inputs)
+        }
+        BuildSystem::Make | BuildSystem::CMake => {
+            let source = fs::read_to_string(root.join(DEVELOPER_MANIFEST_FILENAME))?;
+            let metadata: CMetadata =
+                json::from_str(&source).map_err(|_| invalid("invalid C package build inputs"))?;
+            (source, metadata.build.unwrap_or_default())
+        }
+    };
+    let manifest = decode_developer(manifest.as_bytes())
+        .map_err(|error| manifest_error("invalid project package metadata", error))?;
+    Ok((manifest, inputs))
+}
+
+fn run(command: &mut Command, root: &Path, target: &str, description: &str) -> Result<()> {
+    let status = command
+        .current_dir(root)
+        .env("XILA_PACKAGE_TARGET", target)
+        .status()
+        .map_err(|error| invalid(&format!("could not start {description}: {error}")))?;
+    if !status.success() {
+        return Err(invalid(&format!("{description} failed: {status}")).into());
+    }
+    Ok(())
+}
+
+fn project_file(root: &Path, relative: &str) -> Result<PathBuf> {
+    if relative.contains(':') || validate_path(relative).is_err() {
+        return Err(invalid(&format!("invalid project-relative path: {relative}")).into());
+    }
+    let path = root
+        .join(relative)
+        .canonicalize()
+        .map_err(|error| invalid(&format!("cannot open project file {relative}: {error}")))?;
+    // Build caches can relocate the project's target directory.
+    let in_target = relative.starts_with("target/")
+        && root
+            .join("target")
+            .canonicalize()
+            .is_ok_and(|target| path.starts_with(target));
+    if !(path.starts_with(root) || in_target) || !path.is_file() {
+        return Err(invalid(&format!("expected a file inside the project: {relative}")).into());
+    }
+    Ok(path)
+}
+
+fn stage_file(
+    root: &Path,
+    source: &str,
+    staging: &Path,
+    destination: &str,
+    signing_key: Option<&Path>,
+) -> Result<()> {
+    let source = project_file(root, source)?;
+    if signing_key == Some(source.as_path()) {
+        return Err(invalid("a package file cannot be the signing seed").into());
+    }
+    if destination.contains(':') || validate_path(destination).is_err() {
+        return Err(invalid(&format!("invalid bundle path: {destination}")).into());
+    }
+    let output = staging.join(destination);
+    if let Some(parent) = output.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(output)?;
+    std::io::copy(&mut fs::File::open(source)?, &mut file)?;
+    Ok(())
+}
+
+pub fn build(
+    project_directory: &Path,
+    output: Option<&Path>,
+    signing_key: Option<&Path>,
+    target: Option<&str>,
+    build_system: Option<&str>,
+) -> Result<()> {
+    let root = project_directory.canonicalize()?;
+    let system = BuildSystem::detect(&root, build_system)?;
+    let (mut manifest, inputs) = read_metadata(&root, system)?;
+    if let Some(target) = target {
+        manifest.target = target.into();
+    }
+    let developer_manifest = encode_developer(&manifest)
+        .map_err(|error| manifest_error("invalid project package metadata", error))?;
+
+    let artifact = inputs
+        .artifact
+        .as_deref()
+        .or_else(|| match system {
+            BuildSystem::Cargo => None,
+            _ => manifest
+                .application
+                .as_ref()
+                .map(|application| application.entrypoint.as_str()),
+        })
+        .ok_or_else(|| invalid("project package metadata requires an artifact path"))?
+        .replace("{target}", &manifest.target);
+    let executable = match &manifest.application {
+        Some(application) if !application.entrypoint.starts_with('/') => {
+            application.entrypoint.clone()
+        }
+        _ => {
+            let filename = artifact.rsplit('/').next().unwrap_or_default();
+            format!("{EXECUTABLES_DIRECTORY}/{filename}")
+        }
+    };
+
+    let shortcut = match inputs.shortcuts.as_deref().unwrap_or_default() {
+        [] => root
+            .join("shortcut.json")
+            .is_file()
+            .then_some("shortcut.json"),
+        [shortcut] => Some(shortcut.as_str()),
+        _ => return Err(invalid("the current package format supports one shortcut").into()),
+    };
+
+    let target_directory = root.join("target");
+    fs::create_dir_all(&target_directory)?;
+    let staging_root = target_directory.canonicalize()?.join("xila-package");
+    fs::create_dir_all(&staging_root)?;
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(staging_root.join("project.lock"))?;
+    lock.lock()?;
+
+    let default_output = root
+        .join("target")
+        .join(format!("{}-{}.xpk", manifest.name, manifest.version));
+    let output = output.unwrap_or(&default_output);
+    if output
+        .extension()
+        .is_none_or(|extension| extension != "xpk")
+    {
+        return Err(invalid("package output must have an .xpk extension").into());
+    }
+    if fs::symlink_metadata(output).is_ok() {
+        return Err(invalid("destination already exists; refusing to overwrite").into());
+    }
+    let output_parent = output
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let signing_key = signing_key.map(Path::canonicalize).transpose()?;
+    let signing_key = signing_key.as_deref();
+
+    system.compile(&root, &manifest.target, &inputs)?;
+
+    let staging = tempfile::tempdir_in(staging_root)?;
+    let source = staging.path().join("source");
+    fs::create_dir(&source)?;
+    fs::write(source.join(DEVELOPER_MANIFEST_FILENAME), developer_manifest)?;
+    stage_file(&root, &artifact, &source, &executable, signing_key)?;
+    if let Some(application) = &manifest.application
+        && !application.icon.is_empty()
+    {
+        stage_file(
+            &root,
+            &application.icon,
+            &source,
+            &application.icon,
+            signing_key,
+        )?;
+    }
+    if let Some(shortcut) = shortcut {
+        stage_file(&root, shortcut, &source, "shortcut.json", signing_key)?;
+    }
+
+    let bundle = staging.path().join("package.app");
+    bundle::build(&source, &bundle, signing_key)?;
+    let public_key = signing_key
+        .map(|seed| -> Result<_> {
+            let path = staging.path().join("public.key");
+            key::public(seed, &path)?;
+            Ok(path)
+        })
+        .transpose()?;
+    bundle::verify(&bundle, public_key.as_deref())?;
+
+    // Publish from the destination filesystem. A concurrent build cannot overwrite a package.
+    let archive_directory = tempfile::tempdir_in(output_parent)?;
+    let archive = archive_directory.path().join("package.xpk");
+    bundle::archive(&bundle, &archive)?;
+    tempfile::TempPath::try_from_path(archive)?.persist_noclobber(output)?;
+    println!("{}", output.display());
+    Ok(())
+}

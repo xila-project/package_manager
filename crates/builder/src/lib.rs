@@ -8,6 +8,7 @@
 //! [`execute`] runs it and [`run`] parses and runs raw arguments.
 mod bundle;
 mod key;
+mod project;
 mod registry;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -328,6 +329,23 @@ pub struct CommandLine<'a> {
 /// Subcommands of [`CommandLine`].
 #[derive(Debug, Subcommand)]
 pub enum Command<'a> {
+    /// Build a Cargo or C project and create a verified .xpk archive.
+    Build {
+        /// Project directory containing Cargo.toml or xila-package.json.
+        project_directory: &'a str,
+        /// New .xpk file (default `target/<identifier>-<version>.xpk` in the project).
+        #[arg(long)]
+        output: Option<&'a str>,
+        /// Raw 32-byte Ed25519 seed file. Omit it for an unsigned package.
+        #[arg(long)]
+        signing_key: Option<&'a str>,
+        /// Override the target triple in the project metadata.
+        #[arg(long)]
+        target: Option<&'a str>,
+        /// Select the C build system (make or cmake).
+        #[arg(long)]
+        build_system: Option<&'a str>,
+    },
     /// Generate or update a package manifest.
     Manifest(ManifestCommand<'a>),
     /// Build an unpacked, self-contained application bundle or archive it.
@@ -669,6 +687,19 @@ pub fn run<'a>(arguments: impl Iterator<Item = &'a str>) -> Result<()> {
 /// Run an already parsed command line.
 pub fn execute(command_line: CommandLine<'_>) -> Result<()> {
     match command_line.command {
+        Command::Build {
+            project_directory,
+            output,
+            signing_key,
+            target,
+            build_system,
+        } => project::build(
+            Path::new(project_directory),
+            output.map(Path::new),
+            signing_key.map(Path::new),
+            target,
+            build_system,
+        ),
         Command::Manifest(ManifestCommand { command }) => match command {
             ManifestOperation::Generate {
                 directory,

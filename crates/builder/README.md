@@ -10,7 +10,92 @@ such as the `xila package` subcommand of
 [`xila-project/tools`](https://github.com/xila-project/tools), embed it so that
 they run exactly the same code as `xila-package`.
 
-## Recommended workflow
+## Build from a project
+
+From the project directory, run `xila-package build .`. Use `xila package build .`
+with Xila Tools after its builder dependency includes this command.
+
+The command builds the executable, stages the declared files and verifies the
+bundle and archive. The default output is `target/<identifier>-<version>.xpk`
+in the project. Use `--output <file>.xpk` to select a new file in an existing
+directory. Relative command-line paths use your current directory. The command
+refuses to overwrite an archive. It removes its staging files after each
+build. It creates no registry entry.
+
+Pass `--signing-key <seed>` to sign with a raw 32-byte Ed25519 seed. Generate a
+key pair once with `xila-package key generate <seed> <public-key>`. Copy the
+archive and the public key to the device. In Xila, run
+`package install <archive> --public-key <public-key>`.
+
+Omit the key to build an unsigned archive with a complete SHA-256 inventory.
+For local development, copy it to the device and run
+`package install <archive> --allow-untrusted` in Xila. The installer still
+checks the file hashes.
+
+### Cargo projects
+
+Add package metadata to the application's `Cargo.toml`.
+
+```toml
+[package.metadata.xila]
+name = "example.xila.weather"
+version = "1.0.0"
+target = "wasm32-wasip1"
+xila_version = "0.1"
+artifact = "target/{target}/release/weather.wasm"
+shortcuts = ["launcher/weather.json"]
+
+[package.metadata.xila.application]
+entrypoint = "executables/weather.wasm"
+display_name = "Weather"
+icon = "resources/icon.png"
+show_in_launcher = true
+
+[package.metadata.xila.metadata]
+summary = "Shows the current weather."
+license = "MIT"
+source = "https://github.com/example/weather"
+```
+
+The builder reads the table through `cargo metadata` and runs
+`cargo build --release --target <target>`. Set `artifact` to the project-relative
+path of the executable produced by Cargo. The optional `features` list enables
+Cargo features. The optional `cargo_configuration` path passes a project file
+to Cargo with `--config`. An omitted `application` table builds a standalone package.
+
+### C projects
+
+Place `xila-package.json` next to the Makefile or CMakeLists.txt. Use the
+[developer manifest schema](../../schemas/developer-manifest.schema.json)
+and set `build.artifact` to the project-relative path of the executable. If
+`build.artifact` is omitted, the builder uses `application.entrypoint`.
+
+The command runs `make` if it finds a Makefile. For CMake it configures
+`target/xila-package/cmake/{target}/` with the Release configuration and runs
+`cmake --build`. Set `build.cmake_toolchain` to pass a project-relative toolchain
+file to CMake. Use `--build-system make` or `--build-system cmake` if both files
+are present or to select a C build in a project with a Cargo manifest.
+
+For both languages, `--target <triple>` overrides the target in the metadata
+and substitutes `{target}` in the artifact and CMake toolchain paths. The C
+build also receives the triple in the `XILA_PACKAGE_TARGET` environment variable.
+Configure the C build to produce an executable for that target.
+
+### Package contents
+
+The builder copies the executable to `application.entrypoint` when it is
+bundle-relative. For a standalone package or a system entrypoint, it places the
+executable under `executables/` using the artifact's filename. If
+`application.icon` is set, the builder copies the file at that project-relative
+path to the same path in the bundle.
+
+Set `shortcuts` in the Cargo metadata or `build.shortcuts` in the C manifest to
+list project-relative [launcher descriptors](https://github.com/xila-project/applications/blob/main/schemas/shell-shortcut.schema.json).
+The current format supports one shortcut. The builder stages it at
+`shortcut.json` and includes it in the file inventory. An empty or omitted list
+uses `shortcut.json` at the project root if it exists.
+
+## Build from an existing bundle source directory
 
 ### 1. Initialize the developer source directory
 
