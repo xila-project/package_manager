@@ -183,13 +183,13 @@ publisher listed in the namespace file covering its identifier (for a legacy
 `kinds` contain the package's kind (`wasm` for `wasm32-*` and `wasm64-*`
 targets, `native` for every other target; a key without `kinds` may publish
 Wasm only). See
-[identifiers and namespaces](../../docs/registry-trust.md#identifiers-and-namespaces). `--archives` takes the downloaded `.xpk` files, named after
+[identifiers and namespaces](../../documentation/registry-trust.md#identifiers-and-namespaces). `--archives` takes the downloaded `.xpk` files, named after
 their URLs; the command itself never accesses the network.
 
 ### 5. Sign the registry (registry maintainers)
 
 Devices pin a **root** key and trust nothing else; see
-[registry-trust.md](../../docs/registry-trust.md) for the model and file formats.
+[registry-trust.md](../../documentation/registry-trust.md) for the model and file formats.
 
 To start a new registry from scratch, `registry init` creates the layout
 (`root.json`, `root.json.sig`, `root.pub`, `keys/developers/`, `packages/`),
@@ -235,7 +235,7 @@ and `bundle build` for new applications.
 The target given to `bundle init` is a Rust target triple, dots included
 (`thumbv8m.main-none-eabihf`). To check whether a package built for one target
 runs on a device target, as devices do before installing it (see
-[target compatibility](../../docs/registry-trust.md#target-compatibility)):
+[target compatibility](../../documentation/registry-trust.md#target-compatibility)):
 
 ```sh
 xila-package target compatible riscv32imc-unknown-none-elf riscv32imac-unknown-none-elf

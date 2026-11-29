@@ -36,7 +36,7 @@ The version 1 manifest and its limits (64 KiB, 128 files) are part of the format
 ## References
 
 - `crates/reader`, `crates/writer`
-- `docs/package-container-proposal.md`
+- `documentation/package-container-proposal.md`
 - https://github.com/xila-project/package_manager/issues/27
 - https://github.com/xila-project/package_manager/pull/1
 - https://github.com/xila-project/core/blob/78d90bf6/docs/packages/container-format-evaluation.md

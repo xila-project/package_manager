@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-22
-- Source: Recorded (https://github.com/xila-project/package_manager/issues/27, https://github.com/xila-project/package_manager/pull/77, https://github.com/xila-project/package_manager/blob/main/docs/package-container-proposal.md)
+- Source: Recorded (https://github.com/xila-project/package_manager/issues/27, https://github.com/xila-project/package_manager/pull/77, https://github.com/xila-project/package_manager/blob/main/documentation/package-container-proposal.md)
 - Crates: reader, writer, manifest
 - Review trigger: packages pass about 512 KiB, or a slow link becomes a primary install path
 
@@ -33,6 +33,6 @@ The revisit condition (package size or slow link) is part of the decision. The m
 
 ## References
 
-- `docs/package-container-proposal.md`
+- `documentation/package-container-proposal.md`
 - https://github.com/xila-project/package_manager/issues/27
 - https://github.com/xila-project/package_manager/pull/77

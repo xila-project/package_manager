@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-10-28
-- Source: Recorded (https://github.com/xila-project/package_manager/pull/25, https://github.com/xila-project/package_manager/pull/26, https://github.com/xila-project/package_manager/issues/19, https://github.com/xila-project/package_manager/blob/main/docs/registry-trust.md)
+- Source: Recorded (https://github.com/xila-project/package_manager/pull/25, https://github.com/xila-project/package_manager/pull/26, https://github.com/xila-project/package_manager/issues/19, https://github.com/xila-project/package_manager/blob/main/documentation/registry-trust.md)
 - Crates: manifest, bundle, builder
 - Review trigger: the first release freezes the format, or a signing envelope replaces the detached signature
 
