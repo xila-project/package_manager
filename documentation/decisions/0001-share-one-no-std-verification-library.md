@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-10-26
-- Source: Recorded (https://github.com/xila-project/package_manager/pull/3, https://github.com/xila-project/package_manager/issues/28, https://github.com/xila-project/core/pull/537, https://github.com/xila-project/package_manager/blob/main/docs/verification-migration.md)
+- Source: Recorded (https://github.com/xila-project/package_manager/pull/3, https://github.com/xila-project/package_manager/issues/28, https://github.com/xila-project/core/pull/537, https://github.com/xila-project/package_manager/blob/main/documentation/verification-migration.md)
 - Crates: verification
 - Review trigger: a target measurement shows the verification path over budget (issue #28)
 

@@ -35,4 +35,4 @@ The manifest's `application` object keeps only install-relevant fields. Moving p
 
 - https://github.com/xila-project/package_manager/issues/33
 - https://github.com/xila-project/package_manager/pull/34
-- `docs/application-bundles.md`
+- `documentation/application-bundles.md`

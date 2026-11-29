@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-02
-- Source: Recorded (https://github.com/xila-project/package_manager/pull/44, https://github.com/xila-project/package_manager/pull/47, https://github.com/xila-project/registry/pull/7, https://github.com/xila-project/registry/blob/main/docs/architecture.md)
+- Source: Recorded (https://github.com/xila-project/package_manager/pull/44, https://github.com/xila-project/package_manager/pull/47, https://github.com/xila-project/registry/pull/7, https://github.com/xila-project/registry/blob/main/documentation/architecture.md)
 - Crates: builder, manifest, manager
 - Review trigger: a new registry document kind is added, or a released binary replaces the runner build
 

@@ -23,7 +23,7 @@ Shared Rust workspace for building, signing and validating Xila application bund
 | `xila-package-reader` | Full-buffer TAR inspection with `tar-no-std`, file hashes and optional signature verification |
 | `xila-package-writer` | Host-only deterministic USTAR writer |
 | `xila-package-builder` | Host-only `xila-package` executable to initialize source folders, build standalone bundles, sign and archive them; also a library, reused by the `xila package` subcommand of [`tools`](https://github.com/xila-project/tools) |
-| `xila-package-manager` | `no_std + alloc` registry trust chain (`trust`), crash-consistent installation transactions (install, upgrade, removal and recovery; see [installation transactions](docs/installation-transactions.md)) and a bounded, deterministic dependency planner (`planner`, default feature) that turns install requests into ordered steps for the local installer |
+| `xila-package-manager` | `no_std + alloc` registry trust chain (`trust`), crash-consistent installation transactions (install, upgrade, removal and recovery; see [installation transactions](documentation/installation-transactions.md)) and a bounded, deterministic dependency planner (`planner`, default feature) that turns install requests into ordered steps for the local installer |
 
 The **experimental version 2 runtime JSON Schema** is maintained in
 [`schemas/package-manifest.schema.json`](schemas/package-manifest.schema.json).
@@ -47,7 +47,7 @@ declaration. Starting at 1.0, the running major must match and the running minor
 must be at least the declared minor. Patch releases share the same compatibility.
 Format version 1 documents must be regenerated for format version 2.
 
-**Current format is experimental.** A production signing envelope, canonical schema, streaming reader and installer trust policy are not yet frozen. In particular, the reader is not a bounded-memory network-streaming installer for microcontrollers, and unsigned packages must not be trusted. Review the [container and signature design proposal](docs/package-container-proposal.md) and [format-tracking issue](https://github.com/xila-project/core/issues/402).
+**Current format is experimental.** A production signing envelope, canonical schema, streaming reader and installer trust policy are not yet frozen. In particular, the reader is not a bounded-memory network-streaming installer for microcontrollers, and unsigned packages must not be trusted. Review the [container and signature design proposal](documentation/package-container-proposal.md) and [format-tracking issue](https://github.com/xila-project/core/issues/402).
 
 ## Portable logic reused by Xila
 
@@ -122,7 +122,7 @@ The workspace uses [mr-boxington](https://mr-boxington.jdx.dev/) for compilation
 
 GitHub Actions runs formatting, compilation, Clippy, and tests for pull requests and main-branch pushes. The cache stores the Cargo target directory in target mode. Host-only dependencies must not be introduced into the microcontroller-facing crates.
 
-See [verification migration notes](docs/verification-migration.md) for the cross-repository extraction and [Core issue #536](https://github.com/xila-project/core/issues/536) for related follow-up.
+See [verification migration notes](documentation/verification-migration.md) for the cross-repository extraction and [Core issue #536](https://github.com/xila-project/core/issues/536) for related follow-up.
 
 ## Versioning, GitHub releases and coverage
 
@@ -130,7 +130,7 @@ The Cargo packages are **private to this Git workspace**: every crate sets `publ
 
 ### Reusable WebAssembly packaging workflow
 
-Caller repositories can invoke [`.github/workflows/package-wasm.yml`](.github/workflows/package-wasm.yml) pinned by commit hash. By default, each `package` and `sign` job installs Rust `1.97.0` and builds `xila-package-builder` from `builder-ref` (default `main`). To skip compiling from source and reuse a published Linux x86_64 release executable, pass both `builder-release` (for example `xila-package-builder-v0.4.0`) and `builder-sha256` (the lowercase hexadecimal SHA-256 digest of `xila-package-x86_64-unknown-linux-gnu.tar.gz`). Both inputs are required together; the workflow verifies the archive digest and `xila-package --version` output before staging or signing. See [reusable WebAssembly packaging workflow](docs/reusable-wasm-package-workflow.md) for all inputs and signing guarantees.
+Caller repositories can invoke [`.github/workflows/package-wasm.yml`](.github/workflows/package-wasm.yml) pinned by commit hash. By default, each `package` and `sign` job installs Rust `1.97.0` and builds `xila-package-builder` from `builder-ref` (default `main`). To skip compiling from source and reuse a published Linux x86_64 release executable, pass both `builder-release` (for example `xila-package-builder-v0.4.0`) and `builder-sha256` (the lowercase hexadecimal SHA-256 digest of `xila-package-x86_64-unknown-linux-gnu.tar.gz`). Both inputs are required together; the workflow verifies the archive digest and `xila-package --version` output before staging or signing. See [reusable WebAssembly packaging workflow](documentation/reusable-wasm-package-workflow.md) for all inputs and signing guarantees.
 
 ### Bootstrap the first GitHub Release (one time)
 
