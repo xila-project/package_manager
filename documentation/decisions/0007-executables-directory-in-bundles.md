@@ -3,6 +3,8 @@
 - Status: Accepted
 - Date: 2026-11-02
 - Source: Recorded (https://github.com/xila-project/package_manager/pull/42)
+- Crates: manifest, builder
+- Review trigger: the bundle layout changes again (breaking only before the first release)
 
 ## Context
 

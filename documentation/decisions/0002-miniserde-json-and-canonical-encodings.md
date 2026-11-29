@@ -3,6 +3,8 @@
 - Status: Accepted
 - Date: 2026-10-26
 - Source: Recorded (https://github.com/xila-project/package_manager/pull/4, https://github.com/xila-project/package_manager/pull/26, https://github.com/xila-project/package_manager/pull/73, https://github.com/xila-project/package_manager/pull/97)
+- Crates: all
+- Review trigger: a measured comparison favors another parser, or a non-JSON format is adopted
 
 ## Context
 

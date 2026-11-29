@@ -3,6 +3,8 @@
 - Status: Accepted
 - Date: 2026-11-21
 - Source: Recorded (https://github.com/xila-project/package_manager/issues/65, https://github.com/xila-project/package_manager/pull/66, https://github.com/xila-project/tools/pull/5)
+- Crates: manifest, builder, manager
+- Review trigger: Xila 1.0 changes the compatibility rule, or a second version number appears
 
 ## Context
 

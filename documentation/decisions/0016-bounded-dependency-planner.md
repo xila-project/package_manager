@@ -3,6 +3,8 @@
 - Status: Accepted
 - Date: 2026-11-22
 - Source: Recorded (https://github.com/xila-project/package_manager/pull/72, https://github.com/xila-project/package_manager/issues/29)
+- Crates: manager
+- Review trigger: a signed dependencies field lands in the manifests, or plans hit the limits
 
 ## Context
 

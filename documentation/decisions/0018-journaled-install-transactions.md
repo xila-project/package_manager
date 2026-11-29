@@ -3,6 +3,8 @@
 - Status: Accepted
 - Date: 2026-11-22
 - Source: Recorded (https://github.com/xila-project/package_manager/pull/74)
+- Crates: manager
+- Review trigger: the installer changes the recovery contract, or a power-cut test shows a gap
 
 ## Context
 

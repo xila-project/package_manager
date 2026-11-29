@@ -3,6 +3,8 @@
 - Status: Accepted
 - Date: 2026-11-18
 - Source: Recorded (https://github.com/xila-project/package_manager/pull/59, https://github.com/xila-project/package_manager/pull/26, https://github.com/xila-project/tools/pull/1)
+- Crates: builder
+- Review trigger: Tools or Platforms changes how the command line is embedded
 
 ## Context
 

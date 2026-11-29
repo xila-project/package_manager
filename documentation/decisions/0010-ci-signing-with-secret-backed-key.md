@@ -3,6 +3,8 @@
 - Status: Accepted
 - Date: 2026-11-02
 - Source: Recorded (https://github.com/xila-project/package_manager/pull/35, https://github.com/xila-project/package_manager/pull/37, https://github.com/xila-project/package_manager/pull/39, https://github.com/xila-project/package_manager/pull/43)
+- Crates: all
+- Review trigger: OpenBao becomes reachable and new keys are provisioned
 
 ## Context
 

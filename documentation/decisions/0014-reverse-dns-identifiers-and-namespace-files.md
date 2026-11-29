@@ -3,6 +3,8 @@
 - Status: Accepted
 - Date: 2026-11-22
 - Source: Recorded (https://github.com/xila-project/package_manager/pull/82, https://github.com/xila-project/registry/issues/3)
+- Crates: manifest, builder, manager
+- Review trigger: the legacy xila.<name> grant is removed after the dev.xila migration
 
 ## Context
 

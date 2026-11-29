@@ -3,6 +3,8 @@
 - Status: Accepted
 - Date: 2026-11-04
 - Source: Recorded (https://github.com/xila-project/package_manager/pull/49, https://github.com/xila-project/package_manager/pull/82, https://github.com/xila-project/package_manager/blob/main/docs/registry-trust.md)
+- Crates: manifest, manager
+- Review trigger: a new registry document kind needs a signature domain
 
 ## Context
 

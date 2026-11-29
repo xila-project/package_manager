@@ -244,3 +244,17 @@ xila-package target compatible riscv32imc-unknown-none-elf riscv32imac-unknown-n
 Xila VFS operations will eventually be implemented in an app under
 `xila-project/applications`, and Shell will discover unpacked bundles.
 Neither feature is part of this host-side build implementation.
+
+## Design decisions
+
+- [0002. Use miniserde for JSON, with one owner for the canonical encodings](../../documentation/decisions/0002-miniserde-json-and-canonical-encodings.md)
+- [0003. Keep the crates private and release the binary with release-plz in git-only mode](../../documentation/decisions/0003-private-crates-and-git-only-releases.md)
+- [0005. Keep two manifests and sign the complete file inventory](../../documentation/decisions/0005-two-manifests-and-signed-inventory.md)
+- [0006. Share the no_std inventory, hash and signing code between host and device](../../documentation/decisions/0006-share-no-std-bundle-code.md)
+- [0007. Store executables in executables/ inside a bundle](../../documentation/decisions/0007-executables-directory-in-bundles.md)
+- [0008. Carry the launcher shortcut as an ordinary signed file](../../documentation/decisions/0008-shortcut-as-signed-file.md)
+- [0009. Generate and check registry documents only with xila-package](../../documentation/decisions/0009-registry-documents-owned-by-xila-package.md)
+- [0010. Sign packages in CI with a secret-backed Ed25519 key](../../documentation/decisions/0010-ci-signing-with-secret-backed-key.md)
+- [0012. Expose the xila-package command line as a library](../../documentation/decisions/0012-xila-package-command-line-as-library.md)
+- [0013. Declare the minimum Xila version in packages instead of an ABI number](../../documentation/decisions/0013-xila-version-instead-of-abi-number.md)
+- [0014. Use reverse-DNS identifiers with signed namespace files](../../documentation/decisions/0014-reverse-dns-identifiers-and-namespace-files.md)

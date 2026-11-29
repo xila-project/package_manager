@@ -3,6 +3,8 @@
 - Status: Accepted
 - Date: 2026-10-28
 - Source: Recorded (https://github.com/xila-project/package_manager/pull/26, https://github.com/xila-project/package_manager/pull/31)
+- Crates: bundle, reader, writer, builder
+- Review trigger: a virtual file system adapter replaces the host-only builder duties
 
 ## Context
 

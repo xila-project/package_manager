@@ -3,6 +3,8 @@
 - Status: Accepted
 - Date: 2026-10-28
 - Source: Recorded (https://github.com/xila-project/package_manager/pull/8, https://github.com/xila-project/package_manager/pull/20, https://github.com/xila-project/package_manager/pull/31, https://github.com/xila-project/package_manager/pull/77, https://github.com/xila-project/package_manager/issues/27)
+- Crates: reader, writer, manifest, bundle
+- Review trigger: Core issue #402 freezes the format, or packages pass about 512 KiB
 
 ## Context
 

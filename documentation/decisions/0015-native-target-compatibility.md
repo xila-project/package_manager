@@ -3,6 +3,8 @@
 - Status: Accepted
 - Date: 2026-11-22
 - Source: Recorded (https://github.com/xila-project/package_manager/pull/76, https://github.com/xila-project/package_manager/issues/61)
+- Crates: manifest, manager
+- Review trigger: a new architecture needs a rule, or native packages ship
 
 ## Context
 
