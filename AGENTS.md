@@ -26,3 +26,7 @@ minor must match. From 1.0 onward the major must match and the running minor
 must be at least the declared minor.
 
 See [the Xila release policy](https://github.com/xila-project/core/issues/276).
+
+# Design decisions
+
+Read `documentation/decisions/` before you change a design that a record covers, and add or supersede a record when you make a design choice.

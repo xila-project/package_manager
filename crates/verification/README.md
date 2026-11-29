@@ -170,3 +170,10 @@ For linked, allocation-free targets and realistic size measurements, use
 which pins its verification dependency to an older immutable revision until
 it is explicitly migrated to the newly renamed Cargo package. The standalone
 workspace checks and the linked-device probes are complementary.
+
+## Design decisions
+
+- [0001. Share one no_std verification library](../../documentation/decisions/0001-share-one-no-std-verification-library.md)
+- [0002. Use miniserde for JSON, with one owner for the canonical encodings](../../documentation/decisions/0002-miniserde-json-and-canonical-encodings.md)
+- [0003. Keep the crates private and release the binary with release-plz in git-only mode](../../documentation/decisions/0003-private-crates-and-git-only-releases.md)
+- [0010. Sign packages in CI with a secret-backed Ed25519 key](../../documentation/decisions/0010-ci-signing-with-secret-backed-key.md)

@@ -1,0 +1,16 @@
+# xila-package-manager
+
+Trusted package and registry verification and installation planning for Xila
+
+## Design decisions
+
+- [0002. Use miniserde for JSON, with one owner for the canonical encodings](../../documentation/decisions/0002-miniserde-json-and-canonical-encodings.md)
+- [0003. Keep the crates private and release the binary with release-plz in git-only mode](../../documentation/decisions/0003-private-crates-and-git-only-releases.md)
+- [0009. Generate and check registry documents only with xila-package](../../documentation/decisions/0009-registry-documents-owned-by-xila-package.md)
+- [0010. Sign packages in CI with a secret-backed Ed25519 key](../../documentation/decisions/0010-ci-signing-with-secret-backed-key.md)
+- [0011. Use one signature domain per registry document kind](../../documentation/decisions/0011-one-signature-domain-per-registry-kind.md)
+- [0013. Declare the minimum Xila version in packages instead of an ABI number](../../documentation/decisions/0013-xila-version-instead-of-abi-number.md)
+- [0014. Use reverse-DNS identifiers with signed namespace files](../../documentation/decisions/0014-reverse-dns-identifiers-and-namespace-files.md)
+- [0015. Check native target compatibility by architecture rules](../../documentation/decisions/0015-native-target-compatibility.md)
+- [0016. Use a bounded deterministic planner instead of a SAT solver](../../documentation/decisions/0016-bounded-dependency-planner.md)
+- [0018. Install packages as crash-consistent journaled transactions](../../documentation/decisions/0018-journaled-install-transactions.md)
