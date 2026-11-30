@@ -47,6 +47,32 @@ schema](../schemas/developer-manifest.schema.json) are editor resources.
 The optional `$schema` URL is never fetched by the builder or device.
 See the [builder instructions](../crates/builder/README.md) for build commands.
 
+## Publish the format 3 cutover
+
+1. Publish a package builder that writes package format 3 and registry entry
+   format 4. Update the release jobs to use that builder.
+2. Check each package identifier. Use at least three reverse-DNS components
+   and register the namespace and the package's signing key before submitting
+   the release to the registry. If the identifier changes, treat the new
+   identifier as a separate installation. Record the old and new identifiers
+   in the release instructions.
+3. Build and sign each format 3 archive under a new release version. Publish
+   the archive and its SHA-256 digest. Use a minor version bump before 1.0.
+   Keep the published format 2 archives available for devices on older
+   software.
+4. Generate and sign format 4 registry entries from the released archives.
+   For official images, update the seed lock with each new archive's
+   identifier, version, URL, digest and trusted publisher key. Build and
+   release the matching device update after the replacement archives are
+   available.
+
+A system update leaves installed format 2 files on disk. The format 3
+installer rejects format 2 manifests, the Wasm loader rejects their
+executables, and the Shell skips bundle-root shortcuts. Before the update,
+back up user data and remove the old bundles with the current installer.
+After the update, install the trusted format 3 releases. See the
+[device migration instructions](https://github.com/xila-project/applications/blob/main/executables/package/README.md#move-installed-packages-from-format-2-to-format-3).
+
 ## Authentication and installation
 
 The Ed25519 signature covers `XILA-PACKAGE-MANIFEST-V1\0`, the little-endian
