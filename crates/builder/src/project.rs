@@ -91,23 +91,25 @@ impl BuildSystem {
     }
 }
 
-/// Remove the CMake cache when the resolved toolchain file changes, including
-/// when a toolchain is added or removed: CMake keeps the cached toolchain and
-/// compiler otherwise, even after the file is gone.
+/// File in the CMake build directory that records the toolchain file the
+/// builder passed at the previous configuration (empty for none).
+const TOOLCHAIN_MARKER: &str = "xila-package-toolchain";
+
+/// Remove the CMake cache when the toolchain selected by `cmake_toolchain`
+/// changes, including when it is added or removed: CMake keeps the cached
+/// toolchain and compiler otherwise, even after the file is gone. The builder
+/// compares against its own marker, not `CMAKE_TOOLCHAIN_FILE` in the cache,
+/// so a toolchain that CMake takes from the environment keeps its cache.
 fn refresh_cmake_cache(directory: &Path, toolchain: Option<&Path>) -> Result<()> {
-    let cache = directory.join("CMakeCache.txt");
-    let configuration = match fs::read_to_string(&cache) {
-        Ok(configuration) => configuration,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+    let marker = directory.join(TOOLCHAIN_MARKER);
+    let current = toolchain.map_or(&[][..], |path| path.as_os_str().as_encoded_bytes());
+    let previous = match fs::read(&marker) {
+        Ok(previous) => Some(previous),
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
         Err(error) => return Err(error.into()),
     };
-    let cached_toolchain = configuration.lines().find_map(|line| {
-        let (_, value) = line
-            .strip_prefix("CMAKE_TOOLCHAIN_FILE:")?
-            .split_once('=')?;
-        Some(Path::new(value))
-    });
-    if cached_toolchain != toolchain {
+    let cache = directory.join("CMakeCache.txt");
+    if previous.as_deref() != Some(current) && cache.exists() {
         // CMake also caches the compiler and system configuration in CMakeFiles.
         match fs::remove_dir_all(directory.join("CMakeFiles")) {
             Ok(()) => {}
@@ -116,6 +118,8 @@ fn refresh_cmake_cache(directory: &Path, toolchain: Option<&Path>) -> Result<()>
         }
         fs::remove_file(cache)?;
     }
+    fs::create_dir_all(directory)?;
+    fs::write(marker, current)?;
     Ok(())
 }
 

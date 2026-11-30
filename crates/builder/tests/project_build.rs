@@ -347,3 +347,38 @@ fn cmake_reconfigures_after_the_toolchain_setting_is_removed() {
     let archive = fs::read(project.join("second.xpk")).unwrap();
     xila_package_reader::inspect_unsigned(&archive).unwrap();
 }
+
+#[test]
+fn cmake_keeps_its_cache_without_a_toolchain_setting() {
+    if !toolchain_available("cmake") {
+        return;
+    }
+    let directory = TempDir::new().unwrap();
+    let project = directory.path();
+    copy_fixture("c-cmake", project);
+    let manifest_path = project.join("xila-package.json");
+    let manifest = fs::read_to_string(&manifest_path).unwrap();
+    fs::write(
+        &manifest_path,
+        manifest.replace(",\n    \"cmake_toolchain\": \"toolchain.cmake\"", ""),
+    )
+    .unwrap();
+    // CMake receives the toolchain from the environment, not from the builder.
+    let toolchain = project.join("toolchain.cmake");
+    let build = |output: &str| {
+        let result = package_command(project)
+            .env("CMAKE_TOOLCHAIN_FILE", &toolchain)
+            .args(["build", ".", "--output", output])
+            .output()
+            .unwrap();
+        success(result);
+    };
+    build("first.xpk");
+    // The builder removes CMakeFiles when it clears the cache; CMake keeps
+    // unknown files there.
+    let sentinel =
+        project.join("target/xila-package/cmake/x86_64-unknown-linux-gnu/CMakeFiles/kept");
+    fs::write(&sentinel, "").unwrap();
+    build("second.xpk");
+    assert!(sentinel.exists(), "the CMake cache was cleared");
+}

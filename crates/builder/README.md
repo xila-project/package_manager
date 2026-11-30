@@ -27,10 +27,11 @@ key pair once with `xila-package key generate <seed> <public-key>`. Omit the
 key to build an unsigned archive with a complete SHA-256 inventory.
 
 The on-device installer accepts only `wasm32-wasip1` archives. For a
-WebAssembly archive, copy it to the device and run
-`package install <archive> --public-key <public-key>` in Xila when it is
-signed, or `package install <archive> --allow-untrusted` for an unsigned local
-development build. The installer still checks the file hashes.
+WebAssembly archive, copy it to the device. When it is signed, also copy the
+public key and run `package install <archive> --public-key <public-key>` in
+Xila. For an unsigned local development build, run
+`package install <archive> --allow-untrusted`. The installer still checks the
+file hashes.
 
 For a signed native archive, check it on the host with
 `xila-package verify <archive> <public-key>`.
