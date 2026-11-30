@@ -58,8 +58,10 @@ source = "https://github.com/example/weather"
 ```
 
 The builder reads the table through `cargo metadata` and runs
-`cargo build --release --target <target>`. Set `artifact` to the project-relative
-path of the executable produced by Cargo. The optional `features` list enables
+`cargo build --release --target <target>`. Set `artifact` to the usual
+project-relative path of the executable. The builder matches its filename
+against the executables Cargo reports for this package. This also works when
+Cargo writes to a custom target directory. The optional `features` list enables
 Cargo features. The optional `cargo_configuration` path passes a project file
 to Cargo with `--config`. An omitted `application` table builds a standalone package.
 
@@ -73,7 +75,8 @@ and set `build.artifact` to the project-relative path of the executable. If
 The command runs `make` if it finds a Makefile. For CMake it configures
 `target/xila-package/cmake/{target}/` with the Release configuration and runs
 `cmake --build`. Set `build.cmake_toolchain` to pass a project-relative toolchain
-file to CMake. Use `--build-system make` or `--build-system cmake` if both files
+file to CMake. The builder clears the CMake cache when the resolved toolchain
+path changes. Use `--build-system make` or `--build-system cmake` if both files
 are present or to select a C build in a project with a Cargo manifest.
 
 For both languages, `--target <triple>` overrides the target in the metadata

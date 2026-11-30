@@ -3,6 +3,7 @@
 use std::{
     ffi::OsString,
     fs::{self, OpenOptions},
+    io::ErrorKind,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -46,24 +47,16 @@ impl BuildSystem {
         }
     }
 
-    fn compile(self, root: &Path, target: &str, inputs: &BuildInputs) -> Result<()> {
+    fn compile(
+        self,
+        root: &Path,
+        target: &str,
+        inputs: &BuildInputs,
+        artifact: &str,
+    ) -> Result<PathBuf> {
         match self {
-            Self::Cargo => {
-                let mut cargo = Command::new("cargo");
-                cargo.args(["build", "--release", "--target", target]);
-                if let Some(features) = &inputs.features
-                    && !features.is_empty()
-                {
-                    cargo.args(["--features", &features.join(",")]);
-                }
-                if let Some(configuration) = &inputs.cargo_configuration {
-                    cargo
-                        .arg("--config")
-                        .arg(project_file(root, configuration)?);
-                }
-                run(&mut cargo, root, target, "cargo build")
-            }
-            Self::Make => run(&mut Command::new("make"), root, target, "make"),
+            Self::Cargo => return cargo_build(root, target, inputs, artifact),
+            Self::Make => run(&mut Command::new("make"), root, target, "make")?,
             Self::CMake => {
                 let directory = root.join("target/xila-package/cmake").join(target);
                 let mut configure = Command::new("cmake");
@@ -72,8 +65,10 @@ impl BuildSystem {
                     .arg(&directory)
                     .arg("-DCMAKE_BUILD_TYPE=Release");
                 if let Some(toolchain) = &inputs.cmake_toolchain {
+                    let toolchain = project_file(root, &toolchain.replace("{target}", target))?;
+                    refresh_cmake_cache(&directory, &toolchain)?;
                     let mut argument = OsString::from("-DCMAKE_TOOLCHAIN_FILE=");
-                    argument.push(project_file(root, &toolchain.replace("{target}", target))?);
+                    argument.push(toolchain);
                     configure.arg(argument);
                 }
                 run(&mut configure, root, target, "CMake configuration")?;
@@ -85,10 +80,36 @@ impl BuildSystem {
                     root,
                     target,
                     "cmake --build",
-                )
+                )?;
             }
         }
+        project_file(root, artifact)
     }
+}
+
+fn refresh_cmake_cache(directory: &Path, toolchain: &Path) -> Result<()> {
+    let cache = directory.join("CMakeCache.txt");
+    let configuration = match fs::read_to_string(&cache) {
+        Ok(configuration) => configuration,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let cached_toolchain = configuration.lines().find_map(|line| {
+        let (_, value) = line
+            .strip_prefix("CMAKE_TOOLCHAIN_FILE:")?
+            .split_once('=')?;
+        Some(Path::new(value))
+    });
+    if cached_toolchain != Some(toolchain) {
+        // CMake also caches the compiler and system configuration in CMakeFiles.
+        match fs::remove_dir_all(directory.join("CMakeFiles")) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        fs::remove_file(cache)?;
+    }
+    Ok(())
 }
 
 #[derive(Default, Deserialize)]
@@ -98,6 +119,84 @@ struct BuildInputs {
     features: Option<Vec<String>>,
     cargo_configuration: Option<String>,
     cmake_toolchain: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CargoArtifact {
+    reason: String,
+    manifest_path: String,
+    target: CargoTarget,
+    executable: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct CargoTarget {
+    kind: Vec<String>,
+}
+
+fn cargo_build(root: &Path, target: &str, inputs: &BuildInputs, artifact: &str) -> Result<PathBuf> {
+    validate_project_path(artifact)?;
+    let filename = Path::new(artifact).file_name();
+    let manifest = root.join("Cargo.toml").canonicalize()?;
+    let mut cargo = Command::new("cargo");
+    cargo.args([
+        "build",
+        "--release",
+        "--target",
+        target,
+        "--message-format=json-render-diagnostics",
+    ]);
+    if let Some(features) = &inputs.features
+        && !features.is_empty()
+    {
+        cargo.args(["--features", &features.join(",")]);
+    }
+    if let Some(configuration) = &inputs.cargo_configuration {
+        cargo
+            .arg("--config")
+            .arg(project_file(root, configuration)?);
+    }
+    let output = cargo
+        .current_dir(root)
+        .env("XILA_PACKAGE_TARGET", target)
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|error| invalid(&format!("could not start cargo build: {error}")))?;
+    if !output.status.success() {
+        return Err(invalid(&format!("cargo build failed: {}", output.status)).into());
+    }
+
+    let mut executables = std::str::from_utf8(&output.stdout)?
+        .lines()
+        .filter_map(|line| json::from_str::<CargoArtifact>(line).ok())
+        .filter_map(|message| {
+            let executable = PathBuf::from(message.executable?);
+            (message.reason == "compiler-artifact"
+                && message.target.kind.iter().any(|kind| kind == "bin")
+                && executable.file_name() == filename
+                && Path::new(&message.manifest_path)
+                    .canonicalize()
+                    .as_ref()
+                    .ok()
+                    == Some(&manifest))
+            .then_some(executable)
+        });
+    let executable = executables.next().ok_or_else(|| {
+        invalid(&format!(
+            "cargo build did not report an executable for {artifact}"
+        ))
+    })?;
+    if executables.any(|other| other != executable) {
+        return Err(invalid(&format!(
+            "cargo build reported multiple executables for {artifact}"
+        ))
+        .into());
+    }
+    let executable = executable.canonicalize()?;
+    if !executable.is_file() {
+        return Err(invalid(&format!("Cargo executable is not a file: {artifact}")).into());
+    }
+    Ok(executable)
 }
 
 #[derive(Deserialize)]
@@ -186,10 +285,15 @@ fn run(command: &mut Command, root: &Path, target: &str, description: &str) -> R
     Ok(())
 }
 
-fn project_file(root: &Path, relative: &str) -> Result<PathBuf> {
+fn validate_project_path(relative: &str) -> Result<()> {
     if relative.contains(':') || validate_path(relative).is_err() {
         return Err(invalid(&format!("invalid project-relative path: {relative}")).into());
     }
+    Ok(())
+}
+
+fn project_file(root: &Path, relative: &str) -> Result<PathBuf> {
+    validate_project_path(relative)?;
     let path = root
         .join(relative)
         .canonicalize()
@@ -213,8 +317,21 @@ fn stage_file(
     destination: &str,
     signing_key: Option<&Path>,
 ) -> Result<()> {
-    let source = project_file(root, source)?;
-    if signing_key == Some(source.as_path()) {
+    copy_package_file(
+        &project_file(root, source)?,
+        staging,
+        destination,
+        signing_key,
+    )
+}
+
+fn copy_package_file(
+    source: &Path,
+    staging: &Path,
+    destination: &str,
+    signing_key: Option<&Path>,
+) -> Result<()> {
+    if signing_key == Some(source) {
         return Err(invalid("a package file cannot be the signing seed").into());
     }
     if destination.contains(':') || validate_path(destination).is_err() {
@@ -311,13 +428,13 @@ pub fn build(
     let signing_key = signing_key.map(Path::canonicalize).transpose()?;
     let signing_key = signing_key.as_deref();
 
-    system.compile(&root, &manifest.target, &inputs)?;
+    let artifact = system.compile(&root, &manifest.target, &inputs, &artifact)?;
 
     let staging = tempfile::tempdir_in(staging_root)?;
     let source = staging.path().join("source");
     fs::create_dir(&source)?;
     fs::write(source.join(DEVELOPER_MANIFEST_FILENAME), developer_manifest)?;
-    stage_file(&root, &artifact, &source, &executable, signing_key)?;
+    copy_package_file(&artifact, &source, &executable, signing_key)?;
     if let Some(application) = &manifest.application
         && !application.icon.is_empty()
     {
