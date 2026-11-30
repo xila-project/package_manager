@@ -23,14 +23,19 @@ refuses to overwrite an archive. It removes its staging files after each
 build. It creates no registry entry.
 
 Pass `--signing-key <seed>` to sign with a raw 32-byte Ed25519 seed. Generate a
-key pair once with `xila-package key generate <seed> <public-key>`. Copy the
-archive and the public key to the device. In Xila, run
-`package install <archive> --public-key <public-key>`.
+key pair once with `xila-package key generate <seed> <public-key>`. Omit the
+key to build an unsigned archive with a complete SHA-256 inventory.
 
-Omit the key to build an unsigned archive with a complete SHA-256 inventory.
-For local development, copy it to the device and run
-`package install <archive> --allow-untrusted` in Xila. The installer still
-checks the file hashes.
+The on-device installer accepts only `wasm32-wasip1` archives. For a
+WebAssembly archive, copy it to the device and run
+`package install <archive> --public-key <public-key>` in Xila when it is
+signed, or `package install <archive> --allow-untrusted` for an unsigned local
+development build. The installer still checks the file hashes.
+
+For a signed native archive, check it on the host with
+`xila-package verify <archive> <public-key>`.
+[Applications issue #283](https://github.com/xila-project/applications/issues/283)
+tracks support for native archives in the on-device installer.
 
 ### Cargo projects
 

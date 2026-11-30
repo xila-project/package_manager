@@ -316,3 +316,34 @@ fn cmake_reconfigures_after_the_sdk_current_link_moves() {
     let archive = fs::read(project.join("second.xpk")).unwrap();
     xila_package_reader::inspect_unsigned(&archive).unwrap();
 }
+
+#[test]
+fn cmake_reconfigures_after_the_toolchain_setting_is_removed() {
+    if !toolchain_available("cmake") {
+        return;
+    }
+    let directory = TempDir::new().unwrap();
+    let project = directory.path();
+    copy_fixture("c-cmake", project);
+    success(package(project, &["build", ".", "--output", "first.xpk"]));
+
+    let manifest_path = project.join("xila-package.json");
+    let manifest = fs::read_to_string(&manifest_path).unwrap();
+    let without_toolchain = manifest.replace(",\n    \"cmake_toolchain\": \"toolchain.cmake\"", "");
+    assert_ne!(manifest, without_toolchain);
+    fs::write(&manifest_path, without_toolchain).unwrap();
+    fs::remove_file(project.join("toolchain.cmake")).unwrap();
+    // The fixture refuses to configure without its toolchain; drop that check.
+    let lists_path = project.join("CMakeLists.txt");
+    let lists = fs::read_to_string(&lists_path).unwrap();
+    let without_check = lists.replace(
+        "if(NOT GREETING_TOOLCHAIN)\n  message(FATAL_ERROR \"The fixture toolchain file is required.\")\nendif()\n",
+        "",
+    );
+    assert_ne!(lists, without_check);
+    fs::write(&lists_path, without_check).unwrap();
+
+    success(package(project, &["build", ".", "--output", "second.xpk"]));
+    let archive = fs::read(project.join("second.xpk")).unwrap();
+    xila_package_reader::inspect_unsigned(&archive).unwrap();
+}

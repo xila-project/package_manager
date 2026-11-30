@@ -64,9 +64,13 @@ impl BuildSystem {
                     .args(["-S", ".", "-B"])
                     .arg(&directory)
                     .arg("-DCMAKE_BUILD_TYPE=Release");
-                if let Some(toolchain) = &inputs.cmake_toolchain {
-                    let toolchain = project_file(root, &toolchain.replace("{target}", target))?;
-                    refresh_cmake_cache(&directory, &toolchain)?;
+                let toolchain = inputs
+                    .cmake_toolchain
+                    .as_ref()
+                    .map(|toolchain| project_file(root, &toolchain.replace("{target}", target)))
+                    .transpose()?;
+                refresh_cmake_cache(&directory, toolchain.as_deref())?;
+                if let Some(toolchain) = toolchain {
                     let mut argument = OsString::from("-DCMAKE_TOOLCHAIN_FILE=");
                     argument.push(toolchain);
                     configure.arg(argument);
@@ -87,7 +91,10 @@ impl BuildSystem {
     }
 }
 
-fn refresh_cmake_cache(directory: &Path, toolchain: &Path) -> Result<()> {
+/// Remove the CMake cache when the resolved toolchain file changes, including
+/// when a toolchain is added or removed: CMake keeps the cached toolchain and
+/// compiler otherwise, even after the file is gone.
+fn refresh_cmake_cache(directory: &Path, toolchain: Option<&Path>) -> Result<()> {
     let cache = directory.join("CMakeCache.txt");
     let configuration = match fs::read_to_string(&cache) {
         Ok(configuration) => configuration,
@@ -100,7 +107,7 @@ fn refresh_cmake_cache(directory: &Path, toolchain: &Path) -> Result<()> {
             .split_once('=')?;
         Some(Path::new(value))
     });
-    if cached_toolchain != Some(toolchain) {
+    if cached_toolchain != toolchain {
         // CMake also caches the compiler and system configuration in CMakeFiles.
         match fs::remove_dir_all(directory.join("CMakeFiles")) {
             Ok(()) => {}
