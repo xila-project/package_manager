@@ -402,7 +402,6 @@ mod tests {
             target: "wasm32-wasip1".into(),
             xila_version: XilaVersion::new(0, 1),
             capabilities: vec![],
-            display_name: Some("Clock".into()),
             metadata: None,
             package_key: PackageKey::new(1, &key(3).verifying_key().to_bytes()).unwrap(),
             archive: Archive {

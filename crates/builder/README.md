@@ -49,13 +49,8 @@ version = "1.0.0"
 target = "wasm32-wasip1"
 xila_version = "0.1"
 artifact = "target/{target}/release/weather.wasm"
-shortcuts = ["launcher/weather.json"]
-
-[package.metadata.xila.application]
-entrypoint = "executables/weather.wasm"
-display_name = "Weather"
-icon = "resources/icon.png"
-show_in_launcher = true
+shortcuts = ["shortcuts/main.json", "shortcuts/forecast.json"]
+resources = ["resources/icon.png"]
 
 [package.metadata.xila.metadata]
 summary = "Shows the current weather."
@@ -69,14 +64,13 @@ project-relative path of the executable. The builder matches its filename
 against the executables Cargo reports for this package. This also works when
 Cargo writes to a custom target directory. The optional `features` list enables
 Cargo features. The optional `cargo_configuration` path passes a project file
-to Cargo with `--config`. An omitted `application` table builds a standalone package.
+to Cargo with `--config`.
 
 ### C projects
 
 Place `xila-package.json` next to the Makefile or CMakeLists.txt. Use the
 [developer manifest schema](../../schemas/developer-manifest.schema.json)
-and set `build.artifact` to the project-relative path of the executable. If
-`build.artifact` is omitted, the builder uses `application.entrypoint`.
+and set `build.artifact` to the project-relative path of the executable.
 
 The command runs `make` if it finds a Makefile. For CMake it configures
 `target/xila-package/cmake/{target}/` with the Release configuration and runs
@@ -92,17 +86,14 @@ Configure the C build to produce an executable for that target.
 
 ### Package contents
 
-The builder copies the executable to `application.entrypoint` when it is
-bundle-relative. For a standalone package or a system entrypoint, it places the
-executable under `executables/` using the artifact's filename. If
-`application.icon` is set, the builder copies the file at that project-relative
-path to the same path in the bundle.
+The builder copies the executable into `executables/` using the artifact's
+filename. In Cargo metadata, use `resources` to list other files to copy to
+the same bundle-relative paths. In a C manifest, use `build.resources`.
 
-Set `shortcuts` in the Cargo metadata or `build.shortcuts` in the C manifest to
-list project-relative [launcher descriptors](https://github.com/xila-project/applications/blob/main/schemas/shell-shortcut.schema.json).
-The current format supports one shortcut. The builder stages it at
-`shortcut.json` and includes it in the file inventory. An empty or omitted list
-uses `shortcut.json` at the project root if it exists.
+List zero or more [launcher descriptors](https://github.com/xila-project/applications/blob/main/schemas/shell-shortcut.schema.json)
+in `shortcuts` for Cargo or `build.shortcuts` for C. Each path must have the
+form `shortcuts/<name>.json`. The builder stages the exact bytes at that path
+and includes them in the signed file inventory.
 
 ## Build from an existing bundle source directory
 
@@ -111,15 +102,15 @@ uses `shortcut.json` at the project root if it exists.
 ```sh
 xila-package bundle init ./weather example.xila.weather 1.0.0 wasm32-wasip1 --xila-version 0.1 \
   --entrypoint executables/weather.wasm \
-  --display-name Weather \
-  --icon resources/icon.png
+  --display-name Weather
 ```
 
 `init` creates `weather/xila-package.json` plus `executables/` and `resources/`.
 The developer manifest includes identity, package version, minimum Xila
-version, capability requests and application metadata. The builder generates
-hashes and signatures. Edit the manifest directly and place the compiled
-executable and any resources in the source tree:
+version and capability requests. The command also writes
+`shortcuts/main.json`. Pass `--standalone` for an executable or data package
+without launcher shortcuts. Place the compiled executable and resources in the
+source tree.
 
 ```text
 weather/
@@ -149,6 +140,7 @@ Weather.app/
   .xila/manifest.json          # generated runtime manifest and full inventory
   .xila/manifest.sig           # present only when signed
   executables/weather.wasm
+  shortcuts/main.json
   resources/icon.png
   resources/translations/en.json
   resources/fonts/font.bin
@@ -158,7 +150,7 @@ The build tool scans **all regular payload files**, excluding the developer
 manifest, and creates a canonical runtime manifest with **path, size and
 SHA-256 for each binary and resource**. It verifies the output contents before
 publishing the bundle directory. It rejects unexpected metadata, symlinks,
-invalid entrypoints/icons and unsafe paths. The optional `.xpk` is a
+invalid shortcut descriptors and unsafe paths. The optional `.xpk` is a
 deterministic USTAR distribution archive of the same tree, not an installation
 transaction.
 
@@ -166,7 +158,7 @@ transaction.
 self-contained and runnable as is: extracting a `.xpk` yields exactly this
 tree, which the installer moves to `/applications/bundles/<package-id>/`.
 `executables/` mirrors Xila's `/applications/executables`, and bundle-local
-paths such as `@bundle/executables/weather.wasm` in `shortcut.json` resolve
+paths such as `@bundle/executables/weather.wasm` in `shortcuts/main.json` resolve
 against the bundle directory. Use `bundle archive` rather than a plain `tar`:
 `.xila/manifest.json` must be the first entry (followed by `.xila/manifest.sig`
 when signed) so devices can verify the archive while streaming it.
@@ -311,7 +303,7 @@ default. Pass `--now 0` to skip the expiry check.
 
 ## Compatibility and scope
 
-The legacy `xila-package manifest generate/update/application` and
+The legacy `xila-package manifest generate/update` and
 `xila-package pack SOURCE MANIFEST ARCHIVE [SIGNATURE]` commands remain
 available for existing scripts and the old reusable Wasm workflow; they work
 directly with the generated runtime manifest format. Pass `--xila-version`

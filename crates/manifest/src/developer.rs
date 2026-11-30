@@ -6,8 +6,8 @@ use alloc::{string::String, vec::Vec};
 use miniserde::{Deserialize, Serialize};
 
 use crate::{
-    Application, Error, FORMAT_VERSION, MAX_MANIFEST_BYTES, Manifest, ManifestFile, Metadata,
-    SCHEMA_URL, XilaVersion, decode_versioned, validate, validate_path,
+    Error, FORMAT_VERSION, MAX_MANIFEST_BYTES, Manifest, ManifestFile, Metadata, SCHEMA_URL,
+    XilaVersion, decode_versioned, validate,
 };
 
 pub const DEVELOPER_MANIFEST_FILENAME: &str = "xila-package.json";
@@ -26,7 +26,6 @@ pub struct DeveloperManifest {
     /// Minimum compatible Xila release.
     pub xila_version: XilaVersion,
     pub capabilities: Vec<String>,
-    pub application: Option<Application>,
     /// Descriptive catalog information, carried into the runtime manifest.
     pub metadata: Option<Metadata>,
 }
@@ -65,28 +64,6 @@ impl DeveloperManifest {
         if let Some(metadata) = &self.metadata {
             metadata.validate()?;
         }
-        if let Some(application) = &self.application {
-            if application.display_name.trim().is_empty() || application.display_name.len() > 128 {
-                return Err(Error::InvalidApplication);
-            }
-            let entrypoint = if application.entrypoint.starts_with('/') {
-                application
-                    .entrypoint
-                    .strip_prefix("/system/executables/")
-                    .or_else(|| {
-                        application
-                            .entrypoint
-                            .strip_prefix("/applications/executables/")
-                    })
-                    .ok_or(Error::InvalidApplication)?
-            } else {
-                &application.entrypoint
-            };
-            validate_path(entrypoint).map_err(|_| Error::InvalidApplication)?;
-            if !application.icon.is_empty() {
-                validate_path(&application.icon).map_err(|_| Error::InvalidApplication)?;
-            }
-        }
         Ok(())
     }
 
@@ -103,7 +80,6 @@ impl DeveloperManifest {
             xila_version: self.xila_version,
             capabilities: self.capabilities,
             files,
-            application: self.application,
             metadata: self.metadata,
         };
         validate(&manifest)?;
@@ -141,12 +117,6 @@ mod tests {
             target: "wasm32-wasip1".to_string(),
             xila_version: XilaVersion::new(0, 1),
             capabilities: vec![],
-            application: Some(Application {
-                entrypoint: "executables/weather.wasm".to_string(),
-                display_name: "Weather".to_string(),
-                icon: "resources/icon.png".to_string(),
-                show_in_launcher: true,
-            }),
             metadata: None,
         }
     }
@@ -162,11 +132,11 @@ mod tests {
     }
 
     #[test]
-    fn signed_bundle_manifest_binds_resources_and_entrypoint() {
+    fn signed_bundle_manifest_binds_resources() {
         let source = example();
         assert_eq!(
             source.clone().into_bundle_manifest(vec![]),
-            Err(Error::InvalidApplication)
+            Err(Error::InvalidFileList)
         );
         let files = vec![
             ManifestFile {
@@ -183,15 +153,11 @@ mod tests {
         let manifest = source.into_bundle_manifest(files).unwrap();
         assert_eq!(manifest.xila_version, XilaVersion::new(0, 1));
         assert_eq!(manifest.files.len(), 2);
-        assert!(manifest.application.is_some());
     }
 
     #[test]
     fn reject_unsafe_source_metadata() {
         let mut source = example();
-        source.application.as_mut().unwrap().icon = "../secrets".into();
-        assert_eq!(source.validate(), Err(Error::InvalidApplication));
-        source = example();
         source.name = "Invalid".into();
         assert_eq!(source.validate(), Err(Error::InvalidIdentifier));
         source = example();

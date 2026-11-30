@@ -1,8 +1,8 @@
-"""Repository-hosted JSON Schema regression tests for experimental version 2 manifests.
+"""Repository-hosted JSON Schema regression tests for experimental version 3 manifests.
 
 Requires: python -m pip install jsonschema==4.25.1
 This test checks *editor-facing* structural validation. Runtime trust, hashing,
-path uniqueness and cross-file entrypoint resolution are checked in Rust.
+path uniqueness and cross-file shortcut resolution are checked in Rust.
 """
 import copy
 import json
@@ -26,7 +26,7 @@ class ManifestSchemaTests(unittest.TestCase):
 
     def test_standalone_executable_package(self):
         VALIDATOR.validate(FIXTURE)
-        self.assertEqual(FIXTURE["format_version"], 2)
+        self.assertEqual(FIXTURE["format_version"], 3)
         package = copy.deepcopy(FIXTURE)
         package["$schema"] = None
         VALIDATOR.validate(package)
@@ -38,24 +38,25 @@ class ManifestSchemaTests(unittest.TestCase):
             "size": 3,
             "sha256": "a" * 64,
         })
-        bundle["application"] = {
-            "entrypoint": "executables/example.wasm",
-            "display_name": "Example",
-            "icon": "resources/icon.png",
-            "show_in_launcher": True,
-        }
+        bundle["files"].append({
+            "path": "shortcuts/example.json",
+            "size": 120,
+            "sha256": "b" * 64,
+        })
         VALIDATOR.validate(bundle)
 
-    def test_builtin_native_application_without_embedded_files(self):
-        built_in = copy.deepcopy(FIXTURE)
-        built_in["files"] = []
-        built_in["application"] = {
-            "entrypoint": "/system/executables/settings",
-            "display_name": "Settings",
-            "icon": "",
-            "show_in_launcher": True,
-        }
-        VALIDATOR.validate(built_in)
+    def test_rejects_invalid_shortcut_paths_and_sizes(self):
+        for path, size in [
+            ("shortcut.json", 16),
+            ("shortcuts", 16),
+            ("shortcuts/.main.json", 16),
+            ("shortcuts/nested/main.json", 16),
+            ("shortcuts/main.json", 2049),
+        ]:
+            package = copy.deepcopy(FIXTURE)
+            package["files"][0].update(path=path, size=size)
+            with self.subTest(path=path, size=size):
+                self.assertFalse(VALIDATOR.is_valid(package))
 
     def test_native_dotted_target(self):
         package = copy.deepcopy(FIXTURE)
@@ -96,28 +97,6 @@ class ManifestSchemaTests(unittest.TestCase):
         package = copy.deepcopy(FIXTURE)
         package["files"][0]["sha256"] = "x" * 64
         self.assertFalse(VALIDATOR.is_valid(package))
-
-    def test_rejects_application_invalid_paths_and_properties(self):
-        app = {
-            "entrypoint": "executables/example.wasm",
-            "display_name": "Example",
-            "icon": "",
-            "show_in_launcher": True,
-        }
-        for changes in [
-            {"entrypoint": "../escape"},
-            {"entrypoint": "/etc/passwd"},
-            {"entrypoint": "/system/executables/../escape"},
-            {"entrypoint": "/applications/executables/./tool"},
-            {"icon": "../escape.png"},
-            {"display_name": "   "},
-            {"show_in_launcher": "yes"},
-            {"unsupported": True},
-        ]:
-            package = copy.deepcopy(FIXTURE)
-            package["application"] = dict(app, **changes)
-            with self.subTest(changes=changes):
-                self.assertFalse(VALIDATOR.is_valid(package))
 
     def test_metadata_control_characters_and_byte_limits(self):
         package = copy.deepcopy(FIXTURE)

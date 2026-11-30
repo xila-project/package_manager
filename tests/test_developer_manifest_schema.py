@@ -15,18 +15,12 @@ VALIDATOR = Draft202012Validator(SCHEMA)
 
 VALID_SOURCE = {
     "$schema": "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/developer-manifest.schema.json",
-    "format_version": 2,
+    "format_version": 3,
     "name": "example.xila.weather",
     "version": "1.0.0",
     "target": "wasm32-wasip1",
     "xila_version": "0.1",
     "capabilities": [],
-    "application": {
-        "entrypoint": "executables/weather.wasm",
-        "display_name": "Weather",
-        "icon": "resources/icon.png",
-        "show_in_launcher": True,
-    },
 }
 
 
@@ -78,9 +72,6 @@ class DeveloperManifestSchemaTests(unittest.TestCase):
         Draft202012Validator.check_schema(SCHEMA)
         self.assertEqual(SCHEMA["$id"], VALID_SOURCE["$schema"])
         VALIDATOR.validate(VALID_SOURCE)
-        standalone = copy.deepcopy(VALID_SOURCE)
-        standalone["application"] = None
-        VALIDATOR.validate(standalone)
 
     def test_generated_metadata_is_rejected_in_developer_manifest(self):
         for changes in [

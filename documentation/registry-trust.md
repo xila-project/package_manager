@@ -4,6 +4,7 @@ Each package has its own Ed25519 signing key. The repository key authenticates
 a registry entry that pins the package key for one identifier and version.
 The package key authenticates the manifest. The manifest authenticates each
 file by SHA-256.
+Registry entries use format 4. The root uses format 1 and the index uses format 2.
 
 ## Keys and files
 

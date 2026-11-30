@@ -127,6 +127,7 @@ fn refresh_cmake_cache(directory: &Path, toolchain: Option<&Path>) -> Result<()>
 struct BuildInputs {
     artifact: Option<String>,
     shortcuts: Option<Vec<String>>,
+    resources: Option<Vec<String>>,
     features: Option<Vec<String>>,
     cargo_configuration: Option<String>,
     cmake_toolchain: Option<String>,
@@ -379,33 +380,17 @@ pub fn build(
     let artifact = inputs
         .artifact
         .as_deref()
-        .or_else(|| match system {
-            BuildSystem::Cargo => None,
-            _ => manifest
-                .application
-                .as_ref()
-                .map(|application| application.entrypoint.as_str()),
-        })
         .ok_or_else(|| invalid("project package metadata requires an artifact path"))?
         .replace("{target}", &manifest.target);
-    let executable = match &manifest.application {
-        Some(application) if !application.entrypoint.starts_with('/') => {
-            application.entrypoint.clone()
-        }
-        _ => {
-            let filename = artifact.rsplit('/').next().unwrap_or_default();
-            format!("{EXECUTABLES_DIRECTORY}/{filename}")
-        }
-    };
+    let filename = artifact.rsplit('/').next().unwrap_or_default();
+    let executable = format!("{EXECUTABLES_DIRECTORY}/{filename}");
 
-    let shortcut = match inputs.shortcuts.as_deref().unwrap_or_default() {
-        [] => root
-            .join("shortcut.json")
-            .is_file()
-            .then_some("shortcut.json"),
-        [shortcut] => Some(shortcut.as_str()),
-        _ => return Err(invalid("the current package format supports one shortcut").into()),
-    };
+    let shortcuts = inputs.shortcuts.as_deref().unwrap_or_default();
+    crate::shortcut::validate_paths(shortcuts.iter().map(String::as_str))?;
+    let resources = inputs.resources.as_deref().unwrap_or_default();
+    if resources.iter().any(|path| path.starts_with("shortcuts/")) {
+        return Err(invalid("declare shortcut files in shortcuts, not resources").into());
+    }
 
     let target_directory = root.join("target");
     fs::create_dir_all(&target_directory)?;
@@ -446,19 +431,12 @@ pub fn build(
     fs::create_dir(&source)?;
     fs::write(source.join(DEVELOPER_MANIFEST_FILENAME), developer_manifest)?;
     copy_package_file(&artifact, &source, &executable, signing_key)?;
-    if let Some(application) = &manifest.application
-        && !application.icon.is_empty()
-    {
-        stage_file(
-            &root,
-            &application.icon,
-            &source,
-            &application.icon,
-            signing_key,
-        )?;
+    for path in shortcuts {
+        crate::safe_file(&root, path)?;
+        stage_file(&root, path, &source, path, signing_key)?;
     }
-    if let Some(shortcut) = shortcut {
-        stage_file(&root, shortcut, &source, "shortcut.json", signing_key)?;
+    for path in resources {
+        stage_file(&root, path, &source, path, signing_key)?;
     }
 
     let bundle = staging.path().join("package.app");

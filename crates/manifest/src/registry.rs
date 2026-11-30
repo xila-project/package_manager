@@ -17,7 +17,7 @@ use crate::{
 /// Editor-facing JSON Schema; a tooling hint, never a trust anchor.
 pub const REGISTRY_ENTRY_SCHEMA_URL: &str = "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/registry-entry.schema.json";
 /// Current experimental registry entry format version.
-pub const REGISTRY_FORMAT_VERSION: u32 = 3;
+pub const REGISTRY_FORMAT_VERSION: u32 = 4;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Archive {
@@ -40,8 +40,6 @@ pub struct RegistryEntry {
     /// Minimum compatible Xila release, copied from the signed manifest.
     pub xila_version: XilaVersion,
     pub capabilities: Vec<String>,
-    /// Launcher name when the package is an application.
-    pub display_name: Option<String>,
     pub metadata: Option<Metadata>,
     /// Public key and generation pinned for this version of the package.
     pub package_key: PackageKey,
@@ -81,10 +79,6 @@ impl RegistryEntry {
             target: manifest.target.clone(),
             xila_version: manifest.xila_version,
             capabilities: manifest.capabilities.clone(),
-            display_name: manifest
-                .application
-                .as_ref()
-                .map(|application| application.display_name.clone()),
             metadata: manifest.metadata.clone(),
             package_key,
             archive,
@@ -106,13 +100,6 @@ impl RegistryEntry {
         }
         crate::validate_identity(&self.name, &self.version, &self.target)?;
         crate::validate_capabilities(&self.capabilities)?;
-        if self
-            .display_name
-            .as_deref()
-            .is_some_and(|name| name.trim().is_empty() || name.len() > 128)
-        {
-            return Err(Error::InvalidApplication);
-        }
         if let Some(metadata) = &self.metadata {
             metadata.validate()?;
         }
@@ -128,16 +115,11 @@ impl RegistryEntry {
 
     /// Require every field copied from the archive to equal its signed manifest.
     pub fn check_manifest(&self, manifest: &Manifest) -> Result<(), Error> {
-        let display_name = manifest
-            .application
-            .as_ref()
-            .map(|application| &application.display_name);
         if self.name != manifest.name
             || self.version != manifest.version
             || self.target != manifest.target
             || self.xila_version != manifest.xila_version
             || self.capabilities != manifest.capabilities
-            || self.display_name.as_ref() != display_name
             || self.metadata != manifest.metadata
         {
             return Err(Error::RegistryMismatch);
@@ -164,7 +146,7 @@ pub fn encode_registry_entry(entry: &RegistryEntry) -> Result<String, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Application, FORMAT_VERSION, ManifestFile, SCHEMA_URL};
+    use crate::{FORMAT_VERSION, ManifestFile, SCHEMA_URL};
 
     fn manifest() -> Manifest {
         Manifest {
@@ -180,12 +162,6 @@ mod tests {
                 size: 4,
                 sha256: "a".repeat(64),
             }],
-            application: Some(Application {
-                entrypoint: "executables/clock.wasm".into(),
-                display_name: "Clock".into(),
-                icon: String::new(),
-                show_in_launcher: true,
-            }),
             metadata: Some(Metadata {
                 summary: "Shows the time".into(),
                 license: "MIT".into(),
@@ -212,7 +188,6 @@ mod tests {
     fn entry_round_trips_and_matches_its_manifest() {
         let manifest = manifest();
         let entry = RegistryEntry::from_manifest(&manifest, package_key(), archive()).unwrap();
-        assert_eq!(entry.display_name.as_deref(), Some("Clock"));
         let encoded = encode_registry_entry(&entry).unwrap();
         assert!(encoded.contains(r#""xila_version":"0.1""#));
         let decoded = decode_registry_entry(encoded.as_bytes()).unwrap();

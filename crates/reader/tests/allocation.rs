@@ -6,7 +6,7 @@ use std::{
 use ed25519_dalek::{Signer, SigningKey};
 use xila_package_bundle::{FileHasher, signing_message};
 use xila_package_manifest::{
-    Application, FORMAT_VERSION, MAX_FILES, Manifest, SCHEMA_URL, SIGNED_DOMAIN, XilaVersion,
+    FORMAT_VERSION, MAX_FILES, Manifest, SCHEMA_URL, SIGNED_DOMAIN, XilaVersion,
 };
 use xila_package_reader::{Error, StreamingVerifier};
 use xila_package_verification::PublicKey;
@@ -123,12 +123,6 @@ fn large_manifest_archive(sign: bool) -> (Vec<u8>, PublicKey, usize, usize) {
         xila_version: XilaVersion::new(0, 1),
         capabilities: vec![],
         files,
-        application: Some(Application {
-            entrypoint: paths[0].clone(),
-            display_name: "Large Manifest Benchmark".into(),
-            icon: String::new(),
-            show_in_launcher: true,
-        }),
         metadata: None,
     };
 

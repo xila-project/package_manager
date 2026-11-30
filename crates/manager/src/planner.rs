@@ -836,7 +836,6 @@ mod tests {
             target: TARGET.into(),
             xila_version: RUNNING,
             capabilities: vec![],
-            display_name: None,
             metadata: None,
             package_key: xila_package_manifest::PackageKey::new(
                 1,
