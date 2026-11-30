@@ -52,8 +52,8 @@ See the [builder instructions](../crates/builder/README.md) for build commands.
 1. Publish a package builder that writes package format 3 and registry entry
    format 4. Update the release jobs to use that builder.
 2. Check each package identifier. Use at least three reverse-DNS components
-   and register the namespace and the package's signing key before submitting
-   the release to the registry. If the identifier changes, treat the new
+   and prepare proof of namespace ownership. The first registry entry pins
+   the package signing key at generation 1. If the identifier changes, treat the new
    identifier as a separate installation. Record the old and new identifiers
    in the release instructions.
 3. Build and sign each format 3 archive under a new release version. Publish
