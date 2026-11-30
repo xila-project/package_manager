@@ -1,0 +1,8 @@
+{
+  "name": "Greeting",
+  "command": "@bundle/executables/greeting",
+  "arguments": [],
+  "terminal": false,
+  "icon_string": "",
+  "icon_color": [0, 0, 0]
+}

@@ -1,0 +1,387 @@
+// The C fixtures use Make and CMake with a Unix-style compiler.
+#![cfg(unix)]
+
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
+
+use sha2::{Digest, Sha256};
+use tempfile::TempDir;
+use xila_package_manifest::SIGNATURE_PATH;
+
+fn copy_fixture(fixture: &str, output: &Path) {
+    fn copy_tree(source: &Path, destination: &Path) {
+        fs::create_dir_all(destination).unwrap();
+        for entry in fs::read_dir(source).unwrap() {
+            let entry = entry.unwrap();
+            let destination = destination.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_tree(&entry.path(), &destination);
+            } else {
+                fs::copy(entry.path(), destination).unwrap();
+            }
+        }
+    }
+
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/project-build")
+            .join(fixture),
+        output,
+    );
+}
+
+fn package_command(directory: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_xila-package"));
+    command
+        .current_dir(directory)
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("CARGO_BUILD_TARGET_DIR");
+    command
+}
+
+fn package(directory: &Path, arguments: &[&str]) -> Output {
+    package_command(directory).args(arguments).output().unwrap()
+}
+
+fn success(output: Output) {
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn default_archive(project: &Path) -> Vec<u8> {
+    fs::read(project.join("target/example.xila.greeting-1.2.3.xpk")).unwrap()
+}
+
+fn host_target() -> String {
+    let compiler = Command::new("rustc").arg("-vV").output().unwrap();
+    let version = String::from_utf8(compiler.stdout).unwrap();
+    version
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .unwrap()
+        .into()
+}
+
+#[test]
+fn cargo_builds_and_signs_the_declared_artifact_and_shortcut() {
+    let directory = TempDir::new().unwrap();
+    let project = directory.path().join("project with spaces");
+    copy_fixture("cargo", &project);
+    let target_directory = directory.path().join("external target");
+    fs::create_dir(&target_directory).unwrap();
+    std::os::unix::fs::symlink(&target_directory, project.join("target")).unwrap();
+    let target = host_target();
+    success(package(
+        directory.path(),
+        &["key", "generate", "private.seed", "public.key"],
+    ));
+    success(package(
+        directory.path(),
+        &[
+            "build",
+            "project with spaces",
+            "--target",
+            &target,
+            "--signing-key",
+            "private.seed",
+        ],
+    ));
+
+    let archive = default_archive(&project);
+    let key = fs::read(directory.path().join("public.key")).unwrap();
+    let key = xila_package_verification::PublicKey::from_bytes(key.as_slice().try_into().unwrap())
+        .unwrap();
+    let manifest = xila_package_reader::verify_signed(&archive, &key).unwrap();
+    assert_eq!(manifest.target, target);
+    assert_eq!(manifest.name, "example.xila.greeting");
+    assert_eq!(manifest.version, "1.2.3");
+    assert_eq!(
+        manifest
+            .files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "executables/greeting",
+            "resources/icon.txt",
+            "shortcut.json"
+        ]
+    );
+    assert!(!project.join("xila-package.json").exists());
+}
+
+#[test]
+fn cargo_uses_the_current_artifact_and_the_project_configuration() {
+    let directory = TempDir::new().unwrap();
+    let project = directory.path().join("native project");
+    copy_fixture("cargo", &project);
+    let target = host_target();
+    let stale = project.join(format!("target/{target}/release/greeting"));
+    fs::create_dir_all(stale.parent().unwrap()).unwrap();
+    fs::write(&stale, b"stale executable").unwrap();
+
+    let manifest = project.join("Cargo.toml");
+    let metadata = fs::read_to_string(&manifest).unwrap();
+    fs::write(
+        manifest,
+        metadata.replace(
+            "features = [\"greeting\"]",
+            "features = [\"greeting\"]\ncargo_configuration = \".cargo/guest.toml\"",
+        ),
+    )
+    .unwrap();
+    fs::create_dir(project.join(".cargo")).unwrap();
+    fs::write(
+        project.join(".cargo/guest.toml"),
+        format!("[target.{target}]\nrustflags = [\"--cfg=package_guest\"]\n"),
+    )
+    .unwrap();
+    fs::write(
+        project.join("src/main.rs"),
+        r#"
+#[cfg(not(package_guest))]
+compile_error!("the guest Cargo configuration is required");
+
+fn main() {
+    println!("current executable from the guest configuration");
+}
+"#,
+    )
+    .unwrap();
+
+    let external_target = directory.path().join("external target");
+    success(
+        package_command(directory.path())
+            .env("CARGO_TARGET_DIR", &external_target)
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .args(["build", "native project", "--target", &target])
+            .output()
+            .unwrap(),
+    );
+    let executable = fs::read(external_target.join(format!("{target}/release/greeting"))).unwrap();
+    let archive = default_archive(&project);
+    let manifest = xila_package_reader::inspect_unsigned(&archive).unwrap();
+    let packaged = manifest
+        .files
+        .iter()
+        .find(|file| file.path == "executables/greeting")
+        .unwrap();
+    let digest: String = Sha256::digest(executable)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(packaged.sha256, digest);
+}
+
+#[test]
+fn rejects_a_staged_file_outside_the_project() {
+    let directory = TempDir::new().unwrap();
+    let project = directory.path().join("project");
+    copy_fixture("cargo", &project);
+    let external_icon = directory.path().join("external-icon.txt");
+    fs::write(&external_icon, b"external icon").unwrap();
+    let icon = project.join("resources/icon.txt");
+    fs::remove_file(&icon).unwrap();
+    std::os::unix::fs::symlink(external_icon, icon).unwrap();
+
+    let output = package(&project, &["build", ".", "--target", &host_target()]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("expected a file inside the project: resources/icon.txt")
+    );
+    assert!(
+        !project
+            .join("target/example.xila.greeting-1.2.3.xpk")
+            .exists()
+    );
+}
+
+fn toolchain_available(build_system: &str) -> bool {
+    let available = [build_system, "cc"].iter().all(|program| {
+        Command::new(program)
+            .arg("--version")
+            .output()
+            .is_ok_and(|output| output.status.success())
+    });
+    if !available {
+        assert!(
+            std::env::var_os("XILA_REQUIRE_C_TOOLCHAIN").is_none(),
+            "{build_system} and cc must be installed"
+        );
+        eprintln!("Skipping fixture because {build_system} or cc is unavailable");
+    }
+    available
+}
+
+#[test]
+fn make_builds_an_unsigned_package() {
+    if !toolchain_available("make") {
+        return;
+    }
+    let directory = TempDir::new().unwrap();
+    copy_fixture("c-make", directory.path());
+    success(package(directory.path(), &["build", "."]));
+    let archive = default_archive(directory.path());
+    let manifest = xila_package_reader::inspect_unsigned(&archive).unwrap();
+    assert_eq!(manifest.target, "x86_64-unknown-linux-gnu");
+    assert_eq!(manifest.files[0].path, "executables/greeting");
+    assert_eq!(manifest.files[0].sha256.len(), 64);
+    assert!(
+        !archive
+            .windows(SIGNATURE_PATH.len())
+            .any(|window| window == SIGNATURE_PATH.as_bytes())
+    );
+}
+
+#[test]
+fn cmake_override_uses_the_requested_output_and_preserves_it() {
+    if !toolchain_available("cmake") {
+        return;
+    }
+    let directory = TempDir::new().unwrap();
+    copy_fixture("c-cmake", directory.path());
+    fs::write(directory.path().join("Makefile"), "all:\n\tfalse\n").unwrap();
+    let arguments = [
+        "build",
+        ".",
+        "--build-system",
+        "cmake",
+        "--output",
+        "greeting.xpk",
+    ];
+    success(package(directory.path(), &arguments));
+    let output = directory.path().join("greeting.xpk");
+    let original = fs::read(&output).unwrap();
+    let manifest = xila_package_reader::inspect_unsigned(&original).unwrap();
+    assert_eq!(manifest.files[0].path, "executables/greeting");
+    assert!(!package(directory.path(), &arguments).status.success());
+    assert_eq!(fs::read(output).unwrap(), original);
+}
+
+#[test]
+fn failed_make_does_not_publish_an_archive() {
+    if !toolchain_available("make") {
+        return;
+    }
+    let directory = TempDir::new().unwrap();
+    copy_fixture("c-make", directory.path());
+    fs::write(directory.path().join("Makefile"), "all:\n\tfalse\n").unwrap();
+    let result = package(
+        directory.path(),
+        &["build", ".", "--output", "greeting.xpk"],
+    );
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("make failed"));
+    assert!(!directory.path().join("greeting.xpk").exists());
+}
+
+#[test]
+fn cmake_reconfigures_after_the_sdk_current_link_moves() {
+    if !toolchain_available("cmake") {
+        return;
+    }
+    let directory = TempDir::new().unwrap();
+    let project = directory.path();
+    copy_fixture("c-cmake", project);
+    let sdk = project.join("sdk");
+    let old = sdk.join("old");
+    let new = sdk.join("new");
+    fs::create_dir_all(&old).unwrap();
+    fs::create_dir_all(&new).unwrap();
+    fs::copy(project.join("toolchain.cmake"), new.join("toolchain.cmake")).unwrap();
+    fs::rename(project.join("toolchain.cmake"), old.join("toolchain.cmake")).unwrap();
+    let current = sdk.join("current");
+    std::os::unix::fs::symlink("old", &current).unwrap();
+    std::os::unix::fs::symlink(
+        "sdk/current/toolchain.cmake",
+        project.join("toolchain.cmake"),
+    )
+    .unwrap();
+
+    success(package(project, &["build", ".", "--output", "first.xpk"]));
+    fs::remove_file(&current).unwrap();
+    std::os::unix::fs::symlink("new", &current).unwrap();
+    fs::remove_file(old.join("toolchain.cmake")).unwrap();
+
+    success(package(project, &["build", ".", "--output", "second.xpk"]));
+    let archive = fs::read(project.join("second.xpk")).unwrap();
+    xila_package_reader::inspect_unsigned(&archive).unwrap();
+}
+
+#[test]
+fn cmake_reconfigures_after_the_toolchain_setting_is_removed() {
+    if !toolchain_available("cmake") {
+        return;
+    }
+    let directory = TempDir::new().unwrap();
+    let project = directory.path();
+    copy_fixture("c-cmake", project);
+    success(package(project, &["build", ".", "--output", "first.xpk"]));
+
+    let manifest_path = project.join("xila-package.json");
+    let manifest = fs::read_to_string(&manifest_path).unwrap();
+    let without_toolchain = manifest.replace(",\n    \"cmake_toolchain\": \"toolchain.cmake\"", "");
+    assert_ne!(manifest, without_toolchain);
+    fs::write(&manifest_path, without_toolchain).unwrap();
+    fs::remove_file(project.join("toolchain.cmake")).unwrap();
+    // The fixture refuses to configure without its toolchain; drop that check.
+    let lists_path = project.join("CMakeLists.txt");
+    let lists = fs::read_to_string(&lists_path).unwrap();
+    let without_check = lists.replace(
+        "if(NOT GREETING_TOOLCHAIN)\n  message(FATAL_ERROR \"The fixture toolchain file is required.\")\nendif()\n",
+        "",
+    );
+    assert_ne!(lists, without_check);
+    fs::write(&lists_path, without_check).unwrap();
+
+    success(package(project, &["build", ".", "--output", "second.xpk"]));
+    let archive = fs::read(project.join("second.xpk")).unwrap();
+    xila_package_reader::inspect_unsigned(&archive).unwrap();
+}
+
+#[test]
+fn cmake_keeps_its_cache_without_a_toolchain_setting() {
+    if !toolchain_available("cmake") {
+        return;
+    }
+    let directory = TempDir::new().unwrap();
+    let project = directory.path();
+    copy_fixture("c-cmake", project);
+    let manifest_path = project.join("xila-package.json");
+    let manifest = fs::read_to_string(&manifest_path).unwrap();
+    fs::write(
+        &manifest_path,
+        manifest.replace(",\n    \"cmake_toolchain\": \"toolchain.cmake\"", ""),
+    )
+    .unwrap();
+    // The project selects its own toolchain in the CMake cache, not through
+    // the builder. A cache variable set before project() works from CMake 3.20,
+    // the fixture minimum; the CMAKE_TOOLCHAIN_FILE environment variable needs
+    // 3.21.
+    let lists_path = project.join("CMakeLists.txt");
+    let lists = fs::read_to_string(&lists_path).unwrap();
+    let with_toolchain = lists.replace(
+        "project(greeting LANGUAGES C)",
+        "set(CMAKE_TOOLCHAIN_FILE \"${CMAKE_SOURCE_DIR}/toolchain.cmake\" CACHE FILEPATH \"\")\nproject(greeting LANGUAGES C)",
+    );
+    assert_ne!(lists, with_toolchain);
+    fs::write(&lists_path, with_toolchain).unwrap();
+    let build = |output: &str| success(package(project, &["build", ".", "--output", output]));
+    build("first.xpk");
+    // The builder removes CMakeFiles when it clears the cache; CMake keeps
+    // unknown files there.
+    let sentinel =
+        project.join("target/xila-package/cmake/x86_64-unknown-linux-gnu/CMakeFiles/kept");
+    fs::write(&sentinel, "").unwrap();
+    build("second.xpk");
+    assert!(sentinel.exists(), "the CMake cache was cleared");
+}

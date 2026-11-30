@@ -66,6 +66,18 @@ retains directory traversal, file copying, signing-key file reads and TAR
 creation; these can be replaced with Xila-specific adapters later without
 changing the portable bundle and manifest formats.
 
+## Build a package from a project
+
+Run this command from the root of a Cargo, Make or CMake project with
+[package metadata](crates/builder/README.md#build-from-a-project).
+
+```sh
+xila-package build .
+```
+
+The command runs the project's toolchain, verifies the package and writes
+`target/<identifier>-<version>.xpk`. Pass `--signing-key <seed>` to sign it.
+
 ## Native bundle build workflow
 
 There are **two distinct manifests**:

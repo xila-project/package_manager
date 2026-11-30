@@ -1,0 +1,22 @@
+[package]
+name = "greeting"
+version = "0.1.0"
+edition = "2024"
+
+[package.metadata.xila]
+name = "example.xila.greeting"
+version = "1.2.3"
+target = "wasm32-wasip1"
+xila_version = "0.1"
+artifact = "target/{target}/release/greeting"
+shortcuts = ["launcher.json"]
+features = ["greeting"]
+
+[package.metadata.xila.application]
+entrypoint = "executables/greeting"
+display_name = "Greeting"
+icon = "resources/icon.txt"
+show_in_launcher = true
+
+[features]
+greeting = []
