@@ -363,16 +363,19 @@ fn cmake_keeps_its_cache_without_a_toolchain_setting() {
         manifest.replace(",\n    \"cmake_toolchain\": \"toolchain.cmake\"", ""),
     )
     .unwrap();
-    // CMake receives the toolchain from the environment, not from the builder.
-    let toolchain = project.join("toolchain.cmake");
-    let build = |output: &str| {
-        let result = package_command(project)
-            .env("CMAKE_TOOLCHAIN_FILE", &toolchain)
-            .args(["build", ".", "--output", output])
-            .output()
-            .unwrap();
-        success(result);
-    };
+    // The project selects its own toolchain in the CMake cache, not through
+    // the builder. A cache variable set before project() works from CMake 3.20,
+    // the fixture minimum; the CMAKE_TOOLCHAIN_FILE environment variable needs
+    // 3.21.
+    let lists_path = project.join("CMakeLists.txt");
+    let lists = fs::read_to_string(&lists_path).unwrap();
+    let with_toolchain = lists.replace(
+        "project(greeting LANGUAGES C)",
+        "set(CMAKE_TOOLCHAIN_FILE \"${CMAKE_SOURCE_DIR}/toolchain.cmake\" CACHE FILEPATH \"\")\nproject(greeting LANGUAGES C)",
+    );
+    assert_ne!(lists, with_toolchain);
+    fs::write(&lists_path, with_toolchain).unwrap();
+    let build = |output: &str| success(package(project, &["build", ".", "--output", output]));
     build("first.xpk");
     // The builder removes CMakeFiles when it clears the cache; CMake keeps
     // unknown files there.
