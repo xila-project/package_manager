@@ -55,42 +55,10 @@ fn command_generates_updates_and_packs() {
     // A standalone binary is not automatically an application.
     let bytes = fs::read(&archive).unwrap();
     let contents = xila_package_reader::inspect_unsigned(&bytes).unwrap();
-    assert!(contents.application.is_none());
     assert_eq!(
         contents.xila_version,
         xila_package_manifest::XilaVersion::new(0, 1)
     );
-    assert!(
-        Command::new(binary)
-            .args([
-                "manifest",
-                "application",
-                manifest.to_str().unwrap(),
-                "executables/calculator.wasm",
-                "Calculator",
-            ])
-            .status()
-            .unwrap()
-            .success()
-    );
-    assert!(
-        Command::new(binary)
-            .args([
-                "pack",
-                source.to_str().unwrap(),
-                manifest.to_str().unwrap(),
-                archive.to_str().unwrap(),
-            ])
-            .status()
-            .unwrap()
-            .success()
-    );
-    let bytes = fs::read(&archive).unwrap();
-    let contents = xila_package_reader::inspect_unsigned(&bytes).unwrap();
-    let app = contents.application.as_ref().unwrap();
-    assert_eq!(app.entrypoint, "executables/calculator.wasm");
-    assert_eq!(app.display_name, "Calculator");
-    assert!(app.show_in_launcher);
     assert_eq!(contents.name, "dev.xila.calculator");
     assert_eq!(contents.files[0].path, "executables/calculator.wasm");
     let mutated = temp.path().join("mutated");
@@ -154,7 +122,6 @@ fn supports_derived_help_and_version() {
         vec!["manifest", "--help"],
         vec!["manifest", "generate", "--help"],
         vec!["manifest", "update", "--help"],
-        vec!["manifest", "application", "--help"],
         vec!["pack", "--help"],
     ] {
         let output = Command::new(binary).args(arguments).output().unwrap();
@@ -266,9 +233,10 @@ fn externally_signed_developer_bundle_authenticates_shortcut() {
         include_bytes!("fixtures/package-workflow-developer.json"),
     )
     .unwrap();
+    fs::create_dir(source.join("shortcuts")).unwrap();
     fs::write(
-        source.join("shortcut.json"),
-        include_bytes!("fixtures/package-workflow-shortcut.json"),
+        source.join("shortcuts/example.json"),
+        include_bytes!("fixtures/package-workflow-shortcuts/example.json"),
     )
     .unwrap();
     let bundle = temp.path().join("bundle.app");
@@ -377,7 +345,7 @@ fn registry_entry_is_generated_from_and_checked_against_a_signed_bundle() {
         .unwrap();
         fs::write(
             temp.path().join(source).join("xila-package.json"),
-            r#"{"format_version":2,"name":"dev.xila.clock","version":"0.1.0","target":"wasm32-wasip1","xila_version":"0.1","capabilities":[],"application":{"entrypoint":"executables/clock.wasm","display_name":"Clock","icon":"","show_in_launcher":true},"metadata":{"summary":"Shows the time","license":"Apache-2.0","source":"https://github.com/xila-project/applications","homepage":null}}"#,
+            r#"{"format_version":3,"name":"dev.xila.clock","version":"0.1.0","target":"wasm32-wasip1","xila_version":"0.1","capabilities":[],"metadata":{"summary":"Shows the time","license":"Apache-2.0","source":"https://github.com/xila-project/applications","homepage":null}}"#,
         )
         .unwrap();
         let bundle = path(&format!("{source}.app"));
@@ -411,7 +379,7 @@ fn registry_entry_is_generated_from_and_checked_against_a_signed_bundle() {
         "{entry}"
     );
     assert!(entry.contains(r#""summary":"Shows the time""#), "{entry}");
-    assert!(entry.contains(r#""display_name":"Clock""#), "{entry}");
+    assert!(!entry.contains("display_name"), "{entry}");
     assert!(run(&[
         "registry",
         "verify",
@@ -486,7 +454,7 @@ fn registry_check_validates_keys_placement_and_archives() {
     fs::write(temp.path().join("src/executables/clock.wasm"), b"clock").unwrap();
     fs::write(
         temp.path().join("src/xila-package.json"),
-        r#"{"format_version":2,"name":"dev.xila.clock","version":"0.1.0","target":"wasm32-wasip1","xila_version":"0.1","capabilities":[],"application":{"entrypoint":"executables/clock.wasm","display_name":"Clock","icon":"","show_in_launcher":true},"metadata":null}"#,
+        r#"{"format_version":3,"name":"dev.xila.clock","version":"0.1.0","target":"wasm32-wasip1","xila_version":"0.1","capabilities":[],"metadata":null}"#,
     )
     .unwrap();
     assert!(
@@ -614,7 +582,7 @@ fn registry_init_creates_a_registry_that_signs_and_verifies_end_to_end() {
     fs::write(temp.path().join("source/executables/clock.wasm"), b"clock").unwrap();
     fs::write(
         path("source/xila-package.json"),
-        r#"{"format_version":2,"name":"example.xila.clock","version":"0.1.0","target":"wasm32-wasip1","xila_version":"0.1","capabilities":[],"application":{"entrypoint":"executables/clock.wasm","display_name":"Clock","icon":"","show_in_launcher":true},"metadata":null}"#,
+        r#"{"format_version":3,"name":"example.xila.clock","version":"0.1.0","target":"wasm32-wasip1","xila_version":"0.1","capabilities":[],"metadata":null}"#,
     )
     .unwrap();
     assert!(

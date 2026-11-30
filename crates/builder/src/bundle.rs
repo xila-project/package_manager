@@ -13,14 +13,14 @@ use std::{
 use ed25519_dalek::Signer;
 use xila_package_bundle::{Inventory, verify_signature};
 use xila_package_manifest::{
-    Application, DEVELOPER_MANIFEST_FILENAME, DEVELOPER_SCHEMA_URL, DeveloperManifest,
-    FORMAT_VERSION, MANIFEST_PATH, Manifest, SIGNATURE_PATH, XilaVersion, decode_developer,
-    encode_developer,
+    DEVELOPER_MANIFEST_FILENAME, DEVELOPER_SCHEMA_URL, DeveloperManifest, FORMAT_VERSION,
+    MANIFEST_PATH, Manifest, SIGNATURE_PATH, XilaVersion, decode_developer, encode_developer,
 };
 use xila_package_verification::PublicKey;
 
 use crate::{
     InventoryMode, Result, collect_files, hash_file, invalid, manifest_error, pack, safe_file,
+    shortcut::{self, Shortcut},
 };
 
 fn check_regular_file(path: &Path) -> Result<()> {
@@ -100,7 +100,6 @@ pub struct InitOptions<'a> {
     pub xila_version: XilaVersion,
     pub entrypoint: Option<&'a str>,
     pub display_name: Option<&'a str>,
-    pub icon: Option<&'a str>,
     pub standalone: bool,
 }
 
@@ -113,13 +112,26 @@ pub fn init(options: InitOptions<'_>) -> Result<()> {
         xila_version,
         entrypoint,
         display_name,
-        icon,
         standalone,
     } = options;
     check_output_absent(directory)?;
-    if standalone && (entrypoint.is_some() || display_name.is_some() || icon.is_some()) {
+    if standalone && (entrypoint.is_some() || display_name.is_some()) {
         return Err(invalid("standalone packages do not have application metadata").into());
     }
+    let shortcut = if standalone {
+        None
+    } else {
+        let default = if target == "wasm32-wasip1" {
+            "executables/main.wasm"
+        } else {
+            "executables/main"
+        };
+        Some(Shortcut::for_executable(
+            display_name.unwrap_or(name),
+            entrypoint.unwrap_or(default),
+            target,
+        )?)
+    };
     let config = DeveloperManifest {
         schema: Some(DEVELOPER_SCHEMA_URL.into()),
         format_version: FORMAT_VERSION,
@@ -128,16 +140,6 @@ pub fn init(options: InitOptions<'_>) -> Result<()> {
         target: target.into(),
         xila_version,
         capabilities: vec![],
-        application: if standalone {
-            None
-        } else {
-            Some(Application {
-                entrypoint: entrypoint.unwrap_or("executables/main.wasm").into(),
-                display_name: display_name.unwrap_or(name).into(),
-                icon: icon.unwrap_or_default().into(),
-                show_in_launcher: true,
-            })
-        },
         metadata: None,
     };
     let text = encode_developer(&config).map_err(|_| invalid("invalid authoring metadata"))?;
@@ -145,6 +147,13 @@ pub fn init(options: InitOptions<'_>) -> Result<()> {
     let result = (|| -> Result<()> {
         fs::create_dir(directory.join(xila_package_manifest::EXECUTABLES_DIRECTORY))?;
         fs::create_dir(directory.join("resources"))?;
+        if let Some(shortcut) = shortcut {
+            fs::create_dir(directory.join(shortcut::DIRECTORY))?;
+            fs::write(
+                directory.join(shortcut::DIRECTORY).join("main.json"),
+                miniserde::json::to_string(&shortcut),
+            )?;
+        }
         fs::write(directory.join(DEVELOPER_MANIFEST_FILENAME), text)?;
         Ok(())
     })();
@@ -208,6 +217,7 @@ fn inspect_bundle(root: &Path) -> Result<(Manifest, Vec<u8>, Option<[u8; 64]>)> 
     if actual != declared {
         return Err(invalid("bundle file inventory/hashes differ from runtime manifest").into());
     }
+    shortcut::validate_bundle(root, &manifest)?;
     Ok((manifest, raw, signature))
 }
 
@@ -242,7 +252,7 @@ pub fn build(source: &Path, output: &Path, signing_key: Option<&Path>) -> Result
     }
     let manifest = inventory
         .finish(config)
-        .map_err(|_| invalid("missing executable/icon or invalid application metadata"))?;
+        .map_err(|_| invalid("invalid package file inventory or metadata"))?;
     let raw = xila_package_manifest::encode(&manifest)
         .map_err(|_| invalid("generated runtime manifest failed validation"))?;
 
@@ -383,7 +393,6 @@ mod tests {
             xila_version: XilaVersion::new(0, 1),
             entrypoint: Some("executables/weather.wasm"),
             display_name: Some("Weather"),
-            icon: Some("resources/icon.png"),
             standalone: false,
         })
         .unwrap();
@@ -412,17 +421,15 @@ mod tests {
         assert!(!bundle.join(SIGNATURE_PATH).exists());
         let runtime = decode(&fs::read(bundle.join(MANIFEST_PATH)).unwrap()).unwrap();
         assert_eq!(runtime.xila_version, authored.xila_version);
-        assert_eq!(runtime.files.len(), 3);
+        assert_eq!(runtime.files.len(), 4);
         assert!(
             runtime
                 .files
                 .iter()
                 .any(|f| f.path == "resources/translations/en.json")
         );
-        assert_eq!(
-            runtime.application.unwrap().entrypoint,
-            "executables/weather.wasm"
-        );
+        assert!(runtime.file("shortcuts/main.json").is_some());
+        assert!(runtime.file("executables/weather.wasm").is_some());
         assert_eq!(
             fs::read(bundle.join("resources/icon.png")).unwrap(),
             b"icon bytes"
@@ -437,7 +444,6 @@ mod tests {
                 xila_version: XilaVersion::new(0, 1),
                 entrypoint: None,
                 display_name: None,
-                icon: None,
                 standalone: false,
             })
             .is_err()
@@ -453,7 +459,7 @@ mod tests {
         archive(&bundle, &archive_path).unwrap();
         let manifest =
             xila_package_reader::inspect_unsigned(&fs::read(&archive_path).unwrap()).unwrap();
-        assert_eq!(manifest.files.len(), 3);
+        assert_eq!(manifest.files.len(), 4);
 
         fs::write(bundle.join("resources/icon.png"), b"changed").unwrap();
         assert!(verify(&bundle, None).is_err());
@@ -477,7 +483,7 @@ mod tests {
         archive(&bundle, &xpk).unwrap();
         let key = PublicKey::from_bytes(&public).unwrap();
         let manifest = xila_package_reader::verify_signed(&fs::read(&xpk).unwrap(), &key).unwrap();
-        assert_eq!(manifest.files.len(), 3);
+        assert_eq!(manifest.files.len(), 4);
 
         fs::write(bundle.join("resources/translations/en.json"), b"evil").unwrap();
         assert!(verify(&bundle, Some(&public_path)).is_err());
@@ -563,7 +569,6 @@ mod tests {
             xila_version: XilaVersion::new(0, 1),
             entrypoint: None,
             display_name: None,
-            icon: None,
             standalone: true,
         })
         .unwrap();
@@ -571,6 +576,11 @@ mod tests {
         let bundle = temp.path().join("Tool.app");
         build(&source, &bundle, None).unwrap();
         let manifest = verify(&bundle, None).unwrap();
-        assert!(manifest.application.is_none());
+        assert!(
+            manifest
+                .files
+                .iter()
+                .all(|file| !file.path.starts_with("shortcuts/"))
+        );
     }
 }

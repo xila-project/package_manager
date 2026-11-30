@@ -15,7 +15,7 @@ on:
       - "tests/test_unpack_signing_input.py"
       - "tests/fixtures/package-workflow-manifest.json"
       - "crates/builder/tests/fixtures/package-workflow-developer.json"
-      - "crates/builder/tests/fixtures/package-workflow-shortcut.json"
+      - "crates/builder/tests/fixtures/package-workflow-shortcuts/**"
       - "tests/test_package_wasm.py"
 
 permissions:
@@ -24,6 +24,7 @@ permissions:
 jobs:
   inputs:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: "Setup | Checkout sources"
         uses: actions/checkout@v7
@@ -61,7 +62,7 @@ jobs:
     with:
       wasm-artifact: reusable-smoke-wasm
       manifest-path: crates/builder/tests/fixtures/package-workflow-developer.json
-      shortcut-path: crates/builder/tests/fixtures/package-workflow-shortcut.json
+      shortcuts-directory: crates/builder/tests/fixtures/package-workflow-shortcuts
       builder-ref: ${{ github.event.pull_request.head.sha || github.sha }}
       artifact-name: reusable-smoke-xila-package
       upload-artifact: true
@@ -69,6 +70,7 @@ jobs:
   verify:
     needs: package
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: "Setup | Download package artifact"
         uses: actions/download-artifact@v8
@@ -98,69 +100,12 @@ jobs:
               entry = manifest["files"][0]
               assert entry["sha256"] == hashlib.sha256(wasm).hexdigest()
               assert entry["size"] == len(wasm)
-              shortcut_bytes = tar.extractfile("shortcut.json").read()
+              shortcut_bytes = tar.extractfile("shortcuts/example.json").read()
               shortcut = json.loads(shortcut_bytes)
               assert shortcut["arguments"] == ["@bundle/executables/example.wasm"]
               hashes = {file["path"]: file for file in manifest["files"]}
-              assert "shortcut.json" in hashes
-              assert hashes["shortcut.json"]["sha256"] == hashlib.sha256(shortcut_bytes).hexdigest()
-              assert hashes["shortcut.json"]["size"] == len(shortcut_bytes)
+              assert "shortcuts/example.json" in hashes
+              assert hashes["shortcuts/example.json"]["sha256"] == hashlib.sha256(shortcut_bytes).hexdigest()
+              assert hashes["shortcuts/example.json"]["size"] == len(shortcut_bytes)
           print("Xila archive smoke test passed.")
-          PY
-  package-release:
-    needs: inputs
-    permissions:
-      contents: read
-    uses: ./.github/workflows/package-wasm.yml
-    with:
-      wasm-artifact: reusable-smoke-wasm
-      manifest-path: crates/builder/tests/fixtures/package-workflow-developer.json
-      shortcut-path: crates/builder/tests/fixtures/package-workflow-shortcut.json
-      builder-ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      builder-release: xila-package-builder-v0.4.0
-      builder-sha256: 02905040ef0c241c0cb6b006b729a0ee255b66b7e38ff938c8c12dac5df18554
-      artifact-name: reusable-smoke-xila-package-release
-      upload-artifact: true
-      publish-release: false
-  verify-release:
-    needs: package-release
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: "Setup | Download release-builder package artifact"
-        uses: actions/download-artifact@v8
-        with:
-          name: reusable-smoke-xila-package-release
-          path: out
-      - name: "Validate | Release-builder package and checksum"
-        env:
-          EXPECTED_SHA256: ${{ needs.package-release.outputs.sha256 }}
-          EXPECTED_FILENAME: ${{ needs.package-release.outputs.filename }}
-        run: |
-          python3 - <<'PY'
-          import hashlib
-          import json
-          import os
-          import pathlib
-          import tarfile
-
-          filename = os.environ["EXPECTED_FILENAME"]
-          data = (pathlib.Path("out") / filename).read_bytes()
-          assert hashlib.sha256(data).hexdigest() == os.environ["EXPECTED_SHA256"]
-          with tarfile.open(fileobj=__import__("io").BytesIO(data), mode="r:") as tar:
-              manifest = json.load(tar.extractfile(".xila/manifest.json"))
-              assert manifest["name"] == "example.xila.example"
-              wasm = tar.extractfile("executables/example.wasm").read()
-              assert wasm == b"\x00asm\x01\x00\x00\x00"
-              entry = manifest["files"][0]
-              assert entry["sha256"] == hashlib.sha256(wasm).hexdigest()
-              assert entry["size"] == len(wasm)
-              shortcut_bytes = tar.extractfile("shortcut.json").read()
-              shortcut = json.loads(shortcut_bytes)
-              assert shortcut["arguments"] == ["@bundle/executables/example.wasm"]
-              hashes = {file["path"]: file for file in manifest["files"]}
-              assert "shortcut.json" in hashes
-              assert hashes["shortcut.json"]["sha256"] == hashlib.sha256(shortcut_bytes).hexdigest()
-              assert hashes["shortcut.json"]["size"] == len(shortcut_bytes)
-          print("Xila release-builder archive smoke test passed.")
           PY

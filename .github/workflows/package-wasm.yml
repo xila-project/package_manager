@@ -16,8 +16,8 @@ on:
         description: "Relative path to the archive manifest JSON in the caller repository or manifest artifact"
         required: true
         type: string
-      shortcut-path:
-        description: "Optional application-owned shortcut.json relative to caller repository (included in the signed bundle)"
+      shortcuts-directory:
+        description: "Optional directory of launcher shortcuts relative to the caller repository"
         required: false
         type: string
         default: ""
@@ -159,7 +159,7 @@ jobs:
         env:
           INPUT_WASM_PATH: ${{ inputs.wasm-path }}
           INPUT_MANIFEST_PATH: ${{ inputs.manifest-path }}
-          INPUT_SHORTCUT_PATH: ${{ inputs.shortcut-path }}
+          INPUT_SHORTCUTS_DIRECTORY: ${{ inputs.shortcuts-directory }}
           INPUT_MANIFEST_ARTIFACT: ${{ inputs.manifest-artifact }}
           BUILDER_BINARY: ${{ inputs.builder-release != '' && format('{0}/xila-package-builder/xila-package', runner.temp) || format('{0}/package-manager/target/release/xila-package', github.workspace) }}
         run: |
@@ -173,7 +173,7 @@ jobs:
             --wasm-path "$INPUT_WASM_PATH" \
             --manifest-root "$manifest_root" \
             --manifest-path "$INPUT_MANIFEST_PATH" \
-            --shortcut-path "$INPUT_SHORTCUT_PATH" \
+            --shortcuts-directory "$INPUT_SHORTCUTS_DIRECTORY" \
             --staging "$RUNNER_TEMP/xila-package-payload" \
             --manifest-output "$RUNNER_TEMP/xila-package-manifest.json" \
             --output "$RUNNER_TEMP/xila-package-dist" \

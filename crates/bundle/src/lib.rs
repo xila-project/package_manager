@@ -163,7 +163,7 @@ pub fn verify_signature(
 mod tests {
     use super::*;
     use alloc::{string::ToString, vec};
-    use xila_package_manifest::{Application, FORMAT_VERSION, SCHEMA_URL, XilaVersion};
+    use xila_package_manifest::{FORMAT_VERSION, SCHEMA_URL, XilaVersion};
 
     fn authoring() -> DeveloperManifest {
         DeveloperManifest {
@@ -174,12 +174,6 @@ mod tests {
             target: "wasm32-wasip1".to_string(),
             xila_version: XilaVersion::new(0, 1),
             capabilities: vec![],
-            application: Some(Application {
-                entrypoint: "executables/app.wasm".to_string(),
-                display_name: "Example".to_string(),
-                icon: "resources/icon.png".to_string(),
-                show_in_launcher: true,
-            }),
             metadata: None,
         }
     }

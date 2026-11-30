@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/developer-manifest.schema.json",
-  "title": "Xila developer manifest (experimental version 2)",
+  "title": "Xila developer manifest (experimental version 3)",
   "description": "Editable developer configuration for xila-package build and xila-package bundle build. No files, sizes, hashes or signatures are written by developers; they are generated from the payload directory.",
   "type": "object",
   "additionalProperties": false,
@@ -11,8 +11,7 @@
     "version",
     "target",
     "xila_version",
-    "capabilities",
-    "application"
+    "capabilities"
   ],
   "properties": {
     "$schema": {
@@ -27,8 +26,8 @@
       ]
     },
     "format_version": {
-      "const": 2,
-      "description": "Experimental wire format version 2. Breaking changes may occur before the format is frozen."
+      "const": 3,
+      "description": "Experimental wire format version 3. Breaking changes may occur before the format is frozen."
     },
     "name": {
       "type": "string",
@@ -62,16 +61,6 @@
         "maxLength": 64
       }
     },
-    "application": {
-      "oneOf": [
-        {
-          "type": "null"
-        },
-        {
-          "$ref": "#/$defs/application"
-        }
-      ]
-    },
     "build": {
       "description": "Optional C project inputs for xila-package build.",
       "type": "object",
@@ -82,15 +71,25 @@
           "$ref": "#/$defs/relativePath"
         },
         "shortcuts": {
-          "description": "Project-relative paths of launcher shortcut descriptors. The current builder supports one shortcut.",
+          "description": "Project paths of shortcut descriptors. Each file is staged at the same bundle-relative path. Names must be unique, ignoring ASCII case.",
           "type": "array",
+          "uniqueItems": true,
           "items": {
-            "$ref": "#/$defs/relativePath"
+            "type": "string",
+            "pattern": "^shortcuts/[A-Za-z0-9][A-Za-z0-9._-]{0,83}\\.json(?![\\s\\S])"
           }
         },
         "cmake_toolchain": {
           "description": "Project-relative CMake toolchain file. {target} expands to the selected target.",
           "$ref": "#/$defs/relativePath"
+        },
+        "resources": {
+          "description": "Project-relative resource paths to copy into the bundle at the same paths.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/relativePath"
+          }
         }
       }
     },
@@ -113,55 +112,6 @@
       "maxLength": 200,
       "pattern": "^(?!\\.xila/)(?!.*(?:^|/)\\.\\.?(?:/|$))[^/\\\\\\u0000-\\u001f\\u007f]+(?:/[^/\\\\\\u0000-\\u001f\\u007f]+)*$",
       "description": "Nonempty bundle-relative path. No . or .. components, symlinks or special entries; the runtime additionally enforces UTF-8 byte-size limits."
-    },
-    "systemExecutable": {
-      "type": "string",
-      "pattern": "^/(?:system|applications)/executables/(?!\\.\\.?(?:/|$))(?!.*(?:/)\\.\\.?(?:/|$))[^/\\\\\\u0000-\\u001f\\u007f]+(?:/[^/\\\\\\u0000-\\u001f\\u007f]+)*$",
-      "description": "Reference to an existing preinstalled executable. This does not imply permissions or package ownership."
-    },
-    "application": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "entrypoint",
-        "display_name",
-        "icon",
-        "show_in_launcher"
-      ],
-      "properties": {
-        "entrypoint": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/relativePath"
-            },
-            {
-              "$ref": "#/$defs/systemExecutable"
-            }
-          ],
-          "description": "Bundle-relative application executable. The build tool ensures it exists in the generated signed file inventory."
-        },
-        "display_name": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "\\S"
-        },
-        "icon": {
-          "anyOf": [
-            {
-              "const": ""
-            },
-            {
-              "$ref": "#/$defs/relativePath"
-            }
-          ],
-          "description": "Optional bundle-relative icon. The build tool ensures it exists in the generated signed file inventory."
-        },
-        "show_in_launcher": {
-          "type": "boolean",
-          "description": "Launcher discovery only; does not automatically pin to Dock."
-        }
-      }
     },
     "metadata": {
       "description": "Descriptive catalog information copied into registry entries. Never grants trust.",

@@ -1,6 +1,6 @@
 # 0008. Carry the launcher shortcut as an ordinary signed file
 
-- Status: Accepted
+- Status: Superseded by record 0020
 - Date: 2026-11-02
 - Source: Recorded (https://github.com/xila-project/package_manager/pull/34, https://github.com/xila-project/package_manager/issues/33)
 - Crates: builder, manifest

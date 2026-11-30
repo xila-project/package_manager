@@ -11,7 +11,7 @@ This folder holds the decision records of this repository. Each record is one Ma
 | 0005   | Keep two manifests and sign the complete file inventory                          | Accepted | 2026-10-28 |
 | 0006   | Share the no_std inventory, hash and signing code between host and device        | Accepted | 2026-10-28 |
 | 0007   | Store executables in executables/ inside a bundle                                | Accepted | 2026-11-02 |
-| 0008   | Carry the launcher shortcut as an ordinary signed file                           | Accepted | 2026-11-02 |
+| 0008   | Carry the launcher shortcut as an ordinary signed file                           | Superseded | 2026-11-02 |
 | 0009   | Generate and check registry documents only with xila-package                     | Accepted | 2026-11-02 |
 | 0010   | Sign packages in CI with a secret-backed Ed25519 key                             | Accepted | 2026-11-02 |
 | 0011   | Use one signature domain per registry document kind                              | Accepted | 2026-11-04 |
@@ -23,3 +23,4 @@ This folder holds the decision records of this repository. Each record is one Ma
 | 0017   | Keep version 1 packages uncompressed and defer per-file LZ4                      | Accepted | 2026-11-22 |
 | 0018   | Install packages as crash-consistent journaled transactions                      | Accepted | 2026-11-22 |
 | 0019   | Build project packages with the language toolchain                              | Accepted | 2026-11-29 |
+| 0020   | Keep named shortcuts in the signed file inventory | Accepted | 2026-11-29 |

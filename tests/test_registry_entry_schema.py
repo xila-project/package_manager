@@ -19,13 +19,12 @@ class RegistryEntrySchemaTests(unittest.TestCase):
         self.assertEqual(SCHEMA["$id"], ENTRY["$schema"])
         VALIDATOR.validate(ENTRY)
         library = copy.deepcopy(ENTRY)
-        library["display_name"] = None
         library["metadata"] = None
         VALIDATOR.validate(library)
 
     def test_rejects_unpinned_or_insecure_archives_and_invalid_package_keys(self):
         for path, value in [
-            (("format_version",), 1),
+            (("format_version",), 3),
             (("xila_version",), "65536.0"),
             (("archive", "url"), "http://xila.example/a.xpk"),
             (("archive", "sha256"), "A" * 64),
