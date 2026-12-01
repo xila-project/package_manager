@@ -991,7 +991,6 @@ mod tests {
             target: "wasm32-wasip1".into(),
             xila_version: xila_package_manifest::XilaVersion::new(0, 1),
             capabilities: vec![],
-            display_name: Some("Clock".into()),
             metadata: None,
             package_key: PackageKey::new(
                 1,
@@ -1089,7 +1088,7 @@ mod tests {
             &entry,
             String::from_utf8(original.clone())
                 .unwrap()
-                .replace("Clock", "Clocx"),
+                .replace("xila.clock", "xila.clocx"),
         )
         .unwrap();
         assert!(verify_signed(&site, &keys.root_public, None).is_err());

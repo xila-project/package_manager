@@ -8,8 +8,8 @@ use std::path::Path;
 use ed25519_dalek::{Signer, SigningKey};
 use xila_package_bundle::{FileHasher, encode_sha256, signing_message};
 use xila_package_manifest::{
-    Application, Archive, ENTRY_DOMAIN, FORMAT_VERSION, INDEX_DOMAIN, INDEX_FORMAT_VERSION,
-    INDEX_SCHEMA_URL, Index, IndexFile, Manifest, NamedKey, PackageKey, REGISTRY_ENTRY_SCHEMA_URL,
+    Archive, ENTRY_DOMAIN, FORMAT_VERSION, INDEX_DOMAIN, INDEX_FORMAT_VERSION, INDEX_SCHEMA_URL,
+    Index, IndexFile, Manifest, NamedKey, PackageKey, REGISTRY_ENTRY_SCHEMA_URL,
     REGISTRY_FORMAT_VERSION, ROOT_DOMAIN, ROOT_SCHEMA_URL, ROTATION_DOMAIN,
     ROTATION_FORMAT_VERSION, RegistryEntry, Root, Rotation, SCHEMA_URL, TRUST_FORMAT_VERSION,
     XilaVersion, encode_index, encode_public_key, encode_registry_entry, encode_root,
@@ -34,12 +34,6 @@ fn manifest() -> Manifest {
         xila_version: XilaVersion::new(0, 1),
         capabilities: vec![],
         files: vec![executable.finish().unwrap(), resource.finish().unwrap()],
-        application: Some(Application {
-            entrypoint: "executables/seed.wasm".into(),
-            display_name: "Seed".into(),
-            icon: "resources/icon.png".into(),
-            show_in_launcher: true,
-        }),
         metadata: None,
     }
 }
@@ -103,7 +97,6 @@ fn trust_chain_seed() -> Vec<u8> {
         target: "wasm32-wasip1".into(),
         xila_version: XilaVersion::new(0, 1),
         capabilities: vec![],
-        display_name: Some("Seed".into()),
         metadata: None,
         package_key: pin,
         archive: Archive {

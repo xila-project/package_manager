@@ -1,183 +1,87 @@
-# Xila self-contained application bundles (experimental format version 2)
+# Xila application bundles
 
-> This is an incremental schema/contract proposal, **not** a working device
-> installer. It must be reconciled with the streaming container decision in
-> [core #402](https://github.com/xila-project/core/issues/402) before freezing
-> the on-disk format or using it for production publication.
-
-## Separate three concepts
-
-- **Package**: a versioned, integrity-checked distribution container; the
-  package manifest is authoritative for package identity, package version, minimum Xila version,
-  capabilities and declared file hashes.
-- **Application**: optional metadata in the same manifest. Its stable
-  identity is the package `name` and it resolves an entrypoint, a fallback
-  display name, an optional icon and launcher visibility. An application is
-  **not** an executable.
-- **Executable**: runs independently with the existing
-  `executable::execute` API. A package with `application: null` is a
-  legitimate distribution of one or more standalone binaries.
-
-No second `Info.plist`-style file containing duplicate identity/version
-metadata is required. An installed application retains the **exact original
-manifest bytes** and detached signature for later inspection.
-
-## Proposed logical layout
-
-The current TAR envelope places `.xila/manifest.json` first, optionally
-followed by `.xila/manifest.sig`, and then all declared ordinary payload
-files. This manifest-first order also works for a future streaming container
-(such as CPIO newc); the envelope format is not fixed by this proposal.
+An Xila package is a deterministic USTAR archive. Its first entry is
+`.xila/manifest.json`, followed by `.xila/manifest.sig` when the package is
+signed. The manifest records the package identifier, version, target, minimum
+Xila version, requested capabilities, optional catalog metadata and the path,
+size and SHA-256 of each payload file.
 
 ```text
-calculator.xpk
-  .xila/manifest.json
-  .xila/manifest.sig
-  executables/calculator.wasm
-  resources/icon.png
-  resources/locales/fr.json
+.xila/manifest.json
+.xila/manifest.sig
+executables/calculator.wasm
+resources/locales/fr.json
+shortcuts/main.json
+shortcuts/scientific.json
 ```
 
-The archive paths are always relative to the **bundle root**. The package
-manager must reject absolute paths, traversal, undeclared files, symlinks and
-special entries; it must not execute install scripts or a Wasm `__install`
-export.
+A package can ship zero or more launcher shortcuts. Add each [Shell
+descriptor](https://github.com/xila-project/applications/blob/main/schemas/shell-shortcut.schema.json)
+as `shortcuts/<name>.json`. Use ASCII letters, digits, periods, underscores
+or hyphens in the filename stem. Start with a letter or digit. Names within
+one package must be unique, ignoring ASCII case. The archive path must fit
+in 99 bytes and the JSON file must fit in 2,048 bytes. The shared manifest
+validator enforces these limits.
 
-An example of the manifest's application metadata:
+The builder checks that each descriptor has the expected fields and that all
+`@bundle/` command and argument paths refer to declared payload files. The
+Shell resolves those paths from the bundle root and uses the descriptor's
+command, arguments, name and icon. Each descriptor can reference the same
+executable with different arguments. The Shell discovers installed descriptors
+at `/applications/bundles/<package-id>/shortcuts/<name>.json`. It grants no
+execution permissions or capabilities from shortcut content.
 
-```json
-{
-  "$schema": "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/package-manifest.schema.json",
-  "format_version": 2,
-  "name": "dev.xila.calculator",
-  "version": "1.0.0",
-  "target": "wasm32-wasip1",
-  "xila_version": "0.1",
-  "capabilities": [],
-  "files": [
-    {
-      "path": "executables/calculator.wasm",
-      "size": 1234,
-      "sha256": "<64 lowercase hex digits>"
-    },
-    {
-      "path": "resources/icon.png",
-      "size": 123,
-      "sha256": "<64 lowercase hex digits>"
-    }
-  ],
-  "application": {
-    "entrypoint": "executables/calculator.wasm",
-    "display_name": "Calculator",
-    "icon": "resources/icon.png",
-    "show_in_launcher": true
-  }
-}
-```
+## Migrate to format 3
 
-For a standalone CLI package, set `application` to JSON `null`. A trusted
-built-in application may instead reference a separately mounted executable,
-for example `/system/executables/settings`; the executable must already
-exist and be authorized independently. The *presence* of a system executable
-path is not a capability or security exemption.
+1. Set `format_version` to 3 in the developer manifest and remove the
+   `application` object.
+2. Move any root `shortcut.json` to `shortcuts/main.json`. Put each additional
+   descriptor in the same directory under its own name. For project builds,
+   list these files in the build metadata. Omit the list for packages with no
+   shortcuts.
+3. Rebuild the archive and regenerate its signatures and registry entry.
+   Registry entries use format 4 and omit the former `display_name`.
 
-## Proposed installed paths (to be implemented in Core/Platforms)
+The [package schema](../schemas/package-manifest.schema.json) and [developer
+schema](../schemas/developer-manifest.schema.json) are editor resources.
+The optional `$schema` URL is never fetched by the builder or device.
+See the [builder instructions](../crates/builder/README.md) for build commands.
 
-```text
-/applications/bundles/<stable-id>/<version>/
-  .xila/manifest.json
-  .xila/manifest.sig
-  executables/...
-  resources/...
-/applications/active/<stable-id>    # small activation record; version + digest
-/data/applications/...             # persistent system-owned app data
-/users/<uid>/applications/<id>/    # user-owned config/data/cache
-```
+## Publish the format 3 cutover
 
-`<stable-id>` is the validated package name (not a numeric task ID).
-Versions remain separate. During installation:
+1. Publish a package builder that writes package format 3 and registry entry
+   format 4. Update the release jobs to use that builder.
+2. Check each package identifier. Use at least three reverse-DNS components
+   and prepare proof of namespace ownership. The first registry entry pins
+   the package signing key at generation 1. If the identifier changes, treat the new
+   identifier as a separate installation. Record the old and new identifiers
+   in the release instructions.
+3. Build and sign each format 3 archive under a new release version. Publish
+   the archive and its SHA-256 digest. Use a minor version bump before 1.0.
+   Keep the published format 2 archives available for devices on older
+   software.
+4. Generate and sign format 4 registry entries from the released archives.
+   For official images, update the seed lock with each new archive's
+   identifier, version, URL, digest and trusted publisher key. Build and
+   release the matching device update after the replacement archives are
+   available.
 
-1. Resolve trust **outside** the untrusted archive and authenticate the
-   metadata according to installation policy. Reject incompatible Xila versions or targets.
-2. Stream entries into staging on the **same filesystem** as the final bundle.
-   Enforce bounded sizes/counts and validate every declared file digest.
-3. Close/sync written content. Persist manifest/signature without
-   reserializing or modifying the signed bytes.
-4. Rename staging to its immutable version directory. Only then update the
-   activation record via a staged write + atomic rename. Recovery must
-   classify orphan staging dirs, inactive complete versions and active
-   versions and **never** activate partially verified content.
-5. Uninstall/deactivate only package-owned code. Do not delete user-owned
-   state, configuration, cached settings or dock preferences.
+A system update leaves installed format 2 files on disk. The format 3
+installer rejects format 2 manifests, the Wasm loader rejects their
+executables, and the Shell skips bundle-root shortcuts. Before the update,
+back up user data and remove the old bundles with the current installer.
+After the update, install the trusted format 3 releases. See the
+[device migration instructions](https://github.com/xila-project/applications/blob/main/executables/package/README.md#move-installed-packages-from-format-2-to-format-3).
 
-LittleFS documents atomic rename with power-loss safety; this does **not**
-prove that every Xila VFS mount supports atomic renaming, cross-filesystem
-moves or durable sync. Test its actual adapter and failure injection before
-claiming transactional updates or rollback.
+## Authentication and installation
 
-The format of the activation record, collision handling, version ordering,
-signature trust policy and full streaming installer belong to Core's
-[installer issue #491](https://github.com/xila-project/core/issues/491).
-Never infer authority merely from a cryptographic signature.
+The Ed25519 signature covers `XILA-PACKAGE-MANIFEST-V1\0`, the little-endian
+32-bit length and the exact manifest bytes. The verified inventory binds
+every shortcut and other resource to the signature. Changing a shortcut
+changes the inventory and requires a new signature.
 
-## GUI and launch contracts
-
-- Launcher discovers **active installed** application manifests, showing
-  only those with `show_in_launcher: true`. It does not consume
-  installation-created shortcut JSON.
-- The Dock is based on live windows and **per-user pinned application IDs**,
-  not on all installed apps or mutable executable paths.
-- The launcher resolves the active bundle version and relative entrypoint,
-  then dispatches to existing `executable::execute`. Wasm uses the existing
-  host/WASI permissions and private directories; a native executable can be
-  pre-mounted and referenced by path.
-- Prefer a scan on launcher opening with a small in-memory cache, invalidated
-  only after package activation/deactivation. Do not add a persistent index
-  or daemon before measuring I/O/RAM.
-- Remove guest `__install` and the `wasm --install` mode **only after**
-  platform seeding and launcher migrations pass their integration tests.
-
-## Format version 2, JSON Schema and signatures
-
-- Format version 2 requires a `xila_version` string such as `"0.1"`.
-  Rebuild development packages and re-sign signed bytes.
-- JSON Schema lives at
-  [schemas/package-manifest.schema.json](../schemas/package-manifest.schema.json).
-  The optional `$schema` property points to the canonical raw GitHub URL for
-  editor support and is included in the exact signed manifest bytes if
-  present. This URL is a development hint, **not** a trust anchor: Xila
-  never fetches it during runtime validation or installation.
-- The signed message remains `XILA-PACKAGE-MANIFEST-V1\\0`, followed by the
-  little-endian u32 length and **exact stored JSON bytes**, with no
-  reserialization during signature verification.
-- `application.entrypoint` and optional icon must resolve to declared
-  files for bundle-local resources. All declared files remain
-  SHA-256-verified; an external system entrypoint is never counted as a
-  package-owned file.
-- Application display metadata does not grant capabilities, override
-  authorization, or identify a trusted publisher.
-- The schema catches common editing mistakes; it does not enforce every
-  semantic invariant (e.g. entrypoint membership, path uniqueness, combined
-  sizes). The Rust validator and installer remain authoritative.
-
-## Remaining work
-
-- **package_manager**: decide streaming TAR versus CPIO (Core #402),
-  bounded reader, streaming writer, encrypted/trusted publication checks,
-  signature envelope and builder CLI for application
-  metadata.
-- **core**: versioned staging, trust-aware installer, activation record,
-  stable application identity mapped to task/private storage and a
-  `launch_application(id, args)` adapter.
-- **applications**: launcher and Dock migration, drop old shortcuts and
-  `__install` path after integration is ready.
-- **platforms**: seed preinstalled bundles, native entrypoint references,
-  boot/rollback tests on native, ESP32-S3 measurements.
-- **packages**: validate publication metadata and bind archive digest/size
-  as described by package_manager #19.
-- **website**: document the final schema and migration only after CI and
-  integration pass.
-
-The current experimental container is a whole-buffer TAR reader, so this
-PR alone **does not satisfy** the streaming/RAM requirements and must not be
-misrepresented as a complete installation feature.
+The device verifies the archive as it writes a private staging directory.
+It verifies the publisher and file hashes before activation. The installed
+bundle contains the original manifest and signature. The Shell reads shortcut
+files directly. Selecting active versions and installing updates belong to the
+package installer.

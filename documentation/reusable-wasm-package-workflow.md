@@ -77,32 +77,23 @@ a manifest produced by an earlier job.
 
 ## Required manifest
 
-Use the current `xila-package-manifest` JSON wire format (not the
-registry TOML declaration). It must declare exactly **one** file ending in
-`.wasm`. In this first iteration, other assets and multiple payloads are
-not supported.
+Use a format 3 developer manifest.
 
 ```json
 {
-  "format_version": 2,
+  "format_version": 3,
   "name": "example.xila.weather",
   "version": "1.0.0",
   "target": "wasm32-wasip1",
   "xila_version": "0.1",
-  "capabilities": [],
-  "files": [{
-    "path": "executables/weather.wasm",
-    "size": 0,
-    "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
-  }]
+  "capabilities": []
 }
 ```
 
-The placeholders are acceptable because the workflow stages the Wasm at
-the declared path, runs `xila-package manifest update` to compute its
-actual SHA-256 and size, then calls `xila-package pack`. The resulting
-archive is checked through the existing Rust reader. The source JSON
-is never modified in your repository.
+The workflow stages the selected Wasm file in `executables/`. Set
+`shortcuts-directory` to a directory relative to the manifest input to
+include its shortcut descriptors. The workflow preserves the Wasm and
+shortcut filenames. The builder generates and verifies the file inventory.
 
 ## Publication behavior
 

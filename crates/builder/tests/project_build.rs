@@ -70,7 +70,7 @@ fn host_target() -> String {
 }
 
 #[test]
-fn cargo_builds_and_signs_the_declared_artifact_and_shortcut() {
+fn cargo_builds_and_signs_the_declared_artifact_and_shortcuts() {
     let directory = TempDir::new().unwrap();
     let project = directory.path().join("project with spaces");
     copy_fixture("cargo", &project);
@@ -111,7 +111,8 @@ fn cargo_builds_and_signs_the_declared_artifact_and_shortcut() {
         [
             "executables/greeting",
             "resources/icon.txt",
-            "shortcut.json"
+            "shortcuts/alternate.json",
+            "shortcuts/main.json"
         ]
     );
     assert!(!project.join("xila-package.json").exists());
@@ -235,6 +236,7 @@ fn make_builds_an_unsigned_package() {
     assert_eq!(manifest.target, "x86_64-unknown-linux-gnu");
     assert_eq!(manifest.files[0].path, "executables/greeting");
     assert_eq!(manifest.files[0].sha256.len(), 64);
+    assert_eq!(manifest.files.len(), 1);
     assert!(
         !archive
             .windows(SIGNATURE_PATH.len())
@@ -384,4 +386,46 @@ fn cmake_keeps_its_cache_without_a_toolchain_setting() {
     fs::write(&sentinel, "").unwrap();
     build("second.xpk");
     assert!(sentinel.exists(), "the CMake cache was cleared");
+}
+
+#[test]
+fn project_rejects_colliding_and_outside_shortcut_paths() {
+    let directory = TempDir::new().unwrap();
+    let project = directory.path();
+    copy_fixture("cargo", project);
+    let metadata_path = project.join("Cargo.toml");
+    let metadata = fs::read_to_string(&metadata_path).unwrap();
+    for (paths, message) in [
+        (
+            r#"["shortcuts/main.json", "shortcuts/main.json"]"#,
+            "duplicate shortcut filename",
+        ),
+        (
+            r#"["shortcuts/main.json", "shortcuts/Main.json"]"#,
+            "duplicate shortcut filename",
+        ),
+        (
+            r#"["shortcuts/../launcher.json"]"#,
+            "expected shortcuts/<name>.json",
+        ),
+        (
+            r#"["shortcuts/subdirectory/main.json"]"#,
+            "expected shortcuts/<name>.json",
+        ),
+        (
+            r#"["/shortcuts/main.json"]"#,
+            "expected shortcuts/<name>.json",
+        ),
+    ] {
+        let changed = metadata.replace(
+            r#"["shortcuts/main.json", "shortcuts/alternate.json"]"#,
+            paths,
+        );
+        fs::write(&metadata_path, changed).unwrap();
+        let output = package(project, &["build", "."]);
+        assert!(!output.status.success(), "{paths}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(message), "{paths}: {error}");
+        assert!(!project.join("target").exists());
+    }
 }

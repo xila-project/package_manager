@@ -56,7 +56,7 @@ pub use transaction::{
 pub use xila_version::{InvalidXilaVersion, XilaVersion, compatible};
 
 /// Current experimental manifest format version.
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 /// Editor-facing JSON Schema hosted in the package-manager repository.
 /// This is a tooling hint, never a package trust anchor.
 pub const SCHEMA_URL: &str = "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/package-manifest.schema.json";
@@ -70,8 +70,12 @@ pub const MANIFEST_PATH: &str = ".xila/manifest.json";
 pub const SIGNATURE_PATH: &str = ".xila/manifest.sig";
 /// Bundle directory holding executables, mirroring Xila's
 /// `/applications/executables`. A bundle is the extracted archive itself:
-/// `.xila/` metadata, `executables/`, resources and `shortcut.json`.
+/// `.xila/` metadata, `executables/`, resources and `shortcuts/`.
 pub const EXECUTABLES_DIRECTORY: &str = "executables";
+/// Bundle directory that contains launcher shortcut descriptors.
+pub const SHORTCUTS_DIRECTORY: &str = "shortcuts";
+/// Maximum size in bytes of one shortcut descriptor.
+pub const MAX_SHORTCUT_BYTES: u64 = 2048;
 /// Domain separator proposed for signing exact manifest bytes.
 pub const SIGNED_DOMAIN: &[u8] = b"XILA-PACKAGE-MANIFEST-V1\0";
 
@@ -88,7 +92,6 @@ pub enum Error {
     InvalidSize,
     InvalidTarget,
     InvalidFileList,
-    InvalidApplication,
     InvalidSchema,
     InvalidMetadata,
     InvalidRegistryEntry,
@@ -122,26 +125,8 @@ pub struct Manifest {
     pub xila_version: XilaVersion,
     pub capabilities: Vec<String>,
     pub files: Vec<ManifestFile>,
-    /// `None` means a standalone executable/data package, not an application.
-    /// Encoded as JSON null for packages without an application.
-    pub application: Option<Application>,
     /// Descriptive catalog information copied from the developer manifest.
     pub metadata: Option<Metadata>,
-}
-
-/// Application-specific metadata. Package identity, version, compatibility and
-/// capabilities are declared on the parent manifest.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Application {
-    /// Bundle-relative executable, or a preinstalled system executable path.
-    /// A system reference does not grant the caller elevated privileges.
-    pub entrypoint: String,
-    /// Fallback name; localized resources may override its presentation.
-    pub display_name: String,
-    /// Bundle-relative declared icon path; empty selects an OS fallback.
-    pub icon: String,
-    /// Discovery in the launcher, never an instruction to pin to the Dock.
-    pub show_in_launcher: bool,
 }
 
 /// One payload file and the expected hash of its uncompressed bytes.
@@ -192,6 +177,24 @@ pub fn decode_sha256(hexadecimal: &str) -> Result<[u8; 32], Error> {
         *byte = (high << 4) | low;
     }
     Ok(output)
+}
+
+/// Whether `path` names a shortcut descriptor directly inside
+/// [`SHORTCUTS_DIRECTORY`].
+pub fn is_bundle_shortcut(path: &str) -> bool {
+    path.len() <= 99
+        && path
+            .strip_prefix(SHORTCUTS_DIRECTORY)
+            .and_then(|name| name.strip_prefix('/'))
+            .and_then(|name| name.strip_suffix(".json"))
+            .is_some_and(|name| {
+                name.as_bytes()
+                    .first()
+                    .is_some_and(u8::is_ascii_alphanumeric)
+                    && name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+            })
 }
 
 /// Reject unsafe relative paths, reserved metadata names, and traversal.
@@ -279,10 +282,24 @@ pub fn validate(manifest: &Manifest) -> Result<(), Error> {
     let mut total = 0_u64;
     for (i, entry) in manifest.files.iter().enumerate() {
         validate_path(&entry.path)?;
-        if manifest.files[..i]
-            .iter()
-            .any(|previous| previous.path == entry.path)
+        let shortcut = entry
+            .path
+            .split_once('/')
+            .is_some_and(|(directory, _)| directory == SHORTCUTS_DIRECTORY);
+        if matches!(entry.path.as_str(), SHORTCUTS_DIRECTORY | "shortcut.json")
+            || (shortcut && !is_bundle_shortcut(&entry.path))
         {
+            return Err(Error::InvalidPath);
+        }
+        if shortcut && entry.size > MAX_SHORTCUT_BYTES {
+            return Err(Error::InvalidSize);
+        }
+        if manifest.files[..i].iter().any(|previous| {
+            previous.path == entry.path
+                || (shortcut
+                    && previous.path.starts_with("shortcuts/")
+                    && previous.path.eq_ignore_ascii_case(&entry.path))
+        }) {
             return Err(Error::DuplicatePath);
         }
         if entry.sha256.len() != 64
@@ -298,34 +315,8 @@ pub fn validate(manifest: &Manifest) -> Result<(), Error> {
             return Err(Error::InvalidSize);
         }
     }
-    if manifest.files.is_empty() && manifest.application.is_none() {
+    if manifest.files.is_empty() {
         return Err(Error::InvalidFileList);
-    }
-    if let Some(app) = &manifest.application {
-        if app.display_name.trim().is_empty() || app.display_name.len() > 128 {
-            return Err(Error::InvalidApplication);
-        }
-        if app.entrypoint.starts_with('/') {
-            // External/native entrypoints are only references to executables
-            // already provisioned by the OS, never package-owned payloads.
-            let suffix = app
-                .entrypoint
-                .strip_prefix("/system/executables/")
-                .or_else(|| app.entrypoint.strip_prefix("/applications/executables/"))
-                .ok_or(Error::InvalidApplication)?;
-            validate_path(suffix).map_err(|_| Error::InvalidApplication)?;
-        } else {
-            validate_path(&app.entrypoint).map_err(|_| Error::InvalidApplication)?;
-            if !manifest.files.iter().any(|f| f.path == app.entrypoint) {
-                return Err(Error::InvalidApplication);
-            }
-        }
-        if !app.icon.is_empty() {
-            validate_path(&app.icon).map_err(|_| Error::InvalidApplication)?;
-            if !manifest.files.iter().any(|f| f.path == app.icon) {
-                return Err(Error::InvalidApplication);
-            }
-        }
     }
     Ok(())
 }
@@ -463,12 +454,6 @@ mod tests {
                 size: 3,
                 sha256: "a".repeat(64),
             }],
-            application: Some(Application {
-                entrypoint: "executables/calculator.wasm".to_string(),
-                display_name: "Calculator".to_string(),
-                icon: String::new(),
-                show_in_launcher: true,
-            }),
             metadata: None,
         }
     }
@@ -550,19 +535,6 @@ mod tests {
         assert_eq!(validate(&m), Err(Error::DuplicatePath));
     }
     #[test]
-    fn reject_invalid_application_references() {
-        let mut m = example();
-        m.application.as_mut().unwrap().entrypoint = "../escape".to_string();
-        assert_eq!(validate(&m), Err(Error::InvalidApplication));
-        m.application.as_mut().unwrap().entrypoint = "executables/absent.wasm".to_string();
-        assert_eq!(validate(&m), Err(Error::InvalidApplication));
-        m.application.as_mut().unwrap().entrypoint = "/system/executables/clock".to_string();
-        assert_eq!(validate(&m), Ok(()));
-        m.application.as_mut().unwrap().icon = "resources/missing.png".to_string();
-        assert_eq!(validate(&m), Err(Error::InvalidApplication));
-    }
-
-    #[test]
     fn accepts_dotted_targets_only_between_characters() {
         let mut m = example();
         m.target = "thumbv8m.main-none-eabihf".to_string();
@@ -580,21 +552,11 @@ mod tests {
     }
 
     #[test]
-    fn standalone_package_has_no_application() {
+    fn package_has_a_nonempty_inventory() {
         let mut m = example();
-        m.application = None;
         assert_eq!(decode(encode(&m).unwrap().as_bytes()), Ok(m.clone()));
         m.files.clear();
         assert_eq!(validate(&m), Err(Error::InvalidFileList));
-    }
-
-    #[test]
-    fn native_system_application_may_reference_an_existing_executable() {
-        let mut m = example();
-        m.files.clear();
-        m.application.as_mut().unwrap().entrypoint = "/system/executables/settings".to_string();
-        assert_eq!(validate(&m), Ok(()));
-        assert_eq!(decode(encode(&m).unwrap().as_bytes()), Ok(m));
     }
 
     #[test]

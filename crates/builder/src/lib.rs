@@ -10,6 +10,7 @@ mod bundle;
 mod key;
 mod project;
 mod registry;
+mod shortcut;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum InventoryMode {
@@ -24,7 +25,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use xila_package_bundle::FileHasher;
-use xila_package_manifest::{Application, FORMAT_VERSION, Manifest, ManifestFile, XilaVersion};
+use xila_package_manifest::{FORMAT_VERSION, Manifest, ManifestFile, XilaVersion};
 use xila_package_writer::SourceFile;
 
 /// Result of a command: any failure is reported as a boxed error.
@@ -167,7 +168,6 @@ fn generate(
         xila_version,
         capabilities: vec![],
         files,
-        application: None,
         metadata: None,
     };
     write_manifest(output, &manifest)
@@ -185,29 +185,6 @@ fn update(source: &Path, manifest_path: &Path) -> Result<()> {
     collect_files(&root, &root, &mut files, InventoryMode::Legacy)?;
     files.sort_by(|a, b| a.path.cmp(&b.path));
     manifest.files = files;
-    write_manifest(manifest_path, &manifest)
-}
-
-/// Mark an existing package as an application without duplicating its
-/// identity, version or Xila requirements and without executing its code.
-fn set_application(
-    manifest_path: &Path,
-    entrypoint: &str,
-    display_name: &str,
-    icon: Option<&str>,
-    hidden: bool,
-) -> Result<()> {
-    let bytes = fs::read(manifest_path)?;
-    let mut manifest = xila_package_manifest::decode(&bytes)
-        .map_err(|error| manifest_error("invalid existing manifest", error))?;
-    // Adding application metadata changes the exact bytes. Any detached
-    // signature must be produced *after* this operation.
-    manifest.application = Some(Application {
-        entrypoint: entrypoint.into(),
-        display_name: display_name.into(),
-        icon: icon.unwrap_or_default().into(),
-        show_in_launcher: !hidden,
-    });
     write_manifest(manifest_path, &manifest)
 }
 
@@ -599,10 +576,7 @@ pub enum BundleOperation<'a> {
         /// Fallback launcher name (default package identifier).
         #[arg(long)]
         display_name: Option<&'a str>,
-        /// Bundle-relative application icon path.
-        #[arg(long)]
-        icon: Option<&'a str>,
-        /// Initialize a standalone executable package without an application.
+        /// Initialize a standalone executable package without a launcher shortcut.
         #[arg(long)]
         standalone: bool,
     },
@@ -673,21 +647,6 @@ pub enum ManifestOperation<'a> {
         #[arg(long, value_name = "major.minor")]
         xila_version: XilaVersion,
     },
-    /// Add application metadata to an existing manifest without code execution.
-    Application {
-        /// Manifest JSON file to update.
-        manifest: &'a str,
-        /// Bundle-relative executable, or trusted preinstalled system path.
-        entrypoint: &'a str,
-        /// Fallback application name shown to users.
-        display_name: &'a str,
-        /// Bundle-relative icon from the manifest file inventory.
-        #[arg(long)]
-        icon: Option<&'a str>,
-        /// Hide from the launcher without making it unlaunchable.
-        #[arg(long)]
-        hidden: bool,
-    },
     /// Export the exact canonical manifest signing payload.
     SigningPayload { manifest: &'a str, output: &'a str },
     /// Refresh file sizes and hashes in an existing manifest.
@@ -753,13 +712,6 @@ pub fn execute(command_line: CommandLine<'_>) -> Result<()> {
                 directory,
                 manifest,
             } => update(Path::new(directory), Path::new(manifest)),
-            ManifestOperation::Application {
-                manifest,
-                entrypoint,
-                display_name,
-                icon,
-                hidden,
-            } => set_application(Path::new(manifest), entrypoint, display_name, icon, hidden),
         },
         Command::Bundle(BundleCommand { command }) => match command {
             BundleOperation::Init {
@@ -770,7 +722,6 @@ pub fn execute(command_line: CommandLine<'_>) -> Result<()> {
                 xila_version,
                 entrypoint,
                 display_name,
-                icon,
                 standalone,
             } => bundle::init(bundle::InitOptions {
                 directory: Path::new(directory),
@@ -780,7 +731,6 @@ pub fn execute(command_line: CommandLine<'_>) -> Result<()> {
                 xila_version,
                 entrypoint,
                 display_name,
-                icon,
                 standalone,
             }),
             BundleOperation::Build {

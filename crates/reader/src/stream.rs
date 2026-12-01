@@ -412,9 +412,7 @@ mod tests {
     };
     use ed25519_dalek::{Signer, SigningKey};
     use xila_package_bundle::{FileHasher, signing_message};
-    use xila_package_manifest::{
-        Application, FORMAT_VERSION, ManifestFile, SCHEMA_URL, XilaVersion,
-    };
+    use xila_package_manifest::{FORMAT_VERSION, ManifestFile, SCHEMA_URL, XilaVersion};
     use xila_package_writer::{SourceFile, write_package};
 
     fn hashed_file(path: &str, contents: &[u8]) -> ManifestFile {
@@ -440,12 +438,6 @@ mod tests {
                 hashed_file("executables/main.wasm", &wasm),
                 hashed_file("resources/icon.png", &icon),
             ],
-            application: Some(Application {
-                entrypoint: "executables/main.wasm".into(),
-                display_name: "Example".into(),
-                icon: "resources/icon.png".into(),
-                show_in_launcher: true,
-            }),
             metadata: None,
         };
         let private = SigningKey::from_bytes(&[7_u8; 32]);
@@ -563,7 +555,6 @@ mod tests {
                 hashed_file("resources/empty", b""),
                 hashed_file("resources/one", b"1"),
             ],
-            application: None,
             metadata: None,
         };
         let mut archive = Vec::new();
@@ -689,12 +680,12 @@ mod tests {
     #[test]
     fn rejects_unsupported_manifest_versions_in_both_readers() {
         let (mut archive, _, _) = fixture(false);
-        let format = br#""format_version":2"#;
+        let format = br#""format_version":3"#;
         let offset = archive
             .windows(format.len())
             .position(|bytes| bytes == format)
             .unwrap();
-        archive[offset + format.len() - 1] = b'1';
+        archive[offset + format.len() - 1] = b'2';
         assert_eq!(
             crate::inspect_unsigned(&archive),
             Err(Error::UnsupportedManifestVersion)
@@ -938,49 +929,19 @@ mod tests {
     }
 
     #[test]
-    fn releases_signed_manifest_buffer_on_zero_file_package_and_failure() {
-        let manifest = Manifest {
-            schema: Some(SCHEMA_URL.to_string()),
-            format_version: FORMAT_VERSION,
-            name: "example.xila.native-reference".into(),
-            version: "1.0.0".into(),
-            target: "native".into(),
-            xila_version: XilaVersion::new(0, 1),
-            capabilities: vec![],
-            files: vec![],
-            application: Some(Application {
-                entrypoint: "/system/executables/settings".into(),
-                display_name: "Settings".into(),
-                icon: alloc::string::String::new(),
-                show_in_launcher: true,
-            }),
-            metadata: None,
-        };
-        let private = SigningKey::from_bytes(&[11_u8; 32]);
-        let public = PublicKey::from_bytes(&private.verifying_key().to_bytes()).unwrap();
-        let json = xila_package_manifest::encode(&manifest).unwrap();
-        let signature = private
-            .sign(&signing_message(json.as_bytes()).unwrap())
-            .to_bytes();
-        let mut archive = Vec::new();
-        write_package(&mut archive, &manifest, &[], Some(&signature)).unwrap();
-
-        let mut verifier = StreamingVerifier::new(Some(&public));
-        for chunk in archive.as_chunks::<BLOCKSIZE>().0 {
-            verifier.push(chunk).unwrap();
-        }
-        assert!(verifier.signature_verified);
-        assert_eq!(verifier.signed_message.capacity(), 0);
-        assert_eq!(verifier.finish().unwrap(), manifest);
-
+    fn releases_signed_manifest_buffer_on_signature_failure() {
+        let (mut archive, public, _) = fixture(true);
+        let manifest_length =
+            xila_package_manifest::encode(&crate::verify_signed(&archive, &public).unwrap())
+                .unwrap()
+                .len();
         // Corrupt the signature and confirm the buffer is released on failure
         // and the verifier stays permanently poisoned.
-        let signature_data_block = 1 + json.len().div_ceil(BLOCKSIZE) + 1;
-        let mut bad_archive = archive.clone();
-        bad_archive[signature_data_block * BLOCKSIZE] ^= 0xff;
+        let signature_data_block = 1 + manifest_length.div_ceil(BLOCKSIZE) + 1;
+        archive[signature_data_block * BLOCKSIZE] ^= 0xff;
         let mut failing = StreamingVerifier::new(Some(&public));
         let mut observed = None;
-        for chunk in bad_archive.as_chunks::<BLOCKSIZE>().0 {
+        for chunk in archive.as_chunks::<BLOCKSIZE>().0 {
             if let Err(error) = failing.push(chunk) {
                 observed = Some(error);
                 break;

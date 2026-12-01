@@ -4,6 +4,7 @@ Each package has its own Ed25519 signing key. The repository key authenticates
 a registry entry that pins the package key for one identifier and version.
 The package key authenticates the manifest. The manifest authenticates each
 file by SHA-256.
+Registry entries use format 4. The root uses format 1 and the index uses format 2.
 
 ## Keys and files
 
@@ -24,7 +25,7 @@ with directory separators. For example, the entry for
 |---|---|---|
 | `root.json` | 1 | `XILA-REGISTRY-ROOT-V1\0` |
 | `index.json` | 2 | `XILA-REGISTRY-INDEX-V2\0` |
-| `packages/<identifier>/<version>.json` | 3 | `XILA-REGISTRY-ENTRY-V3\0` |
+| `packages/<identifier>/<version>.json` | 4 | `XILA-REGISTRY-ENTRY-V3\0` |
 | `rotations/<identifier>/<generation>.json` | 1 | `XILA-PACKAGE-KEY-ROTATION-V1\0` |
 
 Each detached `.sig` contains a raw 64-byte Ed25519 signature over the domain

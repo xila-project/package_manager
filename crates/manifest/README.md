@@ -4,19 +4,17 @@ The shared archive manifest schema, portable to `no_std + alloc`. It contains
 package identity, target and Xila version requirements, declared capabilities and the
 inventory of files embedded in a Xila archive.
 
-The manifest carries an optional `application` descriptor.
-A package with `application: null` carries standalone executables/resources;
-an application descriptor enables launcher discovery. Its `entrypoint`
-references a bundle-relative, inventory-verified executable or a preinstalled
-system executable. This metadata does not grant permissions or authorization.
+Shortcut descriptors are ordinary payload files under `shortcuts/`.
+The Shell reads them for launcher discovery. The inventory authenticates
+their bytes with the same rules as for executables and resources.
 
-Format version 2 requires `xila_version` as a `"major.minor"` string in the
+Format version 3 requires `xila_version` as a `"major.minor"` string in the
 developer manifest, runtime manifest and registry entry. Both components
 are decimal integers from 0 through 65535 without leading zeros. Use
 `compatible(declared, running)` to apply the Xila version rule. Before 1.0, the
 major and minor versions must match. Starting at 1.0, the major versions must
 match and the running minor must be at least the declared minor. Patch versions
-are ignored. Regenerate format version 1 development artifacts and re-sign
+are ignored. Regenerate earlier development artifacts and re-sign
 any signed manifests after regeneration.
 
 The JSON Schema is maintained in
@@ -46,7 +44,7 @@ that protect it afterwards.
 ## Example
 
 ```rust
-use xila_package_manifest::{Manifest, ManifestFile, Application, Metadata, FORMAT_VERSION, XilaVersion, encode, decode};
+use xila_package_manifest::{Manifest, ManifestFile, Metadata, FORMAT_VERSION, XilaVersion, encode, decode};
 
 let manifest = Manifest {
     schema: Some(xila_package_manifest::SCHEMA_URL.into()),
@@ -61,12 +59,6 @@ let manifest = Manifest {
         size: 3,
         sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
     }],
-    application: Some(Application {
-        entrypoint: "executables/weather.wasm".into(),
-        display_name: "Weather".into(),
-        icon: "".into(),
-        show_in_launcher: true,
-    }),
     metadata: Some(Metadata {
         summary: "Shows the current weather".into(),
         license: "MIT".into(),
