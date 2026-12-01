@@ -504,7 +504,7 @@ fn signature_path(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-fn write_new_file(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_new_file(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -635,6 +635,7 @@ fn write_signed_site(
     write_new_file(&signature_path(&output.join(ROOT_PATH)), &root_signature)?;
 
     let mut files = Vec::new();
+    let mut catalog_entries = Vec::new();
     for (directory, is_rotation) in [("packages", false), ("rotations", true)] {
         for path in registry_files(registry, directory)? {
             let relative = relative_path(registry, &path)?;
@@ -643,6 +644,13 @@ fn write_signed_site(
                 (rotation.bytes, rotation.signature)
             } else {
                 let bytes = read_bounded(&path, MAX_MANIFEST_BYTES)?;
+                let entry = decode_registry_entry(&bytes).map_err(|error| {
+                    failure(
+                        &path,
+                        &manifest_error("invalid registry entry", error).to_string(),
+                    )
+                })?;
+                catalog_entries.push((relative.to_owned(), entry));
                 let signature = sign_bytes(&key, ENTRY_DOMAIN, &bytes)?.to_vec();
                 (bytes, signature)
             };
@@ -671,6 +679,7 @@ fn write_signed_site(
         &signature_path(&output.join(INDEX_PATH)),
         &sign_bytes(&key, INDEX_DOMAIN, index.as_bytes())?,
     )?;
+    crate::catalog::write(output, version, &catalog_entries)?;
     verify_signed(output, root_public_key, Some(version))
 }
 
@@ -1076,6 +1085,25 @@ mod tests {
             site.join("packages/dev/xila/clock/0.1.0.json.sig")
                 .is_file()
         );
+        assert!(site.join(crate::catalog::CATALOG_PATH).is_file());
+        assert!(!site.join("catalog.json.sig").exists());
+        let catalog: crate::catalog::Catalog = miniserde::json::from_str(
+            &fs::read_to_string(site.join(crate::catalog::CATALOG_PATH)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            catalog.format_version,
+            crate::catalog::CATALOG_FORMAT_VERSION
+        );
+        assert_eq!(catalog.index_version, 1_000);
+        assert_eq!(catalog.packages.len(), 1);
+        assert_eq!(catalog.packages[0].name, "dev.xila.clock");
+        assert_eq!(catalog.packages[0].namespace, "dev.xila");
+        assert_eq!(catalog.packages[0].latest_version, "0.1.0");
+        assert_eq!(
+            catalog.packages[0].entry_path,
+            "packages/dev/xila/clock/0.1.0.json"
+        );
         assert!(!site.join("keys").exists());
         verify_signed(&site, &keys.root_public, Some(1_000)).unwrap();
         assert!(verify_signed(&site, &keys.root_public, Some(1_000 + 30 * 86_400)).is_err());
@@ -1144,6 +1172,130 @@ mod tests {
                 &temp.path().join("other-root.json"),
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn sign_writes_empty_catalog_for_empty_registry() {
+        let keys = new_keys();
+        let temp = tempfile::tempdir().unwrap();
+        let registry = temp.path().join("registry");
+        fs::create_dir(&registry).unwrap();
+        root(
+            &keys.root_seed,
+            "root-test",
+            &keys.repository_public,
+            "repository-test",
+            1,
+            &registry.join(ROOT_PATH),
+        )
+        .unwrap();
+
+        let site = temp.path().join("site");
+        sign(
+            &registry,
+            &keys.root_public,
+            &keys.repository_seed,
+            &site,
+            Some(2_000),
+            30,
+        )
+        .unwrap();
+        assert!(!site.join("catalog").exists());
+        assert!(!site.join("catalog.json.sig").exists());
+        let catalog: crate::catalog::Catalog = miniserde::json::from_str(
+            &fs::read_to_string(site.join(crate::catalog::CATALOG_PATH)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(catalog.index_version, 2_000);
+        assert!(catalog.packages.is_empty());
+    }
+
+    #[test]
+    fn sign_splits_large_catalog_into_pages() {
+        let keys = new_keys();
+        let temp = tempfile::tempdir().unwrap();
+        let registry = temp.path().join("registry");
+        fs::create_dir(&registry).unwrap();
+        root(
+            &keys.root_seed,
+            "root-test",
+            &keys.repository_public,
+            "repository-test",
+            1,
+            &registry.join(ROOT_PATH),
+        )
+        .unwrap();
+
+        let total = crate::catalog::CATALOG_PAGE_SIZE + 1;
+        for i in 0..total {
+            let mut seed = [0u8; 32];
+            seed[0] = (i & 0xff) as u8;
+            seed[1] = ((i >> 8) & 0xff) as u8;
+            seed[2] = 1;
+            let name = format!("dev.xila.pkg{i:04}");
+            let directory = registry.join(format!("packages/dev/xila/pkg{i:04}"));
+            fs::create_dir_all(&directory).unwrap();
+            let entry = RegistryEntry {
+                schema: Some(xila_package_manifest::REGISTRY_ENTRY_SCHEMA_URL.into()),
+                format_version: xila_package_manifest::REGISTRY_FORMAT_VERSION,
+                name: name.clone(),
+                version: "0.1.0".into(),
+                target: "wasm32-wasip1".into(),
+                xila_version: xila_package_manifest::XilaVersion::new(0, 1),
+                capabilities: vec![],
+                metadata: None,
+                package_key: PackageKey::new(
+                    1,
+                    &ed25519_dalek::SigningKey::from_bytes(&seed)
+                        .verifying_key()
+                        .to_bytes(),
+                )
+                .unwrap(),
+                archive: Archive {
+                    url: format!("https://xila.example/{name}.xpk"),
+                    sha256: "c".repeat(64),
+                    size: 10,
+                },
+            };
+            fs::write(
+                directory.join("0.1.0.json"),
+                encode_registry_entry(&entry).unwrap(),
+            )
+            .unwrap();
+        }
+
+        let site = temp.path().join("site");
+        sign(
+            &registry,
+            &keys.root_public,
+            &keys.repository_seed,
+            &site,
+            Some(3_000),
+            30,
+        )
+        .unwrap();
+
+        let top: crate::catalog::CatalogPages = miniserde::json::from_str(
+            &fs::read_to_string(site.join(crate::catalog::CATALOG_PATH)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(top.index_version, 3_000);
+        assert_eq!(top.pages, vec!["catalog/1.json", "catalog/2.json"]);
+        assert!(!site.join("catalog/1.json.sig").exists());
+
+        let page1: crate::catalog::Catalog =
+            miniserde::json::from_str(&fs::read_to_string(site.join("catalog/1.json")).unwrap())
+                .unwrap();
+        let page2: crate::catalog::Catalog =
+            miniserde::json::from_str(&fs::read_to_string(site.join("catalog/2.json")).unwrap())
+                .unwrap();
+        assert_eq!(page1.packages.len(), crate::catalog::CATALOG_PAGE_SIZE);
+        assert_eq!(page2.packages.len(), 1);
+        assert_eq!(page1.packages[0].name, "dev.xila.pkg0000");
+        assert_eq!(
+            page2.packages[0].name,
+            format!("dev.xila.pkg{:04}", total - 1)
         );
     }
 

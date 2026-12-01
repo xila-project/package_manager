@@ -34,6 +34,10 @@ by the exact JSON bytes. The index lists each entry and rotation by path,
 SHA-256 and size, sorted by path. A rotation's detached signature comes from
 the previous package key and is copied to the published site.
 
+`registry sign` also writes an unsigned `catalog.json` summary (and
+`catalog/<page>.json` pages above 500 packages) for the website catalog.
+This catalog is not signed and is not trusted. Devices never read it.
+
 The [entry schema](../schemas/registry-entry.schema.json) defines
 `package_key` as a generation and a canonical base64 encoding of the raw
 32-byte Ed25519 public key. The entry also pins the archive URL, SHA-256 and

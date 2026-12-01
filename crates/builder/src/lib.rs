@@ -7,6 +7,7 @@
 //! exactly the same code: [`CommandLine`] is the parsed command line,
 //! [`execute`] runs it and [`run`] parses and runs raw arguments.
 mod bundle;
+mod catalog;
 mod key;
 mod project;
 mod registry;

@@ -301,6 +301,18 @@ supply `--version`. `verify-signed` checks the published files and rotation
 chains from the pinned root. It checks expiry with the current time by
 default. Pass `--now 0` to skip the expiry check.
 
+`registry sign` also writes `catalog.json` into the publication directory from
+the registry entries (schema:
+[registry-catalog.schema.json](../../schemas/registry-catalog.schema.json)).
+This file summarizes each package for the website catalog: identifier,
+namespace, optional author, optional summary, optional license, targets, minimum
+Xila version, capabilities, latest version by semantic version ordering, all
+published version strings and the latest entry path. When the registry exceeds
+500 packages, `registry sign` splits the list into `catalog/<page>.json` files
+of up to 500 packages each and writes the page paths in `catalog.json`.
+`catalog.json` and `catalog/<page>.json` are not signed and are not trusted.
+Devices never read them.
+
 ## Compatibility and scope
 
 The legacy `xila-package manifest generate/update` and
