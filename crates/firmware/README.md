@@ -1,0 +1,90 @@
+# Firmware update manifest
+
+Format and verification of the signed manifest at the start of a Xila firmware
+update file. The crate is `no_std`, has no allocator dependency and exposes no
+signing operation. A device uses it before it writes a firmware slot. The host
+tools use it to create and check update files.
+
+The [firmware update specification](https://github.com/xila-project/workspace/blob/main/documentation/specifications/firmware-update.md)
+defines the format and the update procedure. This crate implements sections 4
+and 5 of it. It does not read `root.json`, write flash or select a firmware
+slot.
+
+## Update file
+
+```text
+offset 0     manifest body       128 bytes
+offset 128   Ed25519 signature    64 bytes
+offset 192   firmware image      image_size bytes
+```
+
+Manifest body. All integers are little-endian. Reserved bytes are zero.
+
+| Offset | Size | Field |
+| --- | --- | --- |
+| 0 | 8 | Magic, ASCII `XILAFWUP` |
+| 8 | 2 | Format version, 1 |
+| 10 | 1 | Image kind, 0 for an application firmware image |
+| 11 | 1 | Reserved |
+| 12 | 4 | Layout revision of the board |
+| 16 | 32 | Board identifier: 1 to 32 bytes of `a`-`z`, `0`-`9` and `-`, then zero bytes |
+| 48 | 4 | Security version |
+| 52 | 6 | Xila version: major, minor and patch, 2 bytes each |
+| 58 | 6 | Reserved |
+| 64 | 8 | Image size in bytes, not zero |
+| 72 | 32 | SHA-256 of the firmware image |
+| 104 | 24 | Reserved |
+
+The firmware key signs this 158-byte message with ordinary strict Ed25519:
+`XILA-FIRMWARE-MANIFEST-V1\0`, the body length 128 as a 32-bit little-endian
+integer, then the 128 bytes of the body. The form is the same as for the
+registry documents, with its own domain separator.
+
+## Use
+
+```rust
+use xila_firmware_manifest::{Error, MANIFEST_LENGTH, Requirements, verify};
+
+fn check(update_file_start: &[u8], firmware_keys: &[[u8; 32]]) -> Result<u64, Error> {
+    let requirements = Requirements {
+        board: "wt32-sc01-plus",
+        layout_revision: 2,
+        minimum_security_version: 1,
+        maximum_image_size: 0x60_0000,
+    };
+    let manifest = verify(
+        &update_file_start[..MANIFEST_LENGTH],
+        firmware_keys,
+        &requirements,
+    )?;
+    Ok(manifest.image_size)
+}
+```
+
+`verify` checks the structure, then the signature against each firmware key,
+then the requirements of the device: board, layout revision, security version
+and slot capacity. The caller gives the firmware keys of a `root.json` that it
+already verified against the pinned root key. A manifest from `Manifest::parse`
+is not authenticated and must not drive an update.
+
+After the last write, `Manifest::image_verifier` returns a streaming SHA-256
+check for the bytes read back from the firmware slot.
+
+A host tool builds a manifest with `Manifest::new`, encodes it with
+`Manifest::encode` and signs `signed_message(&body)` with its own Ed25519
+implementation.
+
+## Limits
+
+- The crate has no fuzz target yet.
+- Flash size and peak stack on a 32-bit target are not measured.
+- `root.json` has no firmware key role yet. Until it has one, a caller cannot
+  obtain the firmware keys from the trust chain.
+
+See [package_manager#115](https://github.com/xila-project/package_manager/issues/115).
+
+## Design decisions
+
+- [Workspace record 0019. Firmware updates with two slots, rollback and a signed update manifest](https://github.com/xila-project/workspace/blob/main/documentation/decisions/0019-firmware-updates-with-two-slots-and-rollback.md)
+- [0001. Share one no_std verification library](../../documentation/decisions/0001-share-one-no-std-verification-library.md)
+- [0011. Use one signature domain per registry document kind](../../documentation/decisions/0011-one-signature-domain-per-registry-kind.md)
