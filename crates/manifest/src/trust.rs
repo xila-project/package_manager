@@ -426,6 +426,14 @@ mod tests {
     }
 
     #[test]
+    fn index_fixture_is_canonical() {
+        let fixture = include_str!("../../../tests/fixtures/registry-index.json");
+        let index = decode_index(fixture.as_bytes()).unwrap();
+        assert_eq!(encode_index(&index).unwrap(), fixture);
+        assert_eq!(index.buckets.len(), 1);
+    }
+
+    #[test]
     fn lines_round_trip_with_a_line_feed() {
         let encoded = encode_package_line(&package_line()).unwrap();
         assert_eq!(

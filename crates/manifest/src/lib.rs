@@ -335,7 +335,7 @@ pub fn decode(bytes: &[u8]) -> Result<Manifest, Error> {
 /// Maximum accepted JSON nesting depth. The underlying parser keeps one heap
 /// layer per open bracket or brace, including inside ignored fields, so a
 /// malformed document of `[[[[…` would otherwise allocate about 40 bytes per
-/// input byte (a 1 MiB `index.json` would allocate about 40 MB and abort a
+/// input byte (a 1 MiB document would allocate about 40 MB and abort a
 /// device). Real documents nest a handful of levels.
 pub(crate) const MAX_JSON_DEPTH: usize = 64;
 

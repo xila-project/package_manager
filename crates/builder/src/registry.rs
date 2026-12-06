@@ -1178,6 +1178,41 @@ mod tests {
         assert!(verify_signed(&site, &keys.root_public, None).is_err());
         fs::remove_file(site.join("packages/dev/xila/clock/0.2.0.json")).unwrap();
         verify_signed(&site, &keys.root_public, None).unwrap();
+
+        // The index chain: one bucket file and one package index, no signature.
+        assert_eq!(
+            fs::read_to_string(site.join("packages/dev/xila/clock/index.jsonl"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        assert!(!site.join("buckets/00.jsonl.sig").exists());
+        assert!(!site.join("buckets/01.jsonl").exists());
+        for listing in ["buckets/00.jsonl", "packages/dev/xila/clock/index.jsonl"] {
+            let path = site.join(listing);
+            let original = fs::read(&path).unwrap();
+            let changed =
+                String::from_utf8(original.clone())
+                    .unwrap()
+                    .replacen("\"size\":", "\"size\": ", 1);
+            fs::write(&path, changed).unwrap();
+            assert!(verify_signed(&site, &keys.root_public, None).is_err());
+            fs::remove_file(&path).unwrap();
+            assert!(verify_signed(&site, &keys.root_public, None).is_err());
+            fs::write(&path, &original).unwrap();
+            verify_signed(&site, &keys.root_public, None).unwrap();
+        }
+        // A file that the chain does not reach is refused.
+        for extra in ["buckets/01.jsonl", "packages/dev/xila/other/index.jsonl"] {
+            let path = site.join(extra);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "").unwrap();
+            assert!(verify_signed(&site, &keys.root_public, None).is_err());
+            fs::remove_file(&path).unwrap();
+        }
+        fs::remove_dir(site.join("packages/dev/xila/other")).unwrap();
+        verify_signed(&site, &keys.root_public, None).unwrap();
     }
 
     #[test]

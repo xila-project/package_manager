@@ -9,7 +9,7 @@ use ed25519_dalek::{Signer, SigningKey};
 use xila_package_bundle::{FileHasher, encode_sha256, signing_message};
 use xila_package_manifest::{
     Archive, ENTRY_DOMAIN, FORMAT_VERSION, INDEX_DOMAIN, INDEX_FORMAT_VERSION, INDEX_SCHEMA_URL,
-    Index, IndexFile, Manifest, NamedKey, PackageKey, REGISTRY_ENTRY_SCHEMA_URL,
+    Index, Manifest, NamedKey, PackageKey, REGISTRY_ENTRY_SCHEMA_URL,
     REGISTRY_FORMAT_VERSION, ROOT_DOMAIN, ROOT_SCHEMA_URL, ROTATION_DOMAIN,
     ROTATION_FORMAT_VERSION, RegistryEntry, Root, Rotation, SCHEMA_URL, TRUST_FORMAT_VERSION,
     XilaVersion, encode_index, encode_public_key, encode_registry_entry, encode_root,
@@ -108,20 +108,22 @@ fn trust_chain_seed() -> Vec<u8> {
     let entry_bytes = encode_registry_entry(&entry).unwrap();
     let entry_signature = sign(&repository_key, ENTRY_DOMAIN, entry_bytes.as_bytes());
 
-    let listed = |path: &str, bytes: &str| IndexFile {
-        path: path.into(),
-        sha256: sha256_hex(bytes.as_bytes()),
-        size: bytes.len() as u64,
+    let line = xila_package_manifest::VersionLine {
+        version: entry.version.clone(),
+        target: entry.target.clone(),
+        xila_version: entry.xila_version,
+        sha256: sha256_hex(entry_bytes.as_bytes()),
+        size: entry_bytes.len() as u64,
     };
+    let built =
+        xila_package_manager::index::build(vec![(entry.name.clone(), vec![line])], 16 * 1024)
+            .unwrap();
     let index = Index {
         schema: Some(INDEX_SCHEMA_URL.into()),
         format_version: INDEX_FORMAT_VERSION,
         version: 1_800_000_000,
         expires: 1_802_592_000,
-        files: vec![
-            listed("packages/example/xila/seed/0.1.0.json", &entry_bytes),
-            listed("rotations/example/xila/seed/2.json", &rotation_bytes),
-        ],
+        buckets: built.buckets,
     };
     let index_bytes = encode_index(&index).unwrap();
     let index_signature = sign(&repository_key, INDEX_DOMAIN, index_bytes.as_bytes());

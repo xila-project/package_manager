@@ -42,7 +42,7 @@ network.
 | `rotation` | `decode_rotation` round-trip and public key decoding |
 | `namespace` | `decode_namespace` round-trip, `Namespace::matches_identifier` |
 | `trust_root` | `decode_root` round-trip, named-key decoding |
-| `trust_index` | `decode_index` round-trip, `Index::file`, index listings |
+| `trust_index` | `decode_index` round-trip, index line decoders, stream readers of bucket files and package indexes |
 | `repository_origin` | `decode_repository` / `decode_origin` round-trips |
 | `transaction` | `decode_transaction` round-trip, temporary names |
 | `version` | `XilaVersion`, `SemanticVersion`, `VersionRequirement`, identifiers, targets |

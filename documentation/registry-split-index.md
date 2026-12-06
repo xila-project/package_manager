@@ -3,10 +3,10 @@
 This document specifies index format 3. Decision record
 [0021](decisions/0021-split-signed-registry-index.md) gives the reasons.
 
-Status: specified, not implemented. The code and the published registry use
-index format 2, which [registry-trust.md](registry-trust.md) describes.
-Issue [#110](https://github.com/xila-project/package_manager/issues/110) tracks
-the implementation.
+Status: implemented in the library and in `xila-package`. The published
+registry and the `package` executable of Applications still use index
+format 2. Issue [#110](https://github.com/xila-project/package_manager/issues/110)
+tracks the migration.
 
 ## Terms
 

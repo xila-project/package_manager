@@ -50,20 +50,24 @@ class RegistryTrustSchemaTests(unittest.TestCase):
             change(broken)
             self.assertFalse(ROOT_VALIDATOR.is_valid(broken), broken)
 
-    def test_accepts_rotation_files_in_the_index(self):
+    def test_accepts_empty_and_several_buckets(self):
         index = copy.deepcopy(INDEX_FIXTURE)
-        index["files"].append({"path": "rotations/dev/xila/clock/2.json", "sha256": "a" * 64, "size": 200})
+        index["buckets"].append({"sha256": "a" * 64, "size": 0})
+        INDEX_VALIDATOR.validate(index)
+        index["buckets"] = index["buckets"][:1] * 64
         INDEX_VALIDATOR.validate(index)
 
     def test_rejects_invalid_indexes(self):
         for change in [
             lambda i: i.update(version=0),
-            lambda i: i["files"][0].update(path="root.json"),
-            lambda i: i["files"][0].update(path="packages/../keys/x.json"),
-            lambda i: i["files"][0].update(path="namespaces/example/xila.json"),
-            lambda i: i["files"][0].update(path="namespaces/../root.json"),
-            lambda i: i["files"][0].update(sha256="A" * 64),
-            lambda i: i["files"][0].update(size=0),
+            lambda i: i.update(format_version=2),
+            lambda i: i.update(buckets=[]),
+            lambda i: i.update(buckets=i["buckets"] * 65),
+            lambda i: i.update(files=[]),
+            lambda i: i["buckets"][0].update(path="buckets/00.jsonl"),
+            lambda i: i["buckets"][0].update(sha256="A" * 64),
+            lambda i: i["buckets"][0].update(size=-1),
+            lambda i: i["buckets"][0].update(size=1048577),
         ]:
             broken = copy.deepcopy(INDEX_FIXTURE)
             change(broken)
