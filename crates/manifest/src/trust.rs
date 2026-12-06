@@ -5,6 +5,9 @@
 //! - the **root** key (kept offline) signs `root.json`, which names the keys
 //!   allowed to sign the next root version and the online repository keys;
 //! - a **repository** key signs `index.json` and every registry entry;
+//!   `index.json` fixes the digest of each bucket file, a bucket file the
+//!   digest of each package index and a package index the digest of each
+//!   entry (`documentation/registry-split-index.md`);
 //! - a **package** key signs package manifests and its own rotation record.
 //!
 //! Every signature is a detached raw 64-byte Ed25519 signature over
@@ -16,14 +19,17 @@
 use alloc::{string::String, vec::Vec};
 use miniserde::{Deserialize, Serialize};
 
-use crate::{Error, MAX_MANIFEST_BYTES, public_key::decode_key, registry::valid_key_identifier};
+use crate::{
+    Error, MAX_MANIFEST_BYTES, XilaVersion, public_key::decode_key, registry::valid_key_identifier,
+    valid_identifier,
+};
 
 /// Editor-facing JSON Schemas; tooling hints, never trust anchors.
 pub const ROOT_SCHEMA_URL: &str = "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/registry-root.schema.json";
 pub const INDEX_SCHEMA_URL: &str = "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/registry-index.schema.json";
 /// Current experimental format version of `root.json`.
 pub const TRUST_FORMAT_VERSION: u32 = 1;
-pub const INDEX_FORMAT_VERSION: u32 = 2;
+pub const INDEX_FORMAT_VERSION: u32 = 3;
 
 /// Registry file names, relative to the registry root.
 pub const ROOT_PATH: &str = "root.json";
@@ -33,15 +39,22 @@ pub const SIGNATURE_SUFFIX: &str = ".sig";
 
 /// Domain separators: a signature for one document kind never verifies as another.
 pub const ROOT_DOMAIN: &[u8] = b"XILA-REGISTRY-ROOT-V1\0";
-pub const INDEX_DOMAIN: &[u8] = b"XILA-REGISTRY-INDEX-V2\0";
+pub const INDEX_DOMAIN: &[u8] = b"XILA-REGISTRY-INDEX-V3\0";
 pub const ENTRY_DOMAIN: &[u8] = b"XILA-REGISTRY-ENTRY-V3\0";
 
 /// Maximum keys per role in `root.json`; verifiers try each, so keep it small.
 pub const MAX_ROLE_KEYS: usize = 4;
-/// Maximum `index.json` size and file count. Small devices can skip the index
-/// and verify a single entry's own signature instead (without freshness).
-pub const MAX_INDEX_BYTES: usize = 1024 * 1024;
-pub const MAX_INDEX_FILES: usize = 8192;
+/// Maximum `index.json` size: the only index file a device holds in memory.
+pub const MAX_INDEX_BYTES: usize = 8192;
+/// Maximum number of bucket files; the number is a power of two.
+pub const MAX_INDEX_BUCKETS: usize = 64;
+/// Maximum line of a bucket file or of a package index, line feed included.
+pub const MAX_INDEX_LINE_BYTES: usize = 320;
+/// Maximum bucket file or package index. A device reads them as a stream, so
+/// this bounds a download, not a buffer.
+pub const MAX_LISTING_BYTES: u64 = 1024 * 1024;
+/// SHA-256 of no bytes: the digest of an empty bucket file.
+pub const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 /// Domain-separated message signed for `bytes`.
 pub fn signed_message(domain: &[u8], bytes: &[u8]) -> Result<Vec<u8>, Error> {
@@ -124,19 +137,17 @@ impl Root {
     }
 }
 
-/// One file listed in the index.
+/// Digest and size of one bucket file, in `index.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct IndexFile {
-    /// Path relative to the registry root, e.g. `packages/dev/xila/clock/0.1.0.json`.
-    pub path: String,
+pub struct Bucket {
     /// Lowercase hexadecimal SHA-256 of the exact file bytes.
     pub sha256: String,
     pub size: u64,
 }
 
-/// `index.json`: a snapshot of entries and rotations, signed by a
-/// repository key. Devices keep the highest version seen (rollback) and, when
-/// they have a trustworthy clock, refuse an expired index (freeze).
+/// `index.json`: the digests of the bucket files of one publication, signed
+/// by a repository key. Devices keep the highest version seen (rollback) and,
+/// when they have a trustworthy clock, refuse an expired index (freeze).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Index {
     #[serde(rename = "$schema")]
@@ -146,24 +157,8 @@ pub struct Index {
     pub version: u64,
     /// Expiry as Unix seconds (UTC).
     pub expires: u64,
-    /// Sorted by path, without duplicates.
-    pub files: Vec<IndexFile>,
-}
-
-/// Registry-relative path of an entry or a package key rotation.
-pub fn valid_listed_path(path: &str) -> bool {
-    let segment = |value: &str| {
-        !value.is_empty()
-            && value != "."
-            && value != ".."
-            && value.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b'+')
-            })
-    };
-    path.len() <= 512
-        && path.ends_with(".json")
-        && (path.starts_with("packages/") || path.starts_with("rotations/"))
-        && path.split('/').all(segment)
+    /// Bucket file `i` is `buckets[i]`; the length is a power of two.
+    pub buckets: Vec<Bucket>,
 }
 
 pub(crate) fn valid_digest(value: &str) -> bool {
@@ -171,6 +166,25 @@ pub(crate) fn valid_digest(value: &str) -> bool {
         && value
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Number of the bucket file that lists a package, from the first byte of
+/// the SHA-256 of its identifier. `buckets` is a power of two up to 256.
+pub fn bucket_number(first_digest_byte: u8, buckets: usize) -> usize {
+    match buckets.trailing_zeros() {
+        0 => 0,
+        bits => usize::from(first_digest_byte) >> (8 - bits.min(8)),
+    }
+}
+
+/// Registry-relative path of bucket file `number`.
+pub fn bucket_path(number: usize) -> String {
+    alloc::format!("buckets/{number:02x}.jsonl")
+}
+
+/// Registry-relative path of the package index of `name`.
+pub fn package_index_path(name: &str) -> String {
+    alloc::format!("packages/{}/index.jsonl", name.replace('.', "/"))
 }
 
 impl Index {
@@ -185,30 +199,102 @@ impl Index {
         if self.format_version != INDEX_FORMAT_VERSION {
             return Err(Error::UnsupportedVersion);
         }
-        let files = self.files.len() <= MAX_INDEX_FILES
-            && self.files.iter().all(|file| {
-                valid_listed_path(&file.path)
-                    && valid_digest(&file.sha256)
-                    && file.size > 0
-                    && file.size <= MAX_MANIFEST_BYTES as u64
-            })
-            && self
-                .files
-                .windows(2)
-                .all(|pair| pair[0].path.as_bytes() < pair[1].path.as_bytes());
-        if self.version == 0 || self.expires <= self.version || !files {
+        let buckets = self.buckets.len().is_power_of_two()
+            && self.buckets.len() <= MAX_INDEX_BUCKETS
+            && self.buckets.iter().all(|bucket| {
+                valid_digest(&bucket.sha256)
+                    && bucket.size <= MAX_LISTING_BYTES
+                    && (bucket.size > 0 || bucket.sha256 == EMPTY_SHA256)
+            });
+        if self.version == 0 || self.expires <= self.version || !buckets {
             return Err(Error::InvalidIndex);
         }
         Ok(())
     }
+}
 
-    /// The listed file at `path`, if any (binary search; files are sorted).
-    pub fn file(&self, path: &str) -> Option<&IndexFile> {
-        self.files
-            .binary_search_by(|file| file.path.as_bytes().cmp(path.as_bytes()))
-            .ok()
-            .map(|index| &self.files[index])
+/// One line of a bucket file: a package and its package index.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PackageLine {
+    pub name: String,
+    /// Lowercase hexadecimal SHA-256 of the package index.
+    pub sha256: String,
+    pub size: u64,
+}
+
+impl PackageLine {
+    pub fn validate(&self) -> Result<(), Error> {
+        if !valid_identifier(&self.name)
+            || !valid_digest(&self.sha256)
+            || self.size == 0
+            || self.size > MAX_LISTING_BYTES
+        {
+            return Err(Error::InvalidIndex);
+        }
+        Ok(())
     }
+}
+
+/// One line of a package index: a version and its registry entry. `version`,
+/// `target` and `xila_version` equal the same fields of the entry, so a
+/// device selects a version before it fetches an entry.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VersionLine {
+    pub version: String,
+    pub target: String,
+    pub xila_version: XilaVersion,
+    /// Lowercase hexadecimal SHA-256 of the registry entry.
+    pub sha256: String,
+    pub size: u64,
+}
+
+impl VersionLine {
+    pub fn validate(&self) -> Result<(), Error> {
+        if !crate::valid_version(&self.version)
+            || crate::validate_target(&self.target).is_err()
+            || !valid_digest(&self.sha256)
+            || self.size == 0
+            || self.size > MAX_MANIFEST_BYTES as u64
+        {
+            return Err(Error::InvalidIndex);
+        }
+        Ok(())
+    }
+}
+
+/// Decode one line of a bucket file, without its line feed.
+pub fn decode_package_line(line: &[u8]) -> Result<PackageLine, Error> {
+    let line: PackageLine = decode(line, MAX_INDEX_LINE_BYTES - 1)?;
+    line.validate()?;
+    Ok(line)
+}
+
+/// Decode one line of a package index, without its line feed.
+pub fn decode_version_line(line: &[u8]) -> Result<VersionLine, Error> {
+    let line: VersionLine = decode(line, MAX_INDEX_LINE_BYTES - 1)?;
+    line.validate()?;
+    Ok(line)
+}
+
+fn encode_line<T: Serialize>(line: &T) -> Result<String, Error> {
+    let mut json = miniserde::json::to_string(line);
+    json.push('\n');
+    if json.len() > MAX_INDEX_LINE_BYTES {
+        return Err(Error::TooLarge);
+    }
+    Ok(json)
+}
+
+/// Canonical bytes of one bucket file line, line feed included.
+pub fn encode_package_line(line: &PackageLine) -> Result<String, Error> {
+    line.validate()?;
+    encode_line(line)
+}
+
+/// Canonical bytes of one package index line, line feed included.
+pub fn encode_version_line(line: &VersionLine) -> Result<String, Error> {
+    line.validate()?;
+    encode_line(line)
 }
 
 fn decode<T: miniserde::Deserialize>(bytes: &[u8], limit: usize) -> Result<T, Error> {
@@ -277,23 +363,34 @@ mod tests {
             format_version: INDEX_FORMAT_VERSION,
             version: 1_800_000_000,
             expires: 1_802_592_000,
-            files: vec![
-                IndexFile {
-                    path: "packages/dev/xila/calculator/0.1.0.json".into(),
+            buckets: vec![
+                Bucket {
                     sha256: "a".repeat(64),
                     size: 300,
                 },
-                IndexFile {
-                    path: "packages/dev/xila/calculator/0.2.0.json".into(),
-                    sha256: "c".repeat(64),
-                    size: 200,
-                },
-                IndexFile {
-                    path: "packages/dev/xila/clock/0.1.0.json".into(),
-                    sha256: "b".repeat(64),
-                    size: 700,
+                Bucket {
+                    sha256: EMPTY_SHA256.into(),
+                    size: 0,
                 },
             ],
+        }
+    }
+
+    fn package_line() -> PackageLine {
+        PackageLine {
+            name: "dev.xila.clock".into(),
+            sha256: "b".repeat(64),
+            size: 153,
+        }
+    }
+
+    fn version_line() -> VersionLine {
+        VersionLine {
+            version: "0.3.0".into(),
+            target: "wasm32-wasip1".into(),
+            xila_version: XilaVersion::new(0, 1),
+            sha256: "c".repeat(64),
+            size: 795,
         }
     }
 
@@ -325,16 +422,91 @@ mod tests {
         let encoded = encode_root(&root()).unwrap();
         assert_eq!(decode_root(encoded.as_bytes()).unwrap(), root());
         let encoded = encode_index(&index()).unwrap();
-        let decoded = decode_index(encoded.as_bytes()).unwrap();
-        assert_eq!(decoded, index());
+        assert_eq!(decode_index(encoded.as_bytes()).unwrap(), index());
+    }
+
+    #[test]
+    fn lines_round_trip_with_a_line_feed() {
+        let encoded = encode_package_line(&package_line()).unwrap();
         assert_eq!(
-            decoded
-                .file("packages/dev/xila/clock/0.1.0.json")
-                .unwrap()
-                .size,
-            700
+            encoded,
+            alloc::format!(
+                "{{\"name\":\"dev.xila.clock\",\"sha256\":\"{}\",\"size\":153}}\n",
+                "b".repeat(64)
+            )
         );
-        assert!(decoded.file("packages/dev/xila/clock/0.2.0.json").is_none());
+        let line = encoded.strip_suffix('\n').unwrap().as_bytes();
+        assert_eq!(decode_package_line(line).unwrap(), package_line());
+        let encoded = encode_version_line(&version_line()).unwrap();
+        assert!(encoded.starts_with(
+            r#"{"version":"0.3.0","target":"wasm32-wasip1","xila_version":"0.1","sha256":""#
+        ));
+        let line = encoded.strip_suffix('\n').unwrap().as_bytes();
+        assert_eq!(decode_version_line(line).unwrap(), version_line());
+    }
+
+    #[test]
+    fn longest_valid_lines_fit_the_line_limit() {
+        let package = PackageLine {
+            name: alloc::format!("{0}.{0}.{1}", "a".repeat(31), "a".repeat(32)),
+            sha256: "f".repeat(64),
+            size: MAX_LISTING_BYTES,
+        };
+        assert_eq!(package.name.len(), crate::namespace::MAX_IDENTIFIER_LENGTH);
+        assert!(encode_package_line(&package).unwrap().len() <= MAX_INDEX_LINE_BYTES);
+        let version = VersionLine {
+            version: "1".repeat(64),
+            target: "t".repeat(64),
+            xila_version: XilaVersion::new(u16::MAX, u16::MAX),
+            sha256: "f".repeat(64),
+            size: MAX_MANIFEST_BYTES as u64,
+        };
+        let encoded = encode_version_line(&version).unwrap();
+        assert_eq!(encoded.len(), 273);
+        assert!(encoded.len() <= MAX_INDEX_LINE_BYTES);
+        let long = alloc::format!("{}{}", encoded.trim_end(), " ".repeat(64));
+        assert_eq!(decode_version_line(long.as_bytes()), Err(Error::TooLarge));
+    }
+
+    #[test]
+    fn rejects_invalid_lines() {
+        for change in [
+            |l: &mut PackageLine| l.name = "clock".into(),
+            |l: &mut PackageLine| l.sha256 = "B".repeat(64),
+            |l: &mut PackageLine| l.size = 0,
+            |l: &mut PackageLine| l.size = MAX_LISTING_BYTES + 1,
+        ] {
+            let mut value = package_line();
+            change(&mut value);
+            assert_eq!(value.validate(), Err(Error::InvalidIndex));
+        }
+        for change in [
+            |l: &mut VersionLine| l.version = String::new(),
+            |l: &mut VersionLine| l.version = "0.1.0/x".into(),
+            |l: &mut VersionLine| l.target = "wasm32 wasip1".into(),
+            |l: &mut VersionLine| l.sha256 = "c".repeat(63),
+            |l: &mut VersionLine| l.size = 0,
+            |l: &mut VersionLine| l.size = MAX_MANIFEST_BYTES as u64 + 1,
+        ] {
+            let mut value = version_line();
+            change(&mut value);
+            assert_eq!(value.validate(), Err(Error::InvalidIndex));
+        }
+    }
+
+    #[test]
+    fn buckets_follow_the_first_digest_bits() {
+        assert_eq!(bucket_number(0xff, 1), 0);
+        assert_eq!(bucket_number(0x7f, 2), 0);
+        assert_eq!(bucket_number(0x80, 2), 1);
+        assert_eq!(bucket_number(0xb2, 16), 0xb);
+        assert_eq!(bucket_number(0xff, 64), 63);
+        assert_eq!(bucket_path(0), "buckets/00.jsonl");
+        assert_eq!(bucket_path(63), "buckets/3f.jsonl");
+        assert_eq!(
+            package_index_path("dev.xila.clock"),
+            "packages/dev/xila/clock/index.jsonl"
+        );
     }
 
     #[test]
@@ -376,23 +548,26 @@ mod tests {
         for change in [
             |i: &mut Index| i.version = 0,
             |i: &mut Index| i.expires = i.version,
-            |i: &mut Index| i.files.reverse(),
+            |i: &mut Index| i.buckets.clear(),
             |i: &mut Index| {
-                let file = i.files[0].clone();
-                i.files.push(file);
+                let bucket = i.buckets[0].clone();
+                i.buckets.push(bucket);
             },
-            |i: &mut Index| i.files[0].path = "packages/../root.json".into(),
-            |i: &mut Index| i.files[0].path = "root.json".into(),
-            |i: &mut Index| i.files[1].path = "namespaces/example/xila.json".into(),
-            |i: &mut Index| i.files[1].path = "namespaces/../root.json".into(),
-            |i: &mut Index| i.files[1].path = "namespaces/example.xila.txt".into(),
-            |i: &mut Index| i.files[0].path = "/packages/dev/xila/clock/0.1.0.json".into(),
-            |i: &mut Index| i.files[0].sha256 = "A".repeat(64),
-            |i: &mut Index| i.files[0].size = 0,
+            |i: &mut Index| {
+                i.buckets = vec![i.buckets[0].clone(); MAX_INDEX_BUCKETS * 2];
+            },
+            |i: &mut Index| i.buckets[0].sha256 = "A".repeat(64),
+            |i: &mut Index| i.buckets[0].size = MAX_LISTING_BYTES + 1,
+            |i: &mut Index| i.buckets[0].size = 0,
         ] {
             let mut value = index();
             change(&mut value);
             assert_eq!(value.validate(), Err(Error::InvalidIndex));
         }
+        let mut value = index();
+        value.buckets = vec![value.buckets[0].clone(); MAX_INDEX_BUCKETS];
+        assert!(encode_index(&value).unwrap().len() <= MAX_INDEX_BYTES);
+        value.format_version = 2;
+        assert_eq!(value.validate(), Err(Error::UnsupportedVersion));
     }
 }

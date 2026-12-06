@@ -35,8 +35,12 @@ use alloc::{
 };
 use core::{cmp::Ordering, fmt, str::FromStr};
 
-use xila_package_manifest::{Index, RegistryEntry, SemanticVersion, XilaVersion, index_versions};
+use xila_package_manifest::{
+    Index, RegistryEntry, SemanticVersion, VersionLine, XilaVersion, bucket_path,
+    package_index_path,
+};
 
+use crate::index;
 use crate::trust::{self, TrustedRoot};
 
 /// Which versions of a package satisfy a dependency.
@@ -702,6 +706,8 @@ pub struct IndexCatalog<'a, F> {
     root: &'a TrustedRoot,
     index: &'a Index,
     fetch: F,
+    /// Lines of the package index read last, with the package identifier.
+    package: Option<(String, Vec<VersionLine>)>,
 }
 
 /// Why an [`IndexCatalog`] could not provide a candidate.
@@ -722,39 +728,78 @@ impl<E: fmt::Display> fmt::Display for IndexCatalogError<E> {
 
 impl<'a, F> IndexCatalog<'a, F> {
     /// `index` must come from [`TrustedRoot::verify_index`] on `root`.
+    /// `fetch` returns the bytes of the registry file at a relative path.
     pub fn new(root: &'a TrustedRoot, index: &'a Index, fetch: F) -> Self {
-        Self { root, index, fetch }
+        Self {
+            root,
+            index,
+            fetch,
+            package: None,
+        }
     }
 }
 
-/// The bytes of a registry file and of its detached signature.
-pub struct Fetched {
-    pub bytes: Vec<u8>,
-    pub signature: Vec<u8>,
+impl<E, F> IndexCatalog<'_, F>
+where
+    F: FnMut(&str) -> Result<Vec<u8>, E>,
+{
+    /// The version lines of `name`, read through the digest chain of the
+    /// index. A package that its bucket file does not list has no version.
+    fn lines(&mut self, name: &str) -> Result<&[VersionLine], IndexCatalogError<E>> {
+        if self.package.as_ref().is_none_or(|(kept, _)| kept != name) {
+            let (number, bucket) =
+                index::bucket(self.index, name).map_err(IndexCatalogError::Trust)?;
+            let mut lines = Vec::new();
+            if bucket.size > 0 {
+                let bytes = (self.fetch)(&bucket_path(number)).map_err(IndexCatalogError::Fetch)?;
+                let packages =
+                    index::read_bucket(bucket, &bytes).map_err(IndexCatalogError::Trust)?;
+                if let Some(package) = packages.iter().find(|package| package.name == name) {
+                    let bytes = (self.fetch)(&package_index_path(name))
+                        .map_err(IndexCatalogError::Fetch)?;
+                    lines = index::read_package_index(package, &bytes)
+                        .map_err(IndexCatalogError::Trust)?;
+                }
+            }
+            self.package = Some((name.into(), lines));
+        }
+        Ok(self.package.as_ref().map_or(&[], |(_, lines)| lines))
+    }
 }
 
 impl<E, F> Catalog for IndexCatalog<'_, F>
 where
-    F: FnMut(&str) -> Result<Fetched, E>,
+    F: FnMut(&str) -> Result<Vec<u8>, E>,
 {
     type Error = IndexCatalogError<E>;
 
-    /// Every semantic version listed in the index, newest first, including
-    /// prereleases (only an exact requirement accepts those).
+    /// Every semantic version listed in the package index, newest first,
+    /// including prereleases (only an exact requirement accepts those).
     fn versions(&mut self, name: &str) -> Result<Vec<String>, Self::Error> {
-        Ok(index_versions(self.index, name, true)
+        let lines = self.lines(name)?;
+        let mut listed: Vec<(SemanticVersion<'_>, &str)> = lines
+            .iter()
+            .filter_map(|line| Some((SemanticVersion::parse(&line.version)?, &*line.version)))
+            .collect();
+        listed.sort_by(|a, b| b.0.cmp(&a.0));
+        Ok(listed
             .into_iter()
-            .map(Into::into)
+            .map(|(_, version)| version.into())
             .collect())
     }
 
     fn candidate(&mut self, name: &str, version: &str) -> Result<Candidate, Self::Error> {
-        let path = trust::entry_path(name, version);
-        let fetched = (self.fetch)(&path).map_err(IndexCatalogError::Fetch)?;
-        trust::check_listed(self.index, &path, &fetched.bytes).map_err(IndexCatalogError::Trust)?;
+        let line = self
+            .lines(name)?
+            .iter()
+            .find(|line| line.version == version)
+            .cloned()
+            .ok_or(IndexCatalogError::Trust(trust::Error::NotListed))?;
+        let bytes =
+            (self.fetch)(&trust::entry_path(name, version)).map_err(IndexCatalogError::Fetch)?;
         let entry = self
             .root
-            .verify_entry(&fetched.bytes, &fetched.signature)
+            .check_entry(name, &line, &bytes)
             .map_err(IndexCatalogError::Trust)?;
         Ok(Candidate {
             entry,
@@ -1471,9 +1516,8 @@ mod tests {
         use alloc::collections::BTreeMap;
         use ed25519_dalek::{Signer, SigningKey};
         use xila_package_manifest::{
-            ENTRY_DOMAIN, INDEX_FORMAT_VERSION, INDEX_SCHEMA_URL, IndexFile, NamedKey, ROOT_DOMAIN,
-            ROOT_SCHEMA_URL, Root, encode_public_key, encode_registry_entry, encode_root,
-            signed_message,
+            INDEX_FORMAT_VERSION, INDEX_SCHEMA_URL, NamedKey, ROOT_DOMAIN, ROOT_SCHEMA_URL, Root,
+            encode_public_key, encode_registry_entry, encode_root, signed_message,
         };
         use xila_package_verification::Sha256Verifier;
 
@@ -1522,48 +1566,41 @@ mod tests {
 
         /// A registry with `dev.xila.clock` 0.1.0 and 0.2.0, the latter built
         /// for a newer Xila release.
-        fn registry() -> (Index, BTreeMap<String, Fetched>) {
-            let mut files = Vec::new();
+        fn registry() -> (Index, BTreeMap<String, Vec<u8>>) {
+            let mut lines = Vec::new();
             let mut site = BTreeMap::new();
             for (version, xila_version) in [("0.1.0", RUNNING), ("0.2.0", XilaVersion::new(0, 2))] {
                 let mut entry = entry("dev.xila.clock", version);
                 entry.xila_version = xila_version;
                 let bytes = encode_registry_entry(&entry).unwrap().into_bytes();
-                let path = trust::entry_path("dev.xila.clock", version);
-                files.push(IndexFile {
-                    path: path.clone(),
+                lines.push(VersionLine {
+                    version: version.into(),
+                    target: entry.target.clone(),
+                    xila_version,
                     sha256: sha256_hex(&bytes),
                     size: bytes.len() as u64,
                 });
-                site.insert(
-                    path,
-                    Fetched {
-                        signature: sign(&key(2), ENTRY_DOMAIN, &bytes),
-                        bytes,
-                    },
-                );
+                site.insert(trust::entry_path("dev.xila.clock", version), bytes);
+            }
+            let built =
+                crate::index::build(vec![("dev.xila.clock".into(), lines)], 16 * 1024).unwrap();
+            for (path, text) in built.files {
+                site.insert(path, text.into_bytes());
             }
             let index = Index {
                 schema: Some(INDEX_SCHEMA_URL.into()),
                 format_version: INDEX_FORMAT_VERSION,
                 version: 1,
                 expires: u64::MAX,
-                files,
+                buckets: built.buckets,
             };
             (index, site)
         }
 
         fn fetch_from(
-            site: &BTreeMap<String, Fetched>,
-        ) -> impl FnMut(&str) -> Result<Fetched, NotFound> + '_ {
-            |path| {
-                site.get(path)
-                    .map(|file| Fetched {
-                        bytes: file.bytes.clone(),
-                        signature: file.signature.clone(),
-                    })
-                    .ok_or(NotFound)
-            }
+            site: &BTreeMap<String, Vec<u8>>,
+        ) -> impl FnMut(&str) -> Result<Vec<u8>, NotFound> + '_ {
+            |path| site.get(path).cloned().ok_or(NotFound)
         }
 
         #[test]
@@ -1590,7 +1627,7 @@ mod tests {
             let (index, mut site) = registry();
             let path = trust::entry_path("dev.xila.clock", "0.2.0");
             // Altered bytes no longer match the index.
-            site.get_mut(&path).unwrap().bytes[0] = b' ';
+            site.get_mut(&path).unwrap()[0] = b' ';
             let mut catalog = IndexCatalog::new(&root, &index, fetch_from(&site));
             assert_eq!(
                 plan(
@@ -1605,10 +1642,13 @@ mod tests {
                 )))
             );
 
-            // Listed bytes signed by a key other than the repository key.
+            // An altered package index no longer matches its bucket file.
             let (index, mut site) = registry();
-            let file = site.get_mut(&path).unwrap();
-            file.signature = sign(&key(3), ENTRY_DOMAIN, &file.bytes);
+            let listing = xila_package_manifest::package_index_path("dev.xila.clock");
+            // Change one digit of a listed digest: the line stays valid.
+            let bytes = site.get_mut(&listing).unwrap();
+            let digit = bytes.len() - 20;
+            bytes[digit] = if bytes[digit] == b'0' { b'1' } else { b'0' };
             let mut catalog = IndexCatalog::new(&root, &index, fetch_from(&site));
             assert_eq!(
                 plan(
@@ -1619,7 +1659,29 @@ mod tests {
                     &Options::default()
                 ),
                 Err(Error::Catalog(IndexCatalogError::Trust(
-                    trust::Error::InvalidSignature
+                    trust::Error::NotListed
+                )))
+            );
+
+            // An entry of another package with the listed size is refused.
+            let (index, mut site) = registry();
+            let mut other = entry("dev.xila.clocl", "0.2.0");
+            other.xila_version = XilaVersion::new(0, 2);
+            site.insert(
+                path.clone(),
+                encode_registry_entry(&other).unwrap().into_bytes(),
+            );
+            let mut catalog = IndexCatalog::new(&root, &index, fetch_from(&site));
+            assert_eq!(
+                plan(
+                    &mut catalog,
+                    &[request("dev.xila.clock", "*")],
+                    &[],
+                    &ENVIRONMENT,
+                    &Options::default()
+                ),
+                Err(Error::Catalog(IndexCatalogError::Trust(
+                    trust::Error::NotListed
                 )))
             );
 

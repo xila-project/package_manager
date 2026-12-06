@@ -7,6 +7,8 @@
 //!
 //! - [`trust`]: verify registry metadata from a pinned root key down to the
 //!   package key pinned in the signed entry (`no_std + alloc`).
+//! - [`index`]: read the split registry index with bounded memory
+//!   (`no_std + alloc`).
 //! - [`installation`]: crash-consistent install, upgrade, removal and
 //!   recovery of verified bundles over a small [`installation::Storage`]
 //!   trait, with a transaction journal (`no_std + alloc`).
@@ -29,6 +31,7 @@
 
 extern crate alloc;
 
+pub mod index;
 pub mod installation;
 #[cfg(feature = "planner")]
 pub mod planner;

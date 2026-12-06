@@ -13,18 +13,26 @@ use std::{
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
-use xila_package_manager::trust::{self, TrustedRoot};
+use xila_package_manager::{
+    index,
+    trust::{self, TrustedRoot},
+};
 use xila_package_manifest::{
     Archive, ENTRY_DOMAIN, INDEX_DOMAIN, INDEX_FORMAT_VERSION, INDEX_PATH, INDEX_SCHEMA_URL, Index,
-    IndexFile, MAX_MANIFEST_BYTES, MAX_ROTATION_BYTES, NamedKey, PackageKey, ROOT_DOMAIN,
+    MAX_LISTING_BYTES, MAX_MANIFEST_BYTES, MAX_ROTATION_BYTES, NamedKey, PackageKey, ROOT_DOMAIN,
     ROOT_PATH, ROOT_SCHEMA_URL, ROTATION_DOMAIN, ROTATION_FORMAT_VERSION, ROTATION_SCHEMA_URL,
-    RegistryEntry, Root, Rotation, SIGNATURE_SUFFIX, TRUST_FORMAT_VERSION, decode_namespace,
-    decode_registry_entry, decode_rotation, encode_index, encode_public_key, encode_registry_entry,
-    encode_root, encode_rotation, signed_message,
+    RegistryEntry, Root, Rotation, SIGNATURE_SUFFIX, TRUST_FORMAT_VERSION, VersionLine,
+    bucket_path, decode_namespace, decode_registry_entry, decode_rotation, encode_index,
+    encode_public_key, encode_registry_entry, encode_root, encode_rotation, package_index_path,
+    signed_message,
 };
 use xila_package_verification::PublicKey;
 
 use crate::{Result, invalid, manifest_error, package_verification_error};
+
+/// `registry sign` uses the smallest number of buckets for which each bucket
+/// file has at most this size (`documentation/registry-split-index.md`).
+const BUCKET_TARGET_BYTES: usize = 16 * 1024;
 
 fn read_bounded(path: &Path, limit: usize) -> std::io::Result<Vec<u8>> {
     let file = fs::File::open(path)?;
@@ -634,7 +642,7 @@ fn write_signed_site(
     write_new_file(&output.join(ROOT_PATH), &root_bytes)?;
     write_new_file(&signature_path(&output.join(ROOT_PATH)), &root_signature)?;
 
-    let mut files = Vec::new();
+    let mut packages: BTreeMap<String, Vec<VersionLine>> = BTreeMap::new();
     let mut catalog_entries = Vec::new();
     for (directory, is_rotation) in [("packages", false), ("rotations", true)] {
         for path in registry_files(registry, directory)? {
@@ -650,6 +658,16 @@ fn write_signed_site(
                         &manifest_error("invalid registry entry", error).to_string(),
                     )
                 })?;
+                packages
+                    .entry(entry.name.clone())
+                    .or_default()
+                    .push(VersionLine {
+                        version: entry.version.clone(),
+                        target: entry.target.clone(),
+                        xila_version: entry.xila_version,
+                        sha256: sha256_hex(&bytes),
+                        size: bytes.len() as u64,
+                    });
                 catalog_entries.push((relative.to_owned(), entry));
                 let signature = sign_bytes(&key, ENTRY_DOMAIN, &bytes)?.to_vec();
                 (bytes, signature)
@@ -658,20 +676,21 @@ fn write_signed_site(
             fs::create_dir_all(destination.parent().expect("listed files have a parent"))?;
             write_new_file(&destination, &bytes)?;
             write_new_file(&signature_path(&destination), &signature)?;
-            files.push(IndexFile {
-                path: relative.into(),
-                sha256: sha256_hex(&bytes),
-                size: bytes.len() as u64,
-            });
         }
     }
-    files.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
+    let built = index::build(packages.into_iter().collect(), BUCKET_TARGET_BYTES)
+        .map_err(|error| invalid(&format!("cannot build the index: {error}")))?;
+    for (relative, text) in &built.files {
+        let destination = output.join(relative);
+        fs::create_dir_all(destination.parent().expect("index files have a parent"))?;
+        write_new_file(&destination, text.as_bytes())?;
+    }
     let index = encode_index(&Index {
         schema: Some(INDEX_SCHEMA_URL.into()),
         format_version: INDEX_FORMAT_VERSION,
         version,
         expires,
-        files,
+        buckets: built.buckets,
     })
     .map_err(|_| invalid("invalid index"))?;
     write_new_file(&output.join(INDEX_PATH), index.as_bytes())?;
@@ -921,8 +940,10 @@ pub fn fingerprint(public_key: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Verify a signed registry from the pinned root, including each entry and
-/// rotation, package key continuity and the exact index file listing.
+/// Verify a signed registry from the pinned root: the index, each bucket
+/// file, package index and entry through the digest chain, each entry
+/// signature, each rotation and package key continuity. Every published file
+/// must be reached by that chain or be a rotation.
 pub fn verify_signed(site: &Path, root_public_key: &Path, now: Option<u64>) -> Result<()> {
     reject_legacy_layout(site)?;
     let pinned = [read_raw_public_key(root_public_key)?];
@@ -941,8 +962,47 @@ pub fn verify_signed(site: &Path, root_public_key: &Path, now: Option<u64>) -> R
         .verify_index(&index, &index_signature, 0, now)
         .map_err(|error| invalid(&format!("{INDEX_PATH}: {error}")))?;
 
+    let mut history = RegistryHistory::default();
+    let mut listed = std::collections::BTreeSet::new();
+    let mut entries = 0_usize;
+    for (number, bucket) in index.buckets.iter().enumerate() {
+        let bucket_file = bucket_path(number);
+        let fail = |path: &str, error: trust::Error| invalid(&format!("{path}: {error}"));
+        let bytes = read_bounded(&site.join(&bucket_file), MAX_LISTING_BYTES as usize)?;
+        let packages =
+            index::read_bucket(bucket, &bytes).map_err(|error| fail(&bucket_file, error))?;
+        for package in &packages {
+            if index::bucket(&index, &package.name).map(|(number, _)| number) != Ok(number) {
+                return Err(invalid(&format!(
+                    "{bucket_file}: {} belongs to another bucket",
+                    package.name
+                ))
+                .into());
+            }
+            let listing = package_index_path(&package.name);
+            let bytes = read_bounded(&site.join(&listing), MAX_LISTING_BYTES as usize)?;
+            let versions = index::read_package_index(package, &bytes)
+                .map_err(|error| fail(&listing, error))?;
+            for line in &versions {
+                let path = trust::entry_path(&package.name, &line.version);
+                let (bytes, signature) = read_signed(&path, MAX_MANIFEST_BYTES)?;
+                trusted
+                    .check_entry(&package.name, line, &bytes)
+                    .map_err(|error| fail(&path, error))?;
+                let entry = trusted
+                    .verify_entry(&bytes, &signature)
+                    .map_err(|error| fail(&path, error))?;
+                history.add_entry(&path, entry)?;
+                listed.insert(path);
+                entries += 1;
+            }
+            listed.insert(listing);
+        }
+        listed.insert(bucket_file);
+    }
+
     let mut present = Vec::new();
-    for directory in ["packages", "rotations"] {
+    for directory in ["buckets", "packages", "rotations"] {
         let path = site.join(directory);
         match fs::symlink_metadata(&path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -951,37 +1011,30 @@ pub fn verify_signed(site: &Path, root_public_key: &Path, now: Option<u64>) -> R
             Err(error) => return Err(error.into()),
         }
     }
+    let mut rotations = 0_usize;
     for path in &present {
-        let listed = path.strip_suffix(SIGNATURE_SUFFIX).unwrap_or(path);
-        if index.file(listed).is_none() {
+        let file = path.strip_suffix(SIGNATURE_SUFFIX).unwrap_or(path);
+        if file.starts_with("rotations/") {
+            if file == path {
+                let full = site.join(path);
+                let bytes = read_bounded(&full, MAX_ROTATION_BYTES)?;
+                history.add_rotation(path, RotationFile::from_bytes(&full, bytes)?)?;
+                rotations += 1;
+            }
+        } else if !listed.contains(file) || (file != path && !file.ends_with(".json")) {
             return Err(invalid(&format!("{path}: not listed in {INDEX_PATH}")).into());
-        }
-    }
-
-    let mut history = RegistryHistory::default();
-    for file in &index.files {
-        let fail = |error: trust::Error| invalid(&format!("{}: {error}", file.path));
-        if file.path.starts_with("rotations/") {
-            let path = site.join(&file.path);
-            let bytes = read_bounded(&path, MAX_ROTATION_BYTES)?;
-            trust::check_listed(&index, &file.path, &bytes).map_err(fail)?;
-            let rotation = RotationFile::from_bytes(&path, bytes)?;
-            history.add_rotation(&file.path, rotation)?;
-        } else {
-            let (bytes, signature) = read_signed(&file.path, MAX_MANIFEST_BYTES)?;
-            trust::check_listed(&index, &file.path, &bytes).map_err(fail)?;
-            let entry = trusted.verify_entry(&bytes, &signature).map_err(fail)?;
-            history.add_entry(&file.path, entry)?;
         }
     }
     history.verify()?;
     println!(
-        "Verified signed registry: root v{} (root key {}), index v{} (expires {}), {} package entries and key rotations",
+        "Verified signed registry: root v{} (root key {}), index v{} (expires {}), {} buckets, {} package entries and {} key rotations",
         trusted.version(),
         trust::fingerprint(&pinned[0]),
         index.version,
         index.expires,
-        index.files.len(),
+        index.buckets.len(),
+        entries,
+        rotations,
     );
     Ok(())
 }

@@ -3,7 +3,7 @@
 //! Use [`package_key`] to verify the archive signature before checking file
 //! hashes. Upgrades must also pass [`verify_key_continuity`] against the
 //! installed key. Persist the highest root and index versions to detect
-//! metadata rollback.
+//! metadata rollback. [`crate::index`] reads the files below `index.json`.
 
 use alloc::{format, string::String, vec::Vec};
 use core::fmt;
@@ -11,10 +11,10 @@ use core::fmt;
 pub use xila_package_manifest::rotation::rotation_path;
 use xila_package_manifest::{
     self as manifest, ENTRY_DOMAIN, INDEX_DOMAIN, Index, MAX_KEY_GENERATION, NamedKey, PackageKey,
-    ROOT_DOMAIN, ROTATION_DOMAIN, RegistryEntry, Root, XilaVersion, decode_index,
+    ROOT_DOMAIN, ROTATION_DOMAIN, RegistryEntry, Root, VersionLine, XilaVersion, decode_index,
     decode_registry_entry, decode_root, decode_rotation, decode_sha256, signed_message,
 };
-use xila_package_verification::{PublicKey, Sha256Verifier};
+use xila_package_verification::{ContentVerifier, PublicKey, Sha256Verifier};
 
 /// Why registry metadata was rejected. None of these may be ignored.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,7 +27,8 @@ pub enum Error {
     Rollback,
     /// The index expired (only checked when the caller knows the time).
     Expired,
-    /// The file is absent from the index, or differs from its listed hash/size.
+    /// The file differs from the digest or the size that the index chain
+    /// lists, or the entry is not the one that its package index line names.
     NotListed,
     /// The package key is invalid or the rotation chain does not authorize it.
     Unauthorized,
@@ -183,15 +184,44 @@ impl TrustedRoot {
         Ok(index)
     }
 
-    /// Authenticate one registry entry by its own signature. Without an index
-    /// this proves origin, not freshness: also call [`check_listed`] when an
-    /// index is available.
+    /// Authenticate one registry entry by its own signature. This proves
+    /// origin, not freshness: hosts and mirrors use it. A device uses
+    /// [`Self::check_entry`] with the index chain instead.
     pub fn verify_entry(&self, bytes: &[u8], sig: &[u8]) -> Result<RegistryEntry> {
         if bytes.len() > manifest::MAX_MANIFEST_BYTES {
             return Err(manifest::Error::TooLarge.into());
         }
         verify_any(&self.repository_keys, ENTRY_DOMAIN, bytes, sig)?;
+        self.authorize(decode_registry_entry(bytes)?)
+    }
+
+    /// Authenticate the registry entry of the package `name` that `line`
+    /// lists. `line` must come from the package index of `name`, read through
+    /// the digest chain of a verified index ([`crate::index`]). The entry
+    /// signature is not needed.
+    pub fn check_entry(
+        &self,
+        name: &str,
+        line: &VersionLine,
+        bytes: &[u8],
+    ) -> Result<RegistryEntry> {
+        let digest = decode_sha256(&line.sha256).map_err(|_| Error::NotListed)?;
+        let mut verifier = ContentVerifier::new(line.size, digest).map_err(|_| Error::NotListed)?;
+        verifier.update(bytes).map_err(|_| Error::NotListed)?;
+        verifier.verify().map_err(|_| Error::NotListed)?;
         let entry = decode_registry_entry(bytes)?;
+        if entry.name != name
+            || entry.version != line.version
+            || entry.target != line.target
+            || entry.xila_version != line.xila_version
+        {
+            return Err(Error::NotListed);
+        }
+        self.authorize(entry)
+    }
+
+    /// Require a valid package key that is not a root or repository key.
+    fn authorize(&self, entry: RegistryEntry) -> Result<RegistryEntry> {
         package_key(&entry)?;
         let package_key = entry.package_key.public_key_bytes()?;
         if self
@@ -205,19 +235,6 @@ impl TrustedRoot {
         }
         Ok(entry)
     }
-}
-
-/// Require `bytes` to be exactly the file the index lists at `path`.
-pub fn check_listed(index: &Index, path: &str, bytes: &[u8]) -> Result<()> {
-    let file = index.file(path).ok_or(Error::NotListed)?;
-    let expected = decode_sha256(&file.sha256).map_err(|_| Error::NotListed)?;
-    let mut hasher = Sha256Verifier::new();
-    hasher.update(bytes).map_err(|_| Error::NotListed)?;
-    let digest = hasher.finalize().map_err(|_| Error::NotListed)?;
-    if file.size != bytes.len() as u64 || digest != expected {
-        return Err(Error::NotListed);
-    }
-    Ok(())
 }
 
 /// The public key that must verify the package manifest described by `entry`.
@@ -332,24 +349,6 @@ pub fn compatible(entry: &RegistryEntry, target: &str, running: XilaVersion) -> 
         && manifest::compatible(entry.xila_version, running)
 }
 
-/// Registry-relative paths of the entries to try for `name`: the exact
-/// `version` if given (it must be listed), otherwise every listed semantic
-/// version newest first (prereleases excluded). Fetch them in order and keep
-/// the first [`compatible`] one.
-pub fn candidates(index: &Index, name: &str, version: Option<&str>) -> Result<Vec<String>> {
-    match version {
-        Some(version) => {
-            let path = entry_path(name, version);
-            index.file(&path).ok_or(Error::NotListed)?;
-            Ok(alloc::vec![path])
-        }
-        None => Ok(manifest::index_versions(index, name, false)
-            .into_iter()
-            .map(|version| entry_path(name, version))
-            .collect()),
-    }
-}
-
 /// Registry-relative path of the entry for `name` at `version`.
 pub fn entry_path(name: &str, version: &str) -> String {
     format!("packages/{}/{version}.json", name.replace('.', "/"))
@@ -361,7 +360,7 @@ mod tests {
     use alloc::vec;
     use ed25519_dalek::{Signer, SigningKey};
     use xila_package_manifest::{
-        Archive, INDEX_FORMAT_VERSION, INDEX_SCHEMA_URL, IndexFile, ROOT_SCHEMA_URL,
+        Archive, Bucket, EMPTY_SHA256, INDEX_FORMAT_VERSION, INDEX_SCHEMA_URL, ROOT_SCHEMA_URL,
         TRUST_FORMAT_VERSION, encode_index, encode_public_key, encode_registry_entry, encode_root,
     };
 
@@ -558,28 +557,26 @@ mod tests {
     }
 
     #[test]
-    fn index_rejects_rollback_expiry_and_unlisted_files() {
+    fn index_rejects_rollback_expiry_and_other_domains() {
         let trusted = trusted();
-        let entry = encode_registry_entry(&entry()).unwrap();
-        let path = entry_path("dev.xila.clock", "0.1.0");
-        assert_eq!(path, "packages/dev/xila/clock/0.1.0.json");
         let index = encode_index(&Index {
             schema: Some(INDEX_SCHEMA_URL.into()),
             format_version: INDEX_FORMAT_VERSION,
             version: 100,
             expires: 200,
-            files: vec![IndexFile {
-                path: path.clone(),
-                sha256: sha256_hex(entry.as_bytes()),
-                size: entry.len() as u64,
+            buckets: vec![Bucket {
+                sha256: EMPTY_SHA256.into(),
+                size: 0,
             }],
         })
         .unwrap();
         let sig = sign(&key(2), INDEX_DOMAIN, index.as_bytes());
         let index_bytes = index.as_bytes();
-        let accepted = trusted
-            .verify_index(index_bytes, &sig, 100, Some(150))
-            .unwrap();
+        assert!(
+            trusted
+                .verify_index(index_bytes, &sig, 100, Some(150))
+                .is_ok()
+        );
         assert!(trusted.verify_index(index_bytes, &sig, 0, None).is_ok());
         assert_eq!(
             trusted.verify_index(index_bytes, &sig, 101, None).err(),
@@ -589,33 +586,79 @@ mod tests {
             trusted.verify_index(index_bytes, &sig, 0, Some(200)).err(),
             Some(Error::Expired)
         );
-        assert_eq!(
-            trusted
-                .verify_index(
-                    index_bytes,
-                    &sign(&key(2), ENTRY_DOMAIN, index_bytes),
-                    0,
-                    None
-                )
-                .err(),
-            Some(Error::InvalidSignature)
-        );
+        for domain in [ENTRY_DOMAIN, b"XILA-REGISTRY-INDEX-V2\0"] {
+            assert_eq!(
+                trusted
+                    .verify_index(index_bytes, &sign(&key(2), domain, index_bytes), 0, None)
+                    .err(),
+                Some(Error::InvalidSignature)
+            );
+        }
+    }
 
-        assert!(check_listed(&accepted, &path, entry.as_bytes()).is_ok());
+    #[test]
+    fn entries_are_checked_against_their_package_index_line() {
+        let trusted = trusted();
+        let entry = encode_registry_entry(&entry()).unwrap();
+        assert_eq!(
+            entry_path("dev.xila.clock", "0.1.0"),
+            "packages/dev/xila/clock/0.1.0.json"
+        );
+        let line = VersionLine {
+            version: "0.1.0".into(),
+            target: "wasm32-wasip1".into(),
+            xila_version: XilaVersion::new(0, 1),
+            sha256: sha256_hex(entry.as_bytes()),
+            size: entry.len() as u64,
+        };
+        let check = |name: &str, line: &VersionLine, bytes: &[u8]| {
+            trusted
+                .check_entry(name, line, bytes)
+                .map(|entry| entry.version)
+        };
+        assert_eq!(
+            check("dev.xila.clock", &line, entry.as_bytes()),
+            Ok("0.1.0".into())
+        );
         let mut changed = entry.clone().into_bytes();
         changed[0] = b' ';
         assert_eq!(
-            check_listed(&accepted, &path, &changed).err(),
-            Some(Error::NotListed)
+            check("dev.xila.clock", &line, &changed),
+            Err(Error::NotListed)
         );
         assert_eq!(
-            check_listed(
-                &accepted,
-                &rotation_path("example.xila.other", 2),
-                entry.as_bytes()
-            )
-            .err(),
-            Some(Error::NotListed)
+            check("dev.xila.clock", &line, &entry.as_bytes()[1..]),
+            Err(Error::NotListed)
+        );
+        // The digest is right, but the line or the request names something else.
+        assert_eq!(
+            check("dev.xila.other", &line, entry.as_bytes()),
+            Err(Error::NotListed)
+        );
+        for change in [
+            |line: &mut VersionLine| line.version = "0.2.0".into(),
+            |line: &mut VersionLine| line.target = "wasm32-wasip2".into(),
+            |line: &mut VersionLine| line.xila_version = XilaVersion::new(0, 2),
+        ] {
+            let mut other = line.clone();
+            change(&mut other);
+            assert_eq!(
+                check("dev.xila.clock", &other, entry.as_bytes()),
+                Err(Error::NotListed)
+            );
+        }
+        // A package key that is also a repository key is refused.
+        let mut forged = super::tests::entry();
+        forged.package_key = PackageKey::new(1, &key(2).verifying_key().to_bytes()).unwrap();
+        let forged = encode_registry_entry(&forged).unwrap();
+        let line = VersionLine {
+            sha256: sha256_hex(forged.as_bytes()),
+            size: forged.len() as u64,
+            ..line
+        };
+        assert_eq!(
+            check("dev.xila.clock", &line, forged.as_bytes()),
+            Err(Error::Unauthorized)
         );
     }
 
@@ -642,41 +685,6 @@ mod tests {
         assert_eq!(print.len(), 39);
         assert_eq!(print.split(' ').count(), 8);
         assert_ne!(print, fingerprint(&key(2).verifying_key().to_bytes()));
-    }
-
-    #[test]
-    fn candidates_are_ordered_and_can_select_a_version() {
-        let file = |path: &str| IndexFile {
-            path: path.into(),
-            sha256: "a".repeat(64),
-            size: 1,
-        };
-        let index = Index {
-            schema: Some(INDEX_SCHEMA_URL.into()),
-            format_version: INDEX_FORMAT_VERSION,
-            version: 1,
-            expires: 2,
-            files: vec![
-                file("packages/dev/xila/clock/0.1.0.json"),
-                file("packages/dev/xila/clock/0.2.0.json"),
-                file("packages/dev/xila/clock/nightly.json"),
-            ],
-        };
-        assert_eq!(
-            candidates(&index, "dev.xila.clock", None).unwrap(),
-            [
-                "packages/dev/xila/clock/0.2.0.json",
-                "packages/dev/xila/clock/0.1.0.json"
-            ]
-        );
-        assert_eq!(
-            candidates(&index, "dev.xila.clock", Some("nightly")).unwrap(),
-            ["packages/dev/xila/clock/nightly.json"]
-        );
-        assert_eq!(
-            candidates(&index, "dev.xila.clock", Some("9.9.9")).err(),
-            Some(Error::NotListed)
-        );
     }
 
     #[test]
