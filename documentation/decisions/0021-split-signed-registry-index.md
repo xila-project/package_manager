@@ -1,6 +1,6 @@
 # 0021. Split the signed registry index into hashed buckets and package indexes
 
-- Status: Accepted. Not implemented yet (issue #110)
+- Status: Accepted
 - Date: 2026-12-06
 - Source: Recorded (https://github.com/xila-project/package_manager/issues/110)
 - Crates: manifest, manager, builder
