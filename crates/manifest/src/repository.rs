@@ -7,7 +7,7 @@
 //! repository it came from: updates only come from that repository, so adding
 //! another one cannot replace an installed package.
 
-use alloc::{string::String, vec::Vec};
+use alloc::string::String;
 use miniserde::{Deserialize, Serialize};
 
 use crate::{
@@ -243,67 +243,9 @@ impl PartialOrd for SemanticVersion<'_> {
     }
 }
 
-/// The package name path (labels separated by `/`) and version of an index
-/// path of the form `packages/<labels>/<version>.json`, if `path` has that form.
-fn entry_parts(path: &str) -> Option<(&str, &str)> {
-    let (name, version) = path
-        .strip_prefix("packages/")?
-        .strip_suffix(".json")?
-        .rsplit_once('/')?;
-    (!name.is_empty() && !version.is_empty()).then_some((name, version))
-}
-
-/// Versions of `name` listed in `index`, newest first. Only semantic versions
-/// are listed, and prereleases only when `prereleases` is set; other versions
-/// can still be installed by exact version.
-pub fn index_versions<'a>(index: &'a crate::Index, name: &str, prereleases: bool) -> Vec<&'a str> {
-    let mut versions: Vec<(SemanticVersion<'a>, &'a str)> = index
-        .files
-        .iter()
-        .filter_map(|file| {
-            let (labels, version) = entry_parts(&file.path)?;
-            if !labels.split('/').eq(name.split('.')) {
-                return None;
-            }
-            let parsed = SemanticVersion::parse(version)?;
-            (prereleases || parsed.prerelease.is_none()).then_some((parsed, version))
-        })
-        .collect();
-    versions.sort_by(|a, b| b.0.cmp(&a.0));
-    versions.into_iter().map(|(_, version)| version).collect()
-}
-
-/// Names of the packages listed in `index` with at least one semantic
-/// version (prereleases included), sorted and without duplicates. Paths whose
-/// name is not a valid identifier are skipped, so every name returned can be
-/// looked up with [`index_versions`] and installed. Use
-/// [`index_versions`] for the versions of each one. Only the signed index is
-/// read: no registry entry is fetched.
-pub fn index_packages(index: &crate::Index) -> Vec<String> {
-    let mut names: Vec<String> = index
-        .files
-        .iter()
-        .filter_map(|file| {
-            let (labels, version) = entry_parts(&file.path)?;
-            SemanticVersion::parse(version)?;
-            // A label containing `.` would not round-trip to this path.
-            if labels.contains('.') {
-                return None;
-            }
-            let name = labels.replace('/', ".");
-            crate::valid_identifier(&name).then_some(name)
-        })
-        .collect();
-    names.sort();
-    names.dedup();
-    names
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{INDEX_FORMAT_VERSION, INDEX_SCHEMA_URL, Index, IndexFile};
-    use alloc::vec;
 
     const KEY: &str = "AJEDFQ2MPtUO0vu/BnC7xX5Ag8sBuq6DF5+ShKfCQgU=";
 
@@ -397,88 +339,5 @@ mod tests {
         for invalid in ["1.0", "1.0.0.0", "01.0.0", "1.0.0-", "v1.0.0", "1..0"] {
             assert!(SemanticVersion::parse(invalid).is_none(), "{invalid}");
         }
-    }
-
-    #[test]
-    fn lists_versions_newest_first() {
-        let file = |path: &str| IndexFile {
-            path: path.into(),
-            sha256: "a".repeat(64),
-            size: 1,
-        };
-        let mut files = vec![
-            file("packages/dev/xila/clock/0.1.0.json"),
-            file("packages/dev/xila/clock/0.10.0.json"),
-            file("packages/dev/xila/clock/0.2.0.json"),
-            file("packages/dev/xila/clock/1.0.0-rc.1.json"),
-            file("packages/dev/xila/clock/nightly.json"),
-            file("packages/dev/xila/clock/extra/1.0.0.json"),
-            file("packages/dev/xila/clockwork/9.0.0.json"),
-        ];
-        files.sort_by(|a, b| a.path.cmp(&b.path));
-        let index = Index {
-            schema: Some(INDEX_SCHEMA_URL.into()),
-            format_version: INDEX_FORMAT_VERSION,
-            version: 1,
-            expires: 2,
-            files,
-        };
-        assert_eq!(
-            index_versions(&index, "dev.xila.clock", false),
-            ["0.10.0", "0.2.0", "0.1.0"]
-        );
-        assert_eq!(
-            index_versions(&index, "dev.xila.clock", true),
-            ["1.0.0-rc.1", "0.10.0", "0.2.0", "0.1.0"]
-        );
-        assert!(index_versions(&index, "dev.xila.weather", true).is_empty());
-        assert_eq!(
-            index_versions(&index, "dev.xila.clock.extra", false),
-            ["1.0.0"]
-        );
-    }
-
-    #[test]
-    fn lists_packages_once_each() {
-        let file = |path: &str| IndexFile {
-            path: path.into(),
-            sha256: "a".repeat(64),
-            size: 1,
-        };
-        let mut files = vec![
-            file("rotations/dev/xila/clock/2.json"),
-            file("packages/1.0.0.json"),
-            file("packages/dev/xila/clock/0.1.0.json"),
-            file("packages/dev/xila/clock/0.2.0.json"),
-            file("packages/dev/xila/clock/extra/1.0.0.json"),
-            file("packages/dev/xila/clockwork/1.0.0-rc.1.json"),
-            file("packages/dev/xila/nightly/latest.json"),
-            file("packages/dev/xila/notes/0.1.0.json.sig"),
-            file("packages/example/xila/weather/2.0.0.json"),
-            file("packages/example/xila.weather/1.0.0.json"),
-            file("packages/example//weather/1.0.0.json"),
-            file("packages/example/Xila/weather/1.0.0.json"),
-            file("packages/community/weather/2.0.0.json"),
-        ];
-        files.sort_by(|a, b| a.path.cmp(&b.path));
-        let index = Index {
-            schema: Some(INDEX_SCHEMA_URL.into()),
-            format_version: INDEX_FORMAT_VERSION,
-            version: 1,
-            expires: 2,
-            files,
-        };
-        assert_eq!(
-            index_packages(&index),
-            [
-                "dev.xila.clock",
-                "dev.xila.clock.extra",
-                "dev.xila.clockwork",
-                "example.xila.weather"
-            ]
-        );
-        let mut empty = index.clone();
-        empty.files.clear();
-        assert!(index_packages(&empty).is_empty());
     }
 }

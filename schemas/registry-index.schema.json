@@ -1,15 +1,15 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/registry-index.schema.json",
-  "title": "Xila registry index (experimental v2)",
-  "description": "Signed snapshot of registry entries and package key rotation records. The file list is sorted by path without duplicates.",
+  "title": "Xila registry index (experimental v3)",
+  "description": "Signed top-level file of the split registry index. It lists the digest and size of each bucket file. The number of buckets is 1, 2, 4, 8, 16, 32 or 64.",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "format_version",
     "version",
     "expires",
-    "files"
+    "buckets"
   ],
   "properties": {
     "$schema": {
@@ -24,7 +24,7 @@
       ]
     },
     "format_version": {
-      "const": 2
+      "const": 3
     },
     "version": {
       "type": "integer",
@@ -36,34 +36,27 @@
       "minimum": 2,
       "description": "Expiry in Unix seconds (UTC); greater than version."
     },
-    "files": {
+    "buckets": {
       "type": "array",
-      "maxItems": 8192,
+      "description": "Record i gives the digest and the size of bucket file i (buckets/<two hexadecimal digits>.jsonl).",
+      "minItems": 1,
+      "maxItems": 64,
       "items": {
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "path",
           "sha256",
           "size"
         ],
         "properties": {
-          "path": {
-            "type": "string",
-            "maxLength": 512,
-            "pattern": "^(packages|rotations)(/[A-Za-z0-9._+-]+)+\\.json$",
-            "not": {
-              "pattern": "(^|/)\\.\\.?(/|$)"
-            }
-          },
           "sha256": {
             "type": "string",
             "pattern": "^[0-9a-f]{64}$"
           },
           "size": {
             "type": "integer",
-            "minimum": 1,
-            "maximum": 65536
+            "minimum": 0,
+            "maximum": 1048576
           }
         }
       }

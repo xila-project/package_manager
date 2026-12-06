@@ -626,7 +626,7 @@ fn registry_init_creates_a_registry_that_signs_and_verifies_end_to_end() {
     ]);
     assert!(success, "{stderr}");
     assert!(
-        stdout.contains("1 package entries and key rotations"),
+        stdout.contains("1 buckets, 1 package entries and 0 key rotations"),
         "{stdout}"
     );
 
@@ -1039,7 +1039,7 @@ fn registry_publication_checks_ownership_and_key_rotations() {
             &path("site"),
             &path("registry/root.pub"),
         ],
-        "file is not listed in the index with this hash",
+        "invalid rotation",
     );
     fs::write(&published_rotation, original).unwrap();
     fs::write(&published_signature, [0; 64]).unwrap();

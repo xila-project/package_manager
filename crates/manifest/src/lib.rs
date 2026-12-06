@@ -34,17 +34,19 @@ pub use registry::{
 pub use repository::{
     ORIGIN_FORMAT_VERSION, ORIGIN_SCHEMA_URL, Origin, REPOSITORY_FORMAT_VERSION,
     REPOSITORY_SCHEMA_URL, Repository, SemanticVersion, decode_origin, decode_repository,
-    encode_origin, encode_repository, index_packages, index_versions,
+    encode_origin, encode_repository,
 };
 pub use rotation::{
     MAX_KEY_GENERATION, MAX_ROTATION_BYTES, PackageKey, ROTATION_DOMAIN, ROTATION_FORMAT_VERSION,
     ROTATION_SCHEMA_URL, Rotation, decode_rotation, encode_rotation,
 };
 pub use trust::{
-    ENTRY_DOMAIN, INDEX_DOMAIN, INDEX_FORMAT_VERSION, INDEX_PATH, INDEX_SCHEMA_URL, Index,
-    IndexFile, MAX_INDEX_BYTES, NamedKey, ROOT_DOMAIN, ROOT_PATH, ROOT_SCHEMA_URL, Root,
-    SIGNATURE_SUFFIX, TRUST_FORMAT_VERSION, decode_index, decode_root, encode_index, encode_root,
-    signed_message,
+    Bucket, EMPTY_SHA256, ENTRY_DOMAIN, INDEX_DOMAIN, INDEX_FORMAT_VERSION, INDEX_PATH,
+    INDEX_SCHEMA_URL, Index, MAX_INDEX_BUCKETS, MAX_INDEX_BYTES, MAX_INDEX_LINE_BYTES,
+    MAX_LISTING_BYTES, NamedKey, PackageLine, ROOT_DOMAIN, ROOT_PATH, ROOT_SCHEMA_URL, Root,
+    SIGNATURE_SUFFIX, TRUST_FORMAT_VERSION, VersionLine, bucket_number, bucket_path, decode_index,
+    decode_package_line, decode_root, decode_version_line, encode_index, encode_package_line,
+    encode_root, encode_version_line, package_index_path, signed_message,
 };
 
 pub use target::target_compatible;
@@ -103,7 +105,7 @@ pub enum Error {
     InvalidNamespace,
     /// `root.json` is malformed (version, keys or role separation).
     InvalidRoot,
-    /// `index.json` is malformed (version, expiry or file list).
+    /// `index.json`, a bucket file line or a package index line is malformed.
     InvalidIndex,
     /// A repository configuration or installed-package origin is malformed.
     InvalidRepository,
@@ -225,16 +227,18 @@ pub fn validate_path(path: &str) -> Result<(), Error> {
 }
 
 pub(crate) fn validate_identity(name: &str, version: &str, target: &str) -> Result<(), Error> {
-    if !valid_identifier(name)
-        || version.is_empty()
-        || version.len() > 64
-        || !version
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b".+-".contains(&b))
-    {
+    if !valid_identifier(name) || !valid_version(version) {
         return Err(Error::InvalidIdentifier);
     }
     validate_target(target)
+}
+
+pub(crate) fn valid_version(version: &str) -> bool {
+    !version.is_empty()
+        && version.len() <= 64
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".+-".contains(&b))
 }
 
 /// Rust target triples, including dotted ones such as
@@ -331,7 +335,7 @@ pub fn decode(bytes: &[u8]) -> Result<Manifest, Error> {
 /// Maximum accepted JSON nesting depth. The underlying parser keeps one heap
 /// layer per open bracket or brace, including inside ignored fields, so a
 /// malformed document of `[[[[…` would otherwise allocate about 40 bytes per
-/// input byte (a 1 MiB `index.json` would allocate about 40 MB and abort a
+/// input byte (a 1 MiB document would allocate about 40 MB and abort a
 /// device). Real documents nest a handful of levels.
 pub(crate) const MAX_JSON_DEPTH: usize = 64;
 

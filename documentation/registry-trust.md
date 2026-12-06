@@ -4,9 +4,8 @@ Each package has its own Ed25519 signing key. The repository key authenticates
 a registry entry that pins the package key for one identifier and version.
 The package key authenticates the manifest. The manifest authenticates each
 file by SHA-256.
-Registry entries use format 4. The root uses format 1 and the index uses format 2.
-Index format 3 is specified in [registry-split-index.md](registry-split-index.md).
-It is not implemented yet.
+Registry entries use format 4. The root uses format 1 and the index uses format 3.
+[registry-split-index.md](registry-split-index.md) specifies the index files.
 
 ## Keys and files
 
@@ -26,15 +25,18 @@ with directory separators. For example, the entry for
 | File | Format version | Signature domain |
 |---|---|---|
 | `root.json` | 1 | `XILA-REGISTRY-ROOT-V1\0` |
-| `index.json` | 2 | `XILA-REGISTRY-INDEX-V2\0` |
+| `index.json` | 3 | `XILA-REGISTRY-INDEX-V3\0` |
+| `buckets/<number>.jsonl` | 3 | None: digest in `index.json` |
+| `packages/<identifier>/index.jsonl` | 3 | None: digest in the bucket file |
 | `packages/<identifier>/<version>.json` | 4 | `XILA-REGISTRY-ENTRY-V3\0` |
 | `rotations/<identifier>/<generation>.json` | 1 | `XILA-PACKAGE-KEY-ROTATION-V1\0` |
 
 Each detached `.sig` contains a raw 64-byte Ed25519 signature over the domain
 above, followed by the JSON length as a little-endian 32-bit integer, followed
-by the exact JSON bytes. The index lists each entry and rotation by path,
-SHA-256 and size, sorted by path. A rotation's detached signature comes from
-the previous package key and is copied to the published site.
+by the exact JSON bytes. The index lists the SHA-256 and size of each bucket
+file. A bucket file lists each package index, and a package index lists each
+entry. The index does not list rotations. A rotation's detached signature
+comes from the previous package key and is copied to the published site.
 
 `registry sign` also writes an unsigned `catalog.json` summary (and
 `catalog/<page>.json` pages above 500 packages) for the website catalog.
@@ -100,14 +102,17 @@ authorization formats are retired. Published releases and tags are preserved.
    with `TrustedRoot::update`.
 2. Authenticate the index with `verify_index`. Pass the highest accepted
    index version and the current time if available. Persist the accepted
-   versions and check each entry and rotation with `check_listed`.
-3. Authenticate the selected entry with `verify_entry`. Check that the
-   requested identifier and version match the entry. Obtain its signing key
-   with `package_key`.
-4. Check the archive size and digest. Verify the manifest signature with the
+   versions. Select the bucket file with `index::bucket`.
+3. Read the bucket file with `index::BucketReader` and the package index
+   with `index::PackageIndexReader`. Both check the size and the SHA-256 of
+   the stream and keep one record.
+4. Authenticate the selected entry with `check_entry`. It checks the digest
+   of the package index line and that the identifier, version, target and
+   Xila version match. Obtain its signing key with `package_key`.
+5. Check the archive size and digest. Verify the manifest signature with the
    entry's package key, check the manifest against the entry, and verify each
    file hash. Seal the verified staging directory.
-5. Record the verified key in the new origin. For an upgrade, fetch the rotation
+6. Record the verified key in the new origin. For an upgrade, fetch the rotation
    records and signatures from the generation after the installed origin
    through the offered generation. Pass these records in order to
    `installation::activate`. It checks continuity against the stored origin
@@ -122,9 +127,10 @@ permission to install native code.
 ## Installation planning
 
 `xila_package_manager::planner` (feature `planner`, `no_std + alloc`) chooses
-what to install. `IndexCatalog` lists the versions of a package from the
-authenticated index, newest first, and fetches only the entries it considers,
-running `verify_entry` and `check_listed` on each. `plan` then:
+what to install. `IndexCatalog` lists the versions of a package from its
+package index, read through the digest chain of the authenticated index,
+newest first. It fetches only the entries it considers and runs `check_entry`
+on each. `plan` then:
 
 - keeps an installed version that satisfies every requirement, unless the
   package was requested with `Options::upgrade`;
@@ -161,10 +167,9 @@ A device can use several registries. Each configured repository
   `fingerprint` and pins it only after the user confirms. The transport does
   not authenticate the server, so the fingerprint is what must be compared.
   `xila-package registry fingerprint root.pub` prints the expected value.
-- **Resolving** a package: `candidates` lists the entry paths to try (an exact
-  version, or every listed semantic version newest first), and `compatible`
-  keeps the first entry compatible with the device's target and running Xila
-  version. A name found in
+- **Resolving** a package: `index::PackageIndexReader` keeps the line of an
+  exact version, or of the newest release that is compatible with the
+  device's target and running Xila version. A name found in
   several repositories is ambiguous: the user must choose the repository.
 - **Origin**: each installed package records its repository, archive hash and package key
   ([package-origin.schema.json](../schemas/package-origin.schema.json)). Updates

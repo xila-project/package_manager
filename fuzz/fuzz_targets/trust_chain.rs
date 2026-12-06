@@ -1,10 +1,8 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use xila_package_manager::trust::{
-    SignedRotation, TrustedRoot, check_listed, package_key, verify_rotation,
-};
-use xila_package_manifest::index_packages;
+use xila_package_manager::index::{BucketReader, bucket};
+use xila_package_manager::trust::{SignedRotation, TrustedRoot, package_key, verify_rotation};
 
 // Signatures have a fixed length and can contain any byte. Read them from
 // the prefix so a zero in a signature does not truncate the seed.
@@ -32,8 +30,11 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(trusted) = TrustedRoot::bootstrap(root, root_signature, &[pinned], 0) {
         let _ = trusted.update(root, root_signature);
         if let Ok(index) = trusted.verify_index(index, index_signature, 0, None) {
-            let _ = check_listed(&index, "packages/example/xila/seed/0.1.0.json", entry);
-            let _ = index_packages(&index);
+            if let Ok((_, listed)) = bucket(&index, "example.xila.seed") {
+                if let Ok(mut reader) = BucketReader::new(listed, "example.xila.seed") {
+                    let _ = reader.update(entry).and_then(|()| reader.finish());
+                }
+            }
         }
         if let Ok(entry) = trusted.verify_entry(entry, entry_signature) {
             let _ = package_key(&entry);
