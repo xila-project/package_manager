@@ -1,6 +1,6 @@
 # 0011. Use one signature domain per registry document kind
 
-- Status: Accepted
+- Status: Accepted. Record 0021 replaces the content of `index.json` and the reason for the entry signatures
 - Date: 2026-11-04
 - Source: Recorded (https://github.com/xila-project/package_manager/pull/49, https://github.com/xila-project/package_manager/pull/82, https://github.com/xila-project/package_manager/blob/main/documentation/registry-trust.md)
 - Crates: manifest, manager

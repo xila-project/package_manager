@@ -5,6 +5,8 @@ a registry entry that pins the package key for one identifier and version.
 The package key authenticates the manifest. The manifest authenticates each
 file by SHA-256.
 Registry entries use format 4. The root uses format 1 and the index uses format 2.
+Index format 3 is specified in [registry-split-index.md](registry-split-index.md).
+It is not implemented yet.
 
 ## Keys and files
 

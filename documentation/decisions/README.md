@@ -24,3 +24,4 @@ This folder holds the decision records of this repository. Each record is one Ma
 | 0018   | Install packages as crash-consistent journaled transactions                      | Accepted | 2026-11-22 |
 | 0019   | Build project packages with the language toolchain                              | Accepted | 2026-11-29 |
 | 0020   | Keep named shortcuts in the signed file inventory | Accepted | 2026-11-29 |
+| 0021   | Split the signed registry index into hashed buckets and package indexes | Accepted | 2026-12-06 |
