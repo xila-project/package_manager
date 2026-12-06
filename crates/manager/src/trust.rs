@@ -12,7 +12,7 @@ pub use xila_package_manifest::rotation::rotation_path;
 use xila_package_manifest::{
     self as manifest, ENTRY_DOMAIN, INDEX_DOMAIN, Index, MAX_KEY_GENERATION, NamedKey, PackageKey,
     ROOT_DOMAIN, ROTATION_DOMAIN, RegistryEntry, Root, XilaVersion, decode_index,
-    decode_registry_entry, decode_root, decode_rotation, decode_sha256, signed_message,
+    decode_registry_entry, decode_root, decode_rotation, decode_sha256,
 };
 use xila_package_verification::{PublicKey, Sha256Verifier};
 
@@ -60,39 +60,64 @@ fn signature(bytes: &[u8]) -> Result<[u8; 64]> {
     bytes.try_into().map_err(|_| Error::InvalidSignature)
 }
 
-fn keys(named: &[NamedKey]) -> Result<Vec<PublicKey>> {
-    named
-        .iter()
-        .map(|key| {
-            PublicKey::from_bytes(&key.public_key_bytes()?)
-                .map_err(|_| Error::Metadata(manifest::Error::InvalidRoot))
-        })
-        .collect()
+fn named_key(key: &NamedKey) -> Result<PublicKey> {
+    PublicKey::from_bytes(&key.public_key_bytes()?)
+        .map_err(|_| Error::Metadata(manifest::Error::InvalidRoot))
 }
 
-fn verify_any(keys: &[PublicKey], domain: &[u8], bytes: &[u8], sig: &[u8]) -> Result<()> {
+/// Position of the first key that signed `domain || u32_le(length) || bytes`.
+///
+/// The message is fed to Ed25519 in parts, so the document is never copied,
+/// and each key is expanded only while it is checked. Every key is still
+/// parsed, so one malformed key rejects the list as a whole.
+fn signer(
+    keys: impl IntoIterator<Item = Result<PublicKey>>,
+    domain: &[u8],
+    bytes: &[u8],
+    sig: &[u8],
+) -> Result<usize> {
     let signature = signature(sig)?;
-    let message = signed_message(domain, bytes)?;
-    keys.iter()
-        .any(|key| key.verify(&message, &signature).is_ok())
-        .then_some(())
-        .ok_or(Error::InvalidSignature)
+    let length = u32::try_from(bytes.len())
+        .map_err(|_| manifest::Error::TooLarge)?
+        .to_le_bytes();
+    let mut found = None;
+    for (index, key) in keys.into_iter().enumerate() {
+        let key = key?;
+        if found.is_none()
+            && key
+                .verify_parts(&[domain, &length, bytes], &signature)
+                .is_ok()
+        {
+            found = Some(index);
+        }
+    }
+    found.ok_or(Error::InvalidSignature)
 }
 
-/// An authenticated `root.json` and its parsed keys.
+/// An authenticated `root.json`.
+///
+/// Only the decoded document is kept. Its keys were validated on acceptance
+/// and are expanded again for each signature check: this costs one key
+/// decompression per check and saves the expanded keys (192 bytes each) for
+/// the lifetime of the trusted root (RAM before CPU time).
 pub struct TrustedRoot {
     root: Root,
-    root_keys: Vec<PublicKey>,
-    repository_keys: Vec<PublicKey>,
 }
 
 impl TrustedRoot {
     fn from_root(root: Root) -> Result<Self> {
-        Ok(Self {
-            root_keys: keys(&root.root_keys)?,
-            repository_keys: keys(&root.repository_keys)?,
-            root,
-        })
+        for key in root.root_keys.iter().chain(&root.repository_keys) {
+            named_key(key)?;
+        }
+        Ok(Self { root })
+    }
+
+    fn root_keys(&self) -> impl Iterator<Item = Result<PublicKey>> + '_ {
+        self.root.root_keys.iter().map(named_key)
+    }
+
+    fn repository_keys(&self) -> impl Iterator<Item = Result<PublicKey>> + '_ {
+        self.root.repository_keys.iter().map(named_key)
     }
 
     /// Accept a first `root.json` signed by one of the keys pinned on the
@@ -108,9 +133,8 @@ impl TrustedRoot {
         }
         let pinned = pinned
             .iter()
-            .map(|key| PublicKey::from_bytes(key).map_err(|_| Error::InvalidSignature))
-            .collect::<Result<Vec<_>>>()?;
-        verify_any(&pinned, ROOT_DOMAIN, bytes, sig)?;
+            .map(|key| PublicKey::from_bytes(key).map_err(|_| Error::InvalidSignature));
+        signer(pinned, ROOT_DOMAIN, bytes, sig)?;
         let root = decode_root(bytes)?;
         if root.version < minimum_version {
             return Err(Error::Rollback);
@@ -124,16 +148,9 @@ impl TrustedRoot {
     /// key to the user and pin it only once they confirm it matches a value
     /// obtained another way (the transport may not authenticate the server).
     pub fn first_use(bytes: &[u8], sig: &[u8]) -> Result<(Self, [u8; 32])> {
-        let root = decode_root(bytes)?;
-        let trusted = Self::from_root(root)?;
-        let signature = signature(sig)?;
-        let message = signed_message(ROOT_DOMAIN, bytes)?;
-        let signer = trusted
-            .root_keys
-            .iter()
-            .position(|key| key.verify(&message, &signature).is_ok())
-            .ok_or(Error::InvalidSignature)?;
-        let key = trusted.root.root_keys[signer].public_key_bytes()?;
+        let trusted = Self::from_root(decode_root(bytes)?)?;
+        let index = signer(trusted.root_keys(), ROOT_DOMAIN, bytes, sig)?;
+        let key = trusted.root.root_keys[index].public_key_bytes()?;
         Ok((trusted, key))
     }
 
@@ -143,7 +160,7 @@ impl TrustedRoot {
         if bytes.len() > manifest::MAX_MANIFEST_BYTES {
             return Err(manifest::Error::TooLarge.into());
         }
-        verify_any(&self.root_keys, ROOT_DOMAIN, bytes, sig)?;
+        signer(self.root_keys(), ROOT_DOMAIN, bytes, sig)?;
         let root = decode_root(bytes)?;
         if root.version <= self.root.version {
             return Err(Error::Rollback);
@@ -172,7 +189,7 @@ impl TrustedRoot {
         if bytes.len() > manifest::MAX_INDEX_BYTES {
             return Err(manifest::Error::TooLarge.into());
         }
-        verify_any(&self.repository_keys, INDEX_DOMAIN, bytes, sig)?;
+        signer(self.repository_keys(), INDEX_DOMAIN, bytes, sig)?;
         let index = decode_index(bytes)?;
         if index.version < minimum_version {
             return Err(Error::Rollback);
@@ -190,7 +207,7 @@ impl TrustedRoot {
         if bytes.len() > manifest::MAX_MANIFEST_BYTES {
             return Err(manifest::Error::TooLarge.into());
         }
-        verify_any(&self.repository_keys, ENTRY_DOMAIN, bytes, sig)?;
+        signer(self.repository_keys(), ENTRY_DOMAIN, bytes, sig)?;
         let entry = decode_registry_entry(bytes)?;
         package_key(&entry)?;
         let package_key = entry.package_key.public_key_bytes()?;
@@ -249,8 +266,8 @@ pub fn verify_rotation(
         return Err(manifest::Error::TooLarge.into());
     }
     let current_key = parse_package_key(current)?;
-    verify_any(
-        core::slice::from_ref(&current_key),
+    signer(
+        [Ok(current_key)],
         ROTATION_DOMAIN,
         signed.bytes,
         signed.signature,
@@ -363,6 +380,7 @@ mod tests {
     use xila_package_manifest::{
         Archive, INDEX_FORMAT_VERSION, INDEX_SCHEMA_URL, IndexFile, ROOT_SCHEMA_URL,
         TRUST_FORMAT_VERSION, encode_index, encode_public_key, encode_registry_entry, encode_root,
+        signed_message,
     };
 
     fn key(seed: u8) -> SigningKey {

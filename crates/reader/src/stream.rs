@@ -11,9 +11,9 @@
 
 use alloc::vec::Vec;
 use tar_no_std::{BLOCKSIZE, StreamEvent, TarStreamParser};
-use xila_package_bundle::decode_sha256;
+use xila_package_bundle::{decode_sha256, verify_signature};
 use xila_package_manifest::{
-    MANIFEST_PATH, MAX_MANIFEST_BYTES, Manifest, ManifestFile, SIGNATURE_PATH, SIGNED_DOMAIN,
+    MANIFEST_PATH, MAX_MANIFEST_BYTES, Manifest, ManifestFile, SIGNATURE_PATH,
 };
 use xila_package_verification::{ContentVerifier, PublicKey};
 
@@ -59,11 +59,12 @@ enum State {
 
 /// Consume a package, one exactly 512-byte TAR block at a time.
 ///
-/// - A maximum of 64 KiB of raw manifest bytes (plus signing domain separator)
-///   is buffered until header authentication succeeds (or until manifest
+/// - A maximum of 64 KiB of raw manifest bytes is buffered until header
+///   authentication succeeds (or until manifest
 ///   decoding succeeds when no trusted key is supplied), then released before
 ///   payload verification begins. The parsed manifest also allocates a bounded
-///   inventory.
+///   inventory. The signature check itself feeds the domain separator, the
+///   length and the buffered bytes to Ed25519 in parts and allocates nothing.
 /// - Each payload is hashed with a constant-size SHA-256 state, independently
 ///   of its size; the caller owns the 512-byte I/O buffer.
 /// - When a trusted key is supplied, the detached *ordinary* Ed25519 signature
@@ -80,7 +81,7 @@ pub struct StreamingVerifier<'a> {
     parser: TarStreamParser,
     trusted: Option<&'a PublicKey>,
     state: State,
-    signed_message: Vec<u8>,
+    raw_manifest: Vec<u8>,
     manifest: Option<Manifest>,
     signature: [u8; 64],
     has_signature: bool,
@@ -96,7 +97,7 @@ impl<'a> StreamingVerifier<'a> {
             parser: TarStreamParser::new(),
             trusted,
             state: State::ManifestHeader,
-            signed_message: Vec::new(),
+            raw_manifest: Vec::new(),
             manifest: None,
             signature: [0; 64],
             has_signature: false,
@@ -127,7 +128,7 @@ impl<'a> StreamingVerifier<'a> {
         let result = self.consume(block);
         if result.is_err() {
             self.failed = true;
-            self.signed_message = Vec::new();
+            self.raw_manifest = Vec::new();
         }
         result
     }
@@ -177,12 +178,10 @@ impl<'a> StreamingVerifier<'a> {
                 if path != MANIFEST_PATH || size == 0 || size > MAX_MANIFEST_BYTES {
                     return Err(Error::InvalidManifest);
                 }
-                // Construct the exact signed message *while* reading the
-                // manifest, avoiding a second allocation/copy for Ed25519.
-                self.signed_message = Vec::with_capacity(SIGNED_DOMAIN.len() + 4 + size);
-                self.signed_message.extend_from_slice(SIGNED_DOMAIN);
-                self.signed_message
-                    .extend_from_slice(&(size as u32).to_le_bytes());
+                // Keep only the exact manifest bytes. The signature arrives
+                // after them and Ed25519 hashes it first, so they are needed
+                // until it is checked.
+                self.raw_manifest = Vec::with_capacity(size);
                 self.state = State::Manifest { size, received: 0 };
                 Ok(None)
             }
@@ -237,14 +236,13 @@ impl<'a> StreamingVerifier<'a> {
                     .checked_add(bytes.len())
                     .filter(|&len| len <= size)
                     .ok_or(Error::InvalidManifest)?;
-                self.signed_message.extend_from_slice(bytes);
+                self.raw_manifest.extend_from_slice(bytes);
                 if next == size {
-                    let start = SIGNED_DOMAIN.len() + 4;
-                    let decoded = xila_package_manifest::decode(&self.signed_message[start..])
+                    let decoded = xila_package_manifest::decode(&self.raw_manifest)
                         .map_err(Error::from_manifest)?;
                     self.manifest = Some(decoded);
                     if self.trusted.is_none() {
-                        self.signed_message = Vec::new();
+                        self.raw_manifest = Vec::new();
                     }
                     self.state = State::AfterManifest;
                 } else {
@@ -311,11 +309,10 @@ impl<'a> StreamingVerifier<'a> {
             if !self.has_signature {
                 return Err(Error::MissingSignature);
             }
-            trusted
-                .verify(&self.signed_message, &self.signature)
+            verify_signature(&self.raw_manifest, &self.signature, trusted)
                 .map_err(|_| Error::InvalidSignature)?;
         }
-        self.signed_message = Vec::new();
+        self.raw_manifest = Vec::new();
         self.signature_verified = true;
         Ok(())
     }
@@ -892,16 +889,14 @@ mod tests {
         let mut verifier = StreamingVerifier::new(Some(&public));
         for (index, chunk) in archive.as_chunks::<BLOCKSIZE>().0.iter().enumerate() {
             if index == first_payload_block {
-                assert!(
-                    verifier.signed_message.capacity() >= SIGNED_DOMAIN.len() + 4 + manifest_len
-                );
+                assert!(verifier.raw_manifest.capacity() >= manifest_len);
                 assert!(!verifier.signature_verified);
             }
             verifier.push(chunk).unwrap();
             if index >= first_payload_block {
                 assert!(verifier.signature_verified);
-                assert!(verifier.signed_message.is_empty());
-                assert_eq!(verifier.signed_message.capacity(), 0);
+                assert!(verifier.raw_manifest.is_empty());
+                assert_eq!(verifier.raw_manifest.capacity(), 0);
             }
         }
         let manifest = verifier.finish().unwrap();
@@ -921,8 +916,8 @@ mod tests {
         for (index, chunk) in archive.as_chunks::<BLOCKSIZE>().0.iter().enumerate() {
             verifier.push(chunk).unwrap();
             if index >= manifest_end_block {
-                assert!(verifier.signed_message.is_empty());
-                assert_eq!(verifier.signed_message.capacity(), 0);
+                assert!(verifier.raw_manifest.is_empty());
+                assert_eq!(verifier.raw_manifest.capacity(), 0);
             }
         }
         assert_eq!(verifier.finish().unwrap().files.len(), 2);
@@ -948,7 +943,7 @@ mod tests {
             }
         }
         assert_eq!(observed, Some(Error::InvalidSignature));
-        assert_eq!(failing.signed_message.capacity(), 0);
+        assert_eq!(failing.raw_manifest.capacity(), 0);
         assert_eq!(failing.push(&[0; BLOCKSIZE]), Err(Error::InvalidArchive));
         assert_eq!(failing.finish(), Err(Error::InvalidArchive));
     }

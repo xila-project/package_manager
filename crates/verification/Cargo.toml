@@ -10,9 +10,13 @@ description = "Allocation-free SHA-256 and strict Ed25519 verification primitive
 [features]
 default = ["sha256"]
 sha256 = ["dep:sha2", "dep:subtle"]
-ed25519 = ["dep:ed25519-dalek"]
+# `hazmat` only exposes Dalek's incremental verifier; it adds no dependency.
+ed25519 = ["dep:ed25519-dalek", "ed25519-dalek/hazmat", "dep:curve25519-dalek"]
 
 [dependencies]
 sha2 = { version = "0.11", default-features = false, optional = true }
 subtle = { version = "2.6", default-features = false, optional = true }
 ed25519-dalek = { version = "3.0", default-features = false, optional = true }
+# Already used by ed25519-dalek; needed to apply its strict signature checks
+# to the incremental verifier.
+curve25519-dalek = { version = "5.0", default-features = false, optional = true }

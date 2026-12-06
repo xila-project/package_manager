@@ -99,3 +99,4 @@ atomic activation. Successful unsigned verification is only an integrity check.
 - [0006. Share the no_std inventory, hash and signing code between host and device](../../documentation/decisions/0006-share-no-std-bundle-code.md)
 - [0010. Sign packages in CI with a secret-backed Ed25519 key](../../documentation/decisions/0010-ci-signing-with-secret-backed-key.md)
 - [0017. Keep version 1 packages uncompressed and defer per-file LZ4](../../documentation/decisions/0017-uncompressed-v1-and-deferred-lz4.md)
+- [0021. Verify signatures in parts and expand trusted keys on demand](../../documentation/decisions/0021-verify-signatures-in-parts-and-expand-keys-on-demand.md)

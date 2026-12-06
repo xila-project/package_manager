@@ -119,3 +119,36 @@ fn wrong_key_small_order_r_and_malleable_scalar_fail() {
     }
     assert_eq!(key.verify(b"", &scalar), Err(Error::InvalidSignature));
 }
+
+#[test]
+fn message_parts_and_chunks_verify_like_one_message() {
+    use ed25519_dalek::{Signer, SigningKey};
+    let signer = SigningKey::from_bytes(&[7; 32]);
+    let key = PublicKey::from_bytes(&signer.verifying_key().to_bytes()).unwrap();
+    let message = b"DOMAIN\0\x05\0\0\0hello";
+    let signature = signer.sign(message).to_bytes();
+    for split in 0..=message.len() {
+        let (head, tail) = message.split_at(split);
+        assert_eq!(key.verify_parts(&[head, tail], &signature), Ok(()));
+        let mut verifier = key.verify_stream(&signature).unwrap();
+        verifier.update(head);
+        verifier.update(&[]);
+        verifier.update(tail);
+        assert_eq!(verifier.verify(), Ok(()));
+    }
+    assert_eq!(
+        key.verify_parts(&[&message[..4], &message[5..]], &signature),
+        Err(Error::InvalidSignature)
+    );
+    // The incremental path agrees with Dalek's strict verifier on every
+    // single-bit change of the signature.
+    let dalek = signer.verifying_key();
+    for index in 0..64 * 8 {
+        let mut changed = signature;
+        changed[index / 8] ^= 1 << (index % 8);
+        let strict = dalek
+            .verify_strict(message, &ed25519_dalek::Signature::from_bytes(&changed))
+            .is_ok();
+        assert_eq!(key.verify(message, &changed).is_ok(), strict);
+    }
+}

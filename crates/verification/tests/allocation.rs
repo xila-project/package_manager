@@ -91,6 +91,7 @@ fn verification_paths_do_not_allocate() {
                 0x65, 0x51, 0x41, 0x43, 0x8e, 0x7a, 0x10, 0x0b,
             ];
             key.verify(b"", &signature).unwrap();
+            key.verify_parts(&[b"", b""], &signature).unwrap();
             assert!(key.verify(b"modified", &signature).is_err());
             assert!(key.verify_slice(b"", &[0; 63]).is_err());
             assert!(PublicKey::from_bytes(&[0; 32]).is_err());

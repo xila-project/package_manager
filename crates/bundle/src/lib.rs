@@ -148,14 +148,20 @@ pub fn signing_message(manifest_bytes: &[u8]) -> Result<Vec<u8>, Error> {
 
 /// Verify a detached ordinary Ed25519 signature against the raw runtime
 /// manifest. Trust in the supplied public key is the caller's responsibility.
+///
+/// The signed message is fed to Ed25519 in parts: the manifest is not copied
+/// and no heap allocation is made.
 pub fn verify_signature(
     manifest_bytes: &[u8],
     signature: &[u8; 64],
     trusted_key: &PublicKey,
 ) -> Result<(), Error> {
-    let message = signing_message(manifest_bytes)?;
+    if manifest_bytes.len() > manifest::MAX_MANIFEST_BYTES {
+        return Err(Error::InvalidManifest);
+    }
+    let length = (manifest_bytes.len() as u32).to_le_bytes();
     trusted_key
-        .verify(&message, signature)
+        .verify_parts(&[SIGNED_DOMAIN, &length, manifest_bytes], signature)
         .map_err(|_| Error::InvalidSignature)
 }
 

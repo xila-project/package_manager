@@ -5,9 +5,7 @@ use std::{
 
 use ed25519_dalek::{Signer, SigningKey};
 use xila_package_bundle::{FileHasher, signing_message};
-use xila_package_manifest::{
-    FORMAT_VERSION, MAX_FILES, Manifest, SCHEMA_URL, SIGNED_DOMAIN, XilaVersion,
-};
+use xila_package_manifest::{FORMAT_VERSION, MAX_FILES, Manifest, SCHEMA_URL, XilaVersion};
 use xila_package_reader::{Error, StreamingVerifier};
 use xila_package_verification::PublicKey;
 use xila_package_writer::{SourceFile, write_package};
@@ -129,7 +127,7 @@ fn large_manifest_archive(sign: bool) -> (Vec<u8>, PublicKey, usize, usize) {
     let private = SigningKey::from_bytes(&[9_u8; 32]);
     let public = PublicKey::from_bytes(&private.verifying_key().to_bytes()).unwrap();
     let json = xila_package_manifest::encode(&manifest).unwrap();
-    let signed_message_len = SIGNED_DOMAIN.len() + 4 + json.len();
+    let manifest_length = json.len();
     let signature = private
         .sign(&signing_message(json.as_bytes()).unwrap())
         .to_bytes();
@@ -155,7 +153,7 @@ fn large_manifest_archive(sign: bool) -> (Vec<u8>, PublicKey, usize, usize) {
     let signature_blocks = if sign { 2 } else { 0 };
     let first_payload_block = manifest_blocks + signature_blocks;
 
-    (archive, public, signed_message_len, first_payload_block)
+    (archive, public, manifest_length, first_payload_block)
 }
 
 fn measure_streaming(
@@ -200,33 +198,33 @@ fn measure_streaming(
 
 #[test]
 fn streaming_verifier_releases_signed_manifest_buffer_during_payload_phase() {
-    let (archive, public, signed_message_len, first_payload_block) = large_manifest_archive(true);
+    let (archive, public, manifest_length, first_payload_block) = large_manifest_archive(true);
     let (measurement, manifest) = measure_streaming(&archive, Some(&public), first_payload_block);
 
     assert_eq!(manifest.files.len(), MAX_FILES);
 
     assert!(
         measurement.before_authentication_bytes - measurement.payload_phase_bytes
-            >= signed_message_len,
+            >= manifest_length,
         "expected payload-phase live heap ({}) to drop by at least {} bytes from pre-authentication ({})",
         measurement.payload_phase_bytes,
-        signed_message_len,
+        manifest_length,
         measurement.before_authentication_bytes,
     );
     assert_eq!(measurement.payload_phase_bytes, measurement.end_bytes);
 
     // Unsigned inspection releases the raw manifest buffer before payload verification as well.
-    let (unsigned_archive, _, unsigned_signed_message_len, unsigned_first_payload_block) =
+    let (unsigned_archive, _, unsigned_manifest_length, unsigned_first_payload_block) =
         large_manifest_archive(false);
     let (unsigned_measurement, unsigned_manifest) =
         measure_streaming(&unsigned_archive, None, unsigned_first_payload_block);
     assert_eq!(unsigned_manifest.files.len(), MAX_FILES);
     assert!(
         unsigned_measurement.peak_bytes - unsigned_measurement.payload_phase_bytes
-            >= unsigned_signed_message_len,
+            >= unsigned_manifest_length,
         "expected unsigned payload-phase live heap ({}) to drop by at least {} bytes from peak ({})",
         unsigned_measurement.payload_phase_bytes,
-        unsigned_signed_message_len,
+        unsigned_manifest_length,
         unsigned_measurement.peak_bytes,
     );
 
