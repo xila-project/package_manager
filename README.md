@@ -18,6 +18,7 @@ Shared Rust workspace for building, signing and validating Xila application bund
 | Crate | Responsibility |
 | --- | --- |
 | `xila-package-verification` | `no_std` incremental SHA-256 and strict Ed25519 verification, migrated from Xila Core |
+| `xila-firmware-manifest` | `no_std` allocation-free format and verification of the signed firmware update manifest (board, layout revision, security version, image size and SHA-256) |
 | `xila-package-manifest` | Shared versioned schema and validation via Miniserde JSON (`no_std + alloc`) |
 | `xila-package-bundle` | `no_std + alloc` streaming hashes, file inventory and signing helpers, reusable with Xila VFS |
 | `xila-package-reader` | Full-buffer TAR inspection with `tar-no-std`, file hashes and optional signature verification |

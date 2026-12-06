@@ -414,6 +414,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "xila-firmware-manifest"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek",
+ "sha2",
+ "xila-package-verification",
+]
+
+[[package]]
 name = "xila-package-builder"
 version = "0.5.1"
 dependencies = [
