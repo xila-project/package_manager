@@ -1,4 +1,5 @@
-use ed25519_dalek::{Signature, VerifyingKey};
+use curve25519_dalek::edwards::CompressedEdwardsY;
+use ed25519_dalek::{Signature, StreamVerifier, VerifyingKey};
 
 use crate::{Error, Result};
 
@@ -29,15 +30,45 @@ impl PublicKey {
         )
     }
 
+    /// Start strict Ed25519 verification of a message given in parts.
+    ///
+    /// Ed25519 hashes the message once, after the signature's `R` and the
+    /// public key, so the caller can feed it in chunks with
+    /// [`SignatureVerifier::update`] instead of copying it into one buffer.
+    /// The checks equal Dalek's `verify_strict`: `s` must be canonical, `R`
+    /// must decompress and must not have small order, and the key is not weak
+    /// (checked by [`PublicKey::from_bytes`]).
+    pub fn verify_stream(&self, signature: &[u8; 64]) -> Result<SignatureVerifier> {
+        let signature = Signature::from_bytes(signature);
+        let r = CompressedEdwardsY(*signature.r_bytes())
+            .decompress()
+            .ok_or(Error::InvalidSignature)?;
+        if r.is_small_order() {
+            return Err(Error::InvalidSignature);
+        }
+        self.0
+            .verify_stream(&signature)
+            .map(SignatureVerifier)
+            .map_err(|_| Error::InvalidSignature)
+    }
+
     /// Verify ordinary Ed25519 over the exact supplied bytes, not Ed25519ph.
     ///
     /// The caller defines and bounds the message (for example authenticated
     /// canonical metadata). A content digest is not interchangeable with the
     /// original message. No package schema or custom signing scheme is implied.
     pub fn verify(&self, message: &[u8], signature: &[u8; 64]) -> Result<()> {
-        self.0
-            .verify_strict(message, &Signature::from_bytes(signature))
-            .map_err(|_| Error::InvalidSignature)
+        self.verify_parts(&[message], signature)
+    }
+
+    /// Verify ordinary Ed25519 over the concatenation of `parts`, without
+    /// copying them into one buffer.
+    pub fn verify_parts(&self, parts: &[&[u8]], signature: &[u8; 64]) -> Result<()> {
+        let mut verifier = self.verify_stream(signature)?;
+        for part in parts {
+            verifier.update(part);
+        }
+        verifier.verify()
     }
 
     /// Verify an encoded signature of exactly 64 bytes.
@@ -48,5 +79,27 @@ impl PublicKey {
                 .try_into()
                 .map_err(|_| Error::InvalidEncodingLength)?,
         )
+    }
+}
+
+/// Incremental strict Ed25519 verification, created by
+/// [`PublicKey::verify_stream`].
+///
+/// It holds a SHA-512 state and the key on the stack and makes no heap
+/// allocation. Only [`verify`](Self::verify) returning `Ok` proves the
+/// signature; dropping it proves nothing.
+pub struct SignatureVerifier(StreamVerifier);
+
+impl SignatureVerifier {
+    /// Hash the next bytes of the signed message.
+    pub fn update(&mut self, chunk: &[u8]) {
+        self.0.update(chunk);
+    }
+
+    /// Consume the verifier and check the signature over every byte fed.
+    pub fn verify(self) -> Result<()> {
+        self.0
+            .finalize_and_verify()
+            .map_err(|_| Error::InvalidSignature)
     }
 }

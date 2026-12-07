@@ -35,8 +35,13 @@ There is no success notification on drop and no heap/full-file buffer.
 
 Enable `ed25519` explicitly to use `PublicKey::from_bytes(&[u8; 32])` followed by
 `key.verify(message, &[u8; 64])`. Slice variants reject all incorrect lengths.
-Key loading rejects noncanonical encodings, small-order and mixed-order points;
-verification calls **Dalek `verify_strict` only**. This is ordinary Ed25519 over
+`key.verify_parts(&[part, ...], &signature)` verifies the concatenation of the
+parts, and `key.verify_stream(&signature)` returns a `SignatureVerifier` that
+takes the message in chunks. Neither copies the message. Key loading rejects
+noncanonical encodings, small-order and mixed-order points. Every method uses
+Dalek's incremental verifier with the checks of Dalek's `verify_strict`: `s`
+must be canonical, and `R` must decompress and must not have small order.
+This is ordinary Ed25519 over
 the exact supplied bytes, **not Ed25519ph**. Signing a digest is not equivalent
 to signing the original message. Callers bound and retain their message bytes;
 no bespoke digest-statement schema or manifest encoding is provided here.
@@ -46,7 +51,7 @@ no bespoke digest-statement schema or manifest encoding is provided here.
 | Feature | Behavior |
 | --- | --- |
 | `sha256` (default) | sha2 0.11 + subtle 2.6, defaults disabled |
-| `ed25519` | ed25519-dalek 3.0, defaults disabled |
+| `ed25519` | ed25519-dalek 3.0 (`hazmat` only, no dependency) and curve25519-dalek 5.0, defaults disabled |
 | neither | Error/Result types only |
 
 SHA-256 and Ed25519 are independently selectable. Dalek uses SHA-512 from the
@@ -97,7 +102,7 @@ evidence favors it. Zero allocations alone do not establish a small stack.
 - Feed the specified logical bytes, normally decompressed content. The parser
   bounds decompression and framing; the installer writes only quarantined staged
   files. Any read, write, cancellation or verification failure must abort before
-  activation or an install hook—even if hashing itself succeeds.
+  activation or an install hook, even if hashing itself succeeds.
 - #491 owns installation/trust/recovery. #495 owns loader enforcement against
   authenticated installed metadata and TOCTOU-safe execution of those same bytes.
   No CLI subprocess is an enforcement boundary. Neither integration ships here.
@@ -121,7 +126,7 @@ Raw trusted keys can stay in Flash and be validated on demand to trade CPU/stack
 for retained RAM. Caller input buffers are additional; the example uses 512 bytes.
 Native release medians: SHA-256 64 KiB 32.71 µs, 1 MiB 522.38 µs, 4 MiB
 2483.89 µs; valid 1 KiB Ed25519 49.32 µs; key validation 43.97 µs. Hash throughput
-is approximately 1610–1914 MiB/s on this SHA-instruction-capable CPU, with no I/O.
+is approximately 1610-1914 MiB/s on this SHA-instruction-capable CPU, with no I/O.
 These numbers are not MCU latency estimates.
 
 No-allocator **final links** pass for Cortex-M4 `thumbv7em-none-eabi`, browser
@@ -177,3 +182,4 @@ workspace checks and the linked-device probes are complementary.
 - [0002. Use miniserde for JSON, with one owner for the canonical encodings](../../documentation/decisions/0002-miniserde-json-and-canonical-encodings.md)
 - [0003. Keep the crates private and release the binary with release-plz in git-only mode](../../documentation/decisions/0003-private-crates-and-git-only-releases.md)
 - [0010. Sign packages in CI with a secret-backed Ed25519 key](../../documentation/decisions/0010-ci-signing-with-secret-backed-key.md)
+- [0021. Verify signatures in parts and expand trusted keys on demand](../../documentation/decisions/0021-verify-signatures-in-parts-and-expand-keys-on-demand.md)

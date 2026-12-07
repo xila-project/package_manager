@@ -14,3 +14,4 @@ Trusted package and registry verification and installation planning for Xila
 - [0015. Check native target compatibility by architecture rules](../../documentation/decisions/0015-native-target-compatibility.md)
 - [0016. Use a bounded deterministic planner instead of a SAT solver](../../documentation/decisions/0016-bounded-dependency-planner.md)
 - [0018. Install packages as crash-consistent journaled transactions](../../documentation/decisions/0018-journaled-install-transactions.md)
+- [0021. Verify signatures in parts and expand trusted keys on demand](../../documentation/decisions/0021-verify-signatures-in-parts-and-expand-keys-on-demand.md)

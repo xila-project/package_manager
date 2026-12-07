@@ -12,4 +12,4 @@ pub use hash::{ContentVerifier, Sha256Verifier};
 #[cfg(feature = "ed25519")]
 mod signature;
 #[cfg(feature = "ed25519")]
-pub use signature::PublicKey;
+pub use signature::{PublicKey, SignatureVerifier};
