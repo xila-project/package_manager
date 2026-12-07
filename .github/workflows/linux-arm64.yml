@@ -35,7 +35,7 @@ jobs:
         with:
           persist-credentials: false
       - name: "Setup | Rust toolchain"
-        uses: xila-project/workspace/.github/actions/setup-rust@c06ecdc0c3742c65bcfd2f5e7faa9cfcb59a5f6b
+        uses: xila-project/workspace/.github/actions/setup-rust@3b8f009688cb47f14a85048f8174f4cc225a47c5
         with:
           cache-mode: target
           cache-generation: v1-package-manager-linux-arm64
