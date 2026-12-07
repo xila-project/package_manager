@@ -20,3 +20,6 @@ ed25519-dalek = { version = "3.0", default-features = false, optional = true }
 # Already used by ed25519-dalek; needed to apply its strict signature checks
 # to the incremental verifier.
 curve25519-dalek = { version = "5.0", default-features = false, optional = true }
+
+[dev-dependencies]
+sha2 = { version = "0.11", default-features = false }
