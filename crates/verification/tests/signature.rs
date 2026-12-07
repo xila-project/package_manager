@@ -94,7 +94,7 @@ fn weak_noncanonical_and_mixed_order_keys_are_rejected() {
 }
 
 #[test]
-fn wrong_key_small_order_r_and_malleable_scalar_fail() {
+fn wrong_key_and_malleable_scalar_fail() {
     let key = PublicKey::from_bytes(&bytes(KEY)).unwrap();
     let other_key = PublicKey::from_bytes(&bytes(
         "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
@@ -104,10 +104,6 @@ fn wrong_key_small_order_r_and_malleable_scalar_fail() {
         other_key.verify(b"", &bytes(SIG)),
         Err(Error::InvalidSignature)
     );
-    let mut small_r = bytes::<64>(SIG);
-    small_r[..32].fill(0);
-    small_r[0] = 1;
-    assert_eq!(key.verify(b"", &small_r), Err(Error::InvalidSignature));
     let mut scalar = bytes::<64>(SIG);
     // S + group order L, preserving the algebraic scalar but not its encoding.
     let order = bytes::<32>("edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010");
@@ -118,6 +114,35 @@ fn wrong_key_small_order_r_and_malleable_scalar_fail() {
         carry = sum >> 8;
     }
     assert_eq!(key.verify(b"", &scalar), Err(Error::InvalidSignature));
+}
+
+#[test]
+fn rejects_identity_commitment_even_when_the_signature_equation_holds() {
+    use curve25519_dalek::scalar::Scalar;
+    use ed25519_dalek::SigningKey;
+    use sha2::{Digest, Sha512};
+
+    let signer = SigningKey::from_bytes(&[7; 32]);
+    let public_key = signer.verifying_key().to_bytes();
+    let message = b"small-order commitment";
+    let mut signature = [0; 64];
+    signature[0] = 1; // Compressed Edwards identity.
+
+    // With R equal to the identity, the signature equation holds for s = H(R || A || M) * a.
+    let digest = Sha512::new()
+        .chain_update(&signature[..32])
+        .chain_update(public_key)
+        .chain_update(message)
+        .finalize();
+    let challenge = Scalar::from_bytes_mod_order_wide(&digest.into());
+    let response = challenge * signer.to_scalar();
+    signature[32..].copy_from_slice(&response.to_bytes());
+
+    let key = PublicKey::from_bytes(&public_key).unwrap();
+    assert_eq!(
+        key.verify(message, &signature),
+        Err(Error::InvalidSignature)
+    );
 }
 
 #[test]

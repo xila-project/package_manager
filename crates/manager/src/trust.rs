@@ -96,10 +96,9 @@ fn signer(
 
 /// An authenticated `root.json`.
 ///
-/// Only the decoded document is kept. Its keys were validated on acceptance
-/// and are expanded again for each signature check: this costs one key
-/// decompression per check and saves the expanded keys (192 bytes each) for
-/// the lifetime of the trusted root (RAM before CPU time).
+/// Only the decoded document is kept. Each signature check expands and
+/// validates every key in the applicable list, even after a match. This
+/// saves 192 bytes per expanded key for the lifetime of the trusted root.
 pub struct TrustedRoot {
     root: Root,
 }
