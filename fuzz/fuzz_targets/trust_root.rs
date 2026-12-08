@@ -3,7 +3,6 @@
 use libfuzzer_sys::fuzz_target;
 use xila_package_manifest as manifest;
 use xila_package_manifest::decode_root;
-use xila_package_verification::PublicKey;
 
 // root.json parsing and its round-trip, including the base64 key decoding of
 // every listed key.
@@ -18,10 +17,9 @@ fuzz_target!(|data: &[u8]| {
         }
         for key in root.root_keys.iter().chain(&root.repository_keys) {
             if let Ok(bytes) = key.public_key_bytes() {
-                let _ = PublicKey::from_bytes(&bytes);
+                let _ = bytes.validate();
+                assert!(bytes.document(manifest::ROOT_DOMAIN, data).is_ok());
             }
         }
-        // Domain-separated signed messages stay bounded.
-        assert!(manifest::signed_message(manifest::ROOT_DOMAIN, data).is_ok());
     }
 });

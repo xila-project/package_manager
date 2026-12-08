@@ -1,7 +1,7 @@
 //! Build and sign self-contained Xila bundles (host tool only).
 //!
 //! The developer edits xila-package.json; build generates .xila/manifest.json
-//! containing hashes for all files. The optional detached Ed25519 signature
+//! containing hashes for all files. The optional tagged detached signature
 //! authenticates the exact runtime manifest and hence every declared payload.
 
 use std::{
@@ -10,13 +10,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use ed25519_dalek::Signer;
 use xila_package_bundle::{Inventory, verify_signature};
 use xila_package_manifest::{
-    DEVELOPER_MANIFEST_FILENAME, DEVELOPER_SCHEMA_URL, DeveloperManifest, FORMAT_VERSION,
+    DEVELOPER_FORMAT_VERSION, DEVELOPER_MANIFEST_FILENAME, DEVELOPER_SCHEMA_URL, DeveloperManifest,
     MANIFEST_PATH, Manifest, SIGNATURE_PATH, XilaVersion, decode_developer, encode_developer,
 };
-use xila_package_verification::PublicKey;
 
 use crate::{
     InventoryMode, Result, collect_files, hash_file, invalid, manifest_error, pack, safe_file,
@@ -85,11 +83,6 @@ fn read_runtime_manifest(path: &Path) -> Result<(Manifest, Vec<u8>)> {
     Ok((manifest, raw))
 }
 
-fn signing_message(raw_manifest: &[u8]) -> Result<Vec<u8>> {
-    xila_package_bundle::signing_message(raw_manifest)
-        .map_err(|_| invalid("invalid signing message").into())
-}
-
 /// Prepare a developer-owned source directory. Generated hashes and signature
 /// are deliberately absent from this human-authored configuration.
 pub struct InitOptions<'a> {
@@ -134,7 +127,7 @@ pub fn init(options: InitOptions<'_>) -> Result<()> {
     };
     let config = DeveloperManifest {
         schema: Some(DEVELOPER_SCHEMA_URL.into()),
-        format_version: FORMAT_VERSION,
+        format_version: DEVELOPER_FORMAT_VERSION,
         name: name.into(),
         version: version.into(),
         target: target.into(),
@@ -163,37 +156,15 @@ pub fn init(options: InitOptions<'_>) -> Result<()> {
     result
 }
 
-fn checked_signature(path: &Path) -> Result<[u8; 64]> {
-    check_regular_file(path)?;
-    let raw = fs::read(path)?;
-    raw.try_into()
-        .map_err(|_| invalid("signature must be exactly 64 raw Ed25519 bytes").into())
-}
-
-fn checked_public_key(path: &Path) -> Result<PublicKey> {
-    check_regular_file(path)?;
-    let raw: [u8; 32] = fs::read(path)?
-        .try_into()
-        .map_err(|_| invalid("public key must be exactly 32 raw Ed25519 bytes"))?;
-    PublicKey::from_bytes(&raw).map_err(|_| invalid("invalid Ed25519 public key").into())
-}
-
-/// Sign the complete runtime file inventory with explicitly supplied key
-/// material. The private 32-byte seed is never copied to the bundle.
-fn sign_manifest(raw_manifest: &[u8], key_path: &Path) -> Result<[u8; 64]> {
+fn sign_manifest(raw_manifest: &[u8], key_path: &Path) -> Result<Vec<u8>> {
     let signer = crate::key::read_seed(key_path)?;
-    let message = signing_message(raw_manifest)?;
-    let signature = signer.sign(&message).to_bytes();
-    let public = PublicKey::from_bytes(&signer.verifying_key().to_bytes())
-        .map_err(|_| invalid("invalid signing public key"))?;
-    verify_signature(raw_manifest, &signature, &public)
+    let signature = signer.sign_document(xila_package_manifest::SIGNED_DOMAIN, raw_manifest)?;
+    verify_signature(raw_manifest, &signature, &signer.public_key())
         .map_err(|_| invalid("signature self-check failed"))?;
     Ok(signature)
 }
 
-/// Validate all files currently present on disk, not just the entrypoint.
-/// Any edited translation, font, asset or executable invalidates the inventory.
-fn inspect_bundle(root: &Path) -> Result<(Manifest, Vec<u8>, Option<[u8; 64]>)> {
+fn inspect_bundle(root: &Path) -> Result<(Manifest, Vec<u8>, Option<Vec<u8>>)> {
     check_directory(&root.join(".xila"))?;
     let (manifest, raw) = read_runtime_manifest(&root.join(MANIFEST_PATH))?;
     let mut signature = None;
@@ -201,7 +172,7 @@ fn inspect_bundle(root: &Path) -> Result<(Manifest, Vec<u8>, Option<[u8; 64]>)> 
         let entry = entry?;
         check_regular_file(&entry.path())?;
         if entry.file_name() == "manifest.sig" {
-            signature = Some(checked_signature(&entry.path())?);
+            signature = Some(crate::key::read_signature(&entry.path())?);
         } else if entry.file_name() != "manifest.json" {
             return Err(invalid("unexpected .xila metadata").into());
         }
@@ -225,7 +196,7 @@ fn inspect_bundle(root: &Path) -> Result<(Manifest, Vec<u8>, Option<[u8; 64]>)> 
 ///
 /// The runtime manifest contains hash+length+path for *every* payload file.
 /// --signing-key is optional only for unsigned local development, and must
-/// point to an external raw 32-byte Ed25519 seed.
+/// point to an external tagged private seed.
 pub fn build(source: &Path, output: &Path, signing_key: Option<&Path>) -> Result<()> {
     let source = check_directory(source)?;
     check_output_outside_source(output, &source)?;
@@ -271,7 +242,7 @@ pub fn build(source: &Path, output: &Path, signing_key: Option<&Path>) -> Result
     let operation = (|| -> Result<()> {
         fs::create_dir(stage.join(".xila"))?;
         fs::write(stage.join(MANIFEST_PATH), &raw)?;
-        if let Some(signature) = signature {
+        if let Some(signature) = &signature {
             fs::write(stage.join(SIGNATURE_PATH), signature)?;
         }
         for file in &manifest.files {
@@ -307,7 +278,7 @@ pub fn build(source: &Path, output: &Path, signing_key: Option<&Path>) -> Result
 
 /// Export the exact bytes to be signed by an external signer/HSM/KMS/CI.
 /// This supports developer-owned signing identities without exposing a key.
-pub fn export_signing_payload(bundle: &Path, output: &Path) -> Result<()> {
+pub fn export_signing_payload(bundle: &Path, public_key: &Path, output: &Path) -> Result<()> {
     let root = check_directory(bundle)?;
     check_output_outside_source(output, &root)?;
     check_output_absent(output)?;
@@ -319,21 +290,24 @@ pub fn export_signing_payload(bundle: &Path, output: &Path) -> Result<()> {
         .write(true)
         .create_new(true)
         .open(output)?;
-    file.write_all(&signing_message(&raw)?)?;
+    let key = crate::key::read_public_key(public_key)?;
+    let message = xila_package_bundle::signing_message(&raw, &key)
+        .map_err(|_| invalid("invalid signing message"))?;
+    file.write_all(&message)?;
     file.sync_all()?;
     Ok(())
 }
 
 /// Attach a signature made elsewhere, after verifying it against a
-/// developer-supplied raw 32-byte public key. Never accept blind signatures.
+/// developer-supplied tagged public key. Never accept blind signatures.
 pub fn attach_signature(bundle: &Path, signature: &Path, public_key: &Path) -> Result<()> {
     let root = check_directory(bundle)?;
     let (_, raw, existing) = inspect_bundle(&root)?;
     if existing.is_some() {
         return Err(invalid("bundle is already signed").into());
     }
-    let signature = checked_signature(signature)?;
-    let public = checked_public_key(public_key)?;
+    let signature = crate::key::read_signature(signature)?;
+    let public = crate::key::read_public_key(public_key)?;
     verify_signature(&raw, &signature, &public)
         .map_err(|_| invalid("detached signature did not verify"))?;
     let mut file = fs::OpenOptions::new()
@@ -352,7 +326,7 @@ pub fn verify(bundle: &Path, public_key: Option<&Path>) -> Result<Manifest> {
     let (manifest, raw, signature) = inspect_bundle(&root)?;
     if let Some(public_key) = public_key {
         let signature = signature.ok_or_else(|| invalid("signature is missing"))?;
-        verify_signature(&raw, &signature, &checked_public_key(public_key)?)
+        verify_signature(&raw, &signature, &crate::key::read_public_key(public_key)?)
             .map_err(|_| invalid("bundle signature invalid"))?;
     }
     Ok(manifest)
@@ -379,8 +353,9 @@ pub fn archive(bundle: &Path, output: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::SigningKey;
+    use ed25519_dalek::{Signer, SigningKey};
     use tempfile::tempdir;
+    use xila_package_manifest::SuitePublicKey;
     use xila_package_manifest::{decode, decode_developer};
 
     fn setup(root: &Path) -> (PathBuf, PathBuf) {
@@ -471,19 +446,27 @@ mod tests {
     fn signed_bundle_authenticates_all_resources() {
         let temp = tempdir().unwrap();
         let (source, bundle) = setup(temp.path());
-        let seed = [7u8; 32];
         let private_path = temp.path().join("private.key");
         let public_path = temp.path().join("public.key");
-        fs::write(&private_path, seed).unwrap();
-        let public = SigningKey::from_bytes(&seed).verifying_key().to_bytes();
-        fs::write(&public_path, public).unwrap();
+        crate::key::generate(
+            &private_path,
+            &public_path,
+            xila_package_manifest::Suite::Ed25519SlhDsaSha2_128s,
+        )
+        .unwrap();
         build(&source, &bundle, Some(&private_path)).unwrap();
         assert!(verify(&bundle, Some(&public_path)).is_ok());
         let xpk = temp.path().join("signed.xpk");
         archive(&bundle, &xpk).unwrap();
-        let key = PublicKey::from_bytes(&public).unwrap();
-        let manifest = xila_package_reader::verify_signed(&fs::read(&xpk).unwrap(), &key).unwrap();
+        let key = crate::key::read_public_key(&public_path).unwrap();
+        let bytes = fs::read(&xpk).unwrap();
+        let manifest = xila_package_reader::verify_signed(&bytes, &key).unwrap();
         assert_eq!(manifest.files.len(), 4);
+        let mut reader = xila_package_reader::StreamingVerifier::new(Some(&key));
+        for block in bytes.as_chunks::<512>().0 {
+            reader.push(block).unwrap();
+        }
+        assert_eq!(reader.finish().unwrap(), manifest);
 
         fs::write(bundle.join("resources/translations/en.json"), b"evil").unwrap();
         assert!(verify(&bundle, Some(&public_path)).is_err());
@@ -496,20 +479,30 @@ mod tests {
         let (source, bundle) = setup(temp.path());
         build(&source, &bundle, None).unwrap();
         let payload = temp.path().join("to-sign.bin");
-        export_signing_payload(&bundle, &payload).unwrap();
         let seed = [8u8; 32];
         let signer = SigningKey::from_bytes(&seed);
         let public_path = temp.path().join("public.key");
-        fs::write(&public_path, signer.verifying_key().to_bytes()).unwrap();
+        fs::write(
+            &public_path,
+            SuitePublicKey::from_ed25519(signer.verifying_key().as_bytes()).as_bytes(),
+        )
+        .unwrap();
+        export_signing_payload(&bundle, &public_path, &payload).unwrap();
         let signature_path = temp.path().join("signature");
         fs::write(
             &signature_path,
-            signer.sign(&fs::read(&payload).unwrap()).to_bytes(),
+            [
+                &[1][..],
+                &signer.sign(&fs::read(&payload).unwrap()).to_bytes(),
+            ]
+            .concat(),
         )
         .unwrap();
         attach_signature(&bundle, &signature_path, &public_path).unwrap();
         assert!(verify(&bundle, Some(&public_path)).is_ok());
-        assert!(export_signing_payload(&bundle, &temp.path().join("other.bin")).is_err());
+        assert!(
+            export_signing_payload(&bundle, &public_path, &temp.path().join("other.bin")).is_err()
+        );
 
         let new_bundle = temp.path().join("unsigned.app");
         build(&source, &new_bundle, None).unwrap();

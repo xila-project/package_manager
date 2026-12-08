@@ -7,7 +7,7 @@ use std::{
 };
 
 use ed25519_dalek::{Signer, SigningKey};
-use xila_package_manager::trust::{self, SignedRotation, TrustedRoot};
+use xila_package_manager::trust::{self, PolicyFloor, SignedRotation, TrustedRoot};
 use xila_package_manifest::{
     self as manifest, ENTRY_DOMAIN, INDEX_DOMAIN, INDEX_FORMAT_VERSION, INDEX_SCHEMA_URL, Index,
     IndexFile, NamedKey, PackageKey, ROOT_DOMAIN, ROOT_SCHEMA_URL, Root, TRUST_FORMAT_VERSION,
@@ -62,16 +62,36 @@ fn key(seed: u8) -> SigningKey {
 fn named(id: &str, key: &SigningKey) -> NamedKey {
     NamedKey {
         id: id.into(),
-        public_key: encode_public_key(&key.verifying_key().to_bytes(), &mut [0; 44]).into(),
+        public_key: encode_public_key(&xila_package_manifest::SuitePublicKey::from_ed25519(
+            &key.verifying_key().to_bytes(),
+        )),
     }
 }
 
-fn sign(key: &SigningKey, domain: &[u8], bytes: &[u8]) -> [u8; 64] {
-    key.sign(&signed_message(domain, bytes).unwrap()).to_bytes()
+fn sign(key: &SigningKey, domain: &[u8], bytes: &[u8]) -> Vec<u8> {
+    [
+        &[1][..],
+        &key.sign(
+            &signed_message(
+                domain,
+                &xila_package_manifest::SuitePublicKey::from_ed25519(
+                    &key.verifying_key().to_bytes(),
+                ),
+                bytes,
+            )
+            .unwrap(),
+        )
+        .to_bytes(),
+    ]
+    .concat()
 }
 
 fn pin(generation: u32, seed: u8) -> PackageKey {
-    PackageKey::new(generation, &key(seed).verifying_key().to_bytes()).unwrap()
+    PackageKey::new(
+        generation,
+        &xila_package_manifest::SuitePublicKey::from_ed25519(&key(seed).verifying_key().to_bytes()),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -79,17 +99,23 @@ fn signature_checks_do_not_allocate() {
     let root = manifest::encode_root(&Root {
         schema: Some(ROOT_SCHEMA_URL.into()),
         format_version: TRUST_FORMAT_VERSION,
+        root_policy: xila_package_manifest::SuitePolicy::Ed25519,
+        repository_policy: xila_package_manifest::SuitePolicy::Ed25519,
+        package_policy: xila_package_manifest::SuitePolicy::Ed25519,
         version: 1,
         root_keys: vec![named("root", &key(1))],
         repository_keys: vec![named("repository", &key(2))],
     })
     .unwrap();
-    let pinned = [key(1).verifying_key().to_bytes()];
+    let pinned = [xila_package_manifest::SuitePublicKey::from_ed25519(
+        &key(1).verifying_key().to_bytes(),
+    )];
     let trusted = TrustedRoot::bootstrap(
         root.as_bytes(),
         &sign(&key(1), ROOT_DOMAIN, root.as_bytes()),
         &pinned,
         0,
+        PolicyFloor::default(),
     )
     .unwrap();
     let index = manifest::encode_index(&Index {
@@ -124,7 +150,16 @@ fn signature_checks_do_not_allocate() {
     let decoded = manifest::decode_index(index.as_bytes()).unwrap();
 
     let count = allocations(|| {
-        assert!(TrustedRoot::bootstrap(root.as_bytes(), &root_signature, &pinned, 0).is_err());
+        assert!(
+            TrustedRoot::bootstrap(
+                root.as_bytes(),
+                &root_signature,
+                &pinned,
+                0,
+                PolicyFloor::default()
+            )
+            .is_err()
+        );
         assert!(trusted.update(root.as_bytes(), &root_signature).is_err());
         assert!(
             trusted

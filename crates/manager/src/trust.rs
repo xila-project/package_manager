@@ -10,19 +10,20 @@ use core::fmt;
 
 pub use xila_package_manifest::rotation::rotation_path;
 use xila_package_manifest::{
-    self as manifest, ENTRY_DOMAIN, INDEX_DOMAIN, Index, MAX_KEY_GENERATION, NamedKey, PackageKey,
-    ROOT_DOMAIN, ROTATION_DOMAIN, RegistryEntry, Root, XilaVersion, decode_index,
+    self as manifest, ENTRY_DOMAIN, INDEX_DOMAIN, Index, NamedKey, PackageKey, ROOT_DOMAIN,
+    ROTATION_DOMAIN, RegistryEntry, Root, Suite, SuitePolicy, XilaVersion, decode_index,
     decode_registry_entry, decode_root, decode_rotation, decode_sha256,
 };
-use xila_package_verification::{PublicKey, Sha256Verifier};
+use xila_package_verification::{MAX_SIGNATURE_BYTES, Sha256Verifier, SuitePublicKey};
 
 /// Why registry metadata was rejected. None of these may be ignored.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     /// The document itself is malformed.
     Metadata(manifest::Error),
-    /// No trusted key produced this signature (or it is not 64 bytes).
+    /// No trusted key produced this signature.
     InvalidSignature,
+    UnsupportedSuite,
     /// The root or index version is older than one already accepted.
     Rollback,
     /// The index expired (only checked when the caller knows the time).
@@ -43,6 +44,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Metadata(error) => write!(f, "invalid registry metadata: {error:?}"),
+            Self::UnsupportedSuite => f.write_str("unsupported signature suite"),
             Self::InvalidSignature => f.write_str("signature not made by a trusted key"),
             Self::Rollback => f.write_str("metadata version is older than an accepted one"),
             Self::Expired => f.write_str("registry index has expired"),
@@ -56,89 +58,157 @@ impl fmt::Display for Error {
 
 pub type Result<T> = core::result::Result<T, Error>;
 
-fn signature(bytes: &[u8]) -> Result<[u8; 64]> {
-    bytes.try_into().map_err(|_| Error::InvalidSignature)
+fn verification_error(error: xila_package_verification::Error) -> Error {
+    match error {
+        xila_package_verification::Error::UnsupportedSuite => Error::UnsupportedSuite,
+        _ => Error::InvalidSignature,
+    }
 }
 
-fn named_key(key: &NamedKey) -> Result<PublicKey> {
-    PublicKey::from_bytes(&key.public_key_bytes()?)
-        .map_err(|_| Error::Metadata(manifest::Error::InvalidRoot))
+fn named_key(key: &NamedKey) -> Result<SuitePublicKey> {
+    Ok(key.public_key_bytes()?)
 }
 
-/// Position of the first key that signed `domain || u32_le(length) || bytes`.
-///
-/// The message is fed to Ed25519 in parts, so the document is never copied,
-/// and each key is expanded only while it is checked. Every key is still
-/// parsed, so one malformed key rejects the list as a whole.
 fn signer(
-    keys: impl IntoIterator<Item = Result<PublicKey>>,
+    keys: impl IntoIterator<Item = Result<SuitePublicKey>>,
     domain: &[u8],
     bytes: &[u8],
-    sig: &[u8],
+    signature: &[u8],
 ) -> Result<usize> {
-    let signature = signature(sig)?;
-    let length = u32::try_from(bytes.len())
-        .map_err(|_| manifest::Error::TooLarge)?
-        .to_le_bytes();
+    let suite = Suite::from_signature(signature).map_err(verification_error)?;
     let mut found = None;
     for (index, key) in keys.into_iter().enumerate() {
         let key = key?;
-        if found.is_none()
-            && key
-                .verify_parts(&[domain, &length, bytes], &signature)
-                .is_ok()
-        {
-            found = Some(index);
+        if found.is_none() && key.suite() == suite {
+            match key.verify_document(domain, bytes, signature) {
+                Ok(()) => found = Some(index),
+                Err(xila_package_verification::Error::UnsupportedSuite) => {
+                    return Err(Error::UnsupportedSuite);
+                }
+                Err(_) => {}
+            }
         }
     }
     found.ok_or(Error::InvalidSignature)
 }
 
+fn reject_role_reuse(
+    keys: &[NamedKey],
+    other: impl IntoIterator<Item = Result<SuitePublicKey>>,
+) -> Result<()> {
+    for key in other {
+        let key = key?;
+        if keys.iter().any(|candidate| {
+            candidate
+                .public_key_bytes()
+                .is_ok_and(|candidate| candidate.shares_component(&key))
+        }) {
+            return Err(Error::Unauthorized);
+        }
+    }
+    Ok(())
+}
+
+/// The minimum allowed suite policy for each registry role.
+/// Persist these values with the highest accepted root version.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PolicyFloor {
+    pub root: SuitePolicy,
+    pub repository: SuitePolicy,
+    pub package: SuitePolicy,
+}
+
+impl Default for PolicyFloor {
+    fn default() -> Self {
+        Self {
+            root: SuitePolicy::Ed25519,
+            repository: SuitePolicy::Ed25519,
+            package: SuitePolicy::Ed25519,
+        }
+    }
+}
+
+impl PolicyFloor {
+    fn allows(self, root: &Root) -> bool {
+        root.root_policy >= self.root
+            && root.repository_policy >= self.repository
+            && root.package_policy >= self.package
+    }
+}
+
 /// An authenticated `root.json`.
 ///
-/// Only the decoded document is kept. Each signature check expands and
-/// validates every key in the applicable list, even after a match. This
-/// saves 192 bytes per expanded key for the lifetime of the trusted root.
+/// Keep keys encoded and expand a key only during validation or verification.
 pub struct TrustedRoot {
     root: Root,
+    pinned: Vec<SuitePublicKey>,
 }
 
 impl TrustedRoot {
     fn from_root(root: Root) -> Result<Self> {
         for key in root.root_keys.iter().chain(&root.repository_keys) {
-            named_key(key)?;
+            named_key(key)?.validate().map_err(|error| match error {
+                xila_package_verification::Error::UnsupportedSuite => Error::UnsupportedSuite,
+                _ => Error::Metadata(manifest::Error::InvalidRoot),
+            })?;
         }
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            pinned: Vec::new(),
+        })
     }
 
-    fn root_keys(&self) -> impl Iterator<Item = Result<PublicKey>> + '_ {
+    fn root_keys(&self) -> impl Iterator<Item = Result<SuitePublicKey>> + '_ {
         self.root.root_keys.iter().map(named_key)
     }
 
-    fn repository_keys(&self) -> impl Iterator<Item = Result<PublicKey>> + '_ {
+    fn repository_keys(&self) -> impl Iterator<Item = Result<SuitePublicKey>> + '_ {
         self.root.repository_keys.iter().map(named_key)
     }
 
     /// Accept a first `root.json` signed by one of the keys pinned on the
-    /// device. `minimum_version` is the root version already persisted, if any.
+    /// device. Pass the persisted root version and policy floor together.
+    /// For a fresh repository, pass version zero and the default policy floor.
     pub fn bootstrap(
         bytes: &[u8],
         sig: &[u8],
-        pinned: &[[u8; 32]],
+        pinned: &[SuitePublicKey],
         minimum_version: u64,
+        minimum_policy: PolicyFloor,
     ) -> Result<Self> {
         if bytes.len() > manifest::MAX_MANIFEST_BYTES {
             return Err(manifest::Error::TooLarge.into());
         }
-        let pinned = pinned
+        let hybrid_required = minimum_policy.root == SuitePolicy::HybridRequired
+            || pinned.iter().any(|key| key.suite().is_hybrid());
+        for key in pinned {
+            key.validate().map_err(verification_error)?;
+        }
+        let pin_policy = if hybrid_required {
+            SuitePolicy::HybridRequired
+        } else {
+            SuitePolicy::Ed25519
+        };
+        let allowed_pins = pinned
             .iter()
-            .map(|key| PublicKey::from_bytes(key).map_err(|_| Error::InvalidSignature));
-        signer(pinned, ROOT_DOMAIN, bytes, sig)?;
+            .copied()
+            .filter(|key| pin_policy.allows(key.suite()))
+            .map(Ok);
+        signer(allowed_pins, ROOT_DOMAIN, bytes, sig)?;
         let root = decode_root(bytes)?;
+        manifest::require_canonical(&root, bytes)?;
         if root.version < minimum_version {
             return Err(Error::Rollback);
         }
-        Self::from_root(root)
+        if !minimum_policy.allows(&root)
+            || (hybrid_required && root.root_policy != SuitePolicy::HybridRequired)
+        {
+            return Err(Error::Unauthorized);
+        }
+        reject_role_reuse(&root.repository_keys, pinned.iter().copied().map(Ok))?;
+        let mut trusted = Self::from_root(root)?;
+        trusted.pinned = pinned.to_vec();
+        Ok(trusted)
     }
 
     /// Accept a repository's `root.json` on first use, before any key is
@@ -146,10 +216,12 @@ impl TrustedRoot {
     /// proves consistency, not identity: show [`fingerprint`] of the returned
     /// key to the user and pin it only once they confirm it matches a value
     /// obtained another way (the transport may not authenticate the server).
-    pub fn first_use(bytes: &[u8], sig: &[u8]) -> Result<(Self, [u8; 32])> {
-        let trusted = Self::from_root(decode_root(bytes)?)?;
+    pub fn first_use(bytes: &[u8], sig: &[u8]) -> Result<(Self, SuitePublicKey)> {
+        let mut trusted = Self::from_root(decode_root(bytes)?)?;
+        manifest::require_canonical(trusted.root(), bytes)?;
         let index = signer(trusted.root_keys(), ROOT_DOMAIN, bytes, sig)?;
         let key = trusted.root.root_keys[index].public_key_bytes()?;
+        trusted.pinned.push(key);
         Ok((trusted, key))
     }
 
@@ -161,14 +233,42 @@ impl TrustedRoot {
         }
         signer(self.root_keys(), ROOT_DOMAIN, bytes, sig)?;
         let root = decode_root(bytes)?;
+        manifest::require_canonical(&root, bytes)?;
         if root.version <= self.root.version {
             return Err(Error::Rollback);
         }
-        Self::from_root(root)
+        if !self.policy_floor().allows(&root) {
+            return Err(Error::Unauthorized);
+        }
+        reject_role_reuse(&root.repository_keys, self.root_keys())?;
+        reject_role_reuse(&root.root_keys, self.repository_keys())?;
+        reject_role_reuse(&root.repository_keys, self.pinned.iter().copied().map(Ok))?;
+        let mut trusted = Self::from_root(root)?;
+        trusted.pinned.clone_from(&self.pinned);
+        Ok(trusted)
+    }
+
+    /// Maximum detached signature size for the currently authenticated repository keys.
+    pub fn repository_signature_limit(&self) -> usize {
+        signature_limit(self.repository_keys().filter_map(Result::ok))
+    }
+
+    /// Maximum detached signature size for the currently authenticated root keys.
+    pub fn root_signature_limit(&self) -> usize {
+        signature_limit(self.root_keys().filter_map(Result::ok))
     }
 
     pub fn root(&self) -> &Root {
         &self.root
+    }
+
+    /// The suite policies to persist alongside this root's version.
+    pub fn policy_floor(&self) -> PolicyFloor {
+        PolicyFloor {
+            root: self.root.root_policy,
+            repository: self.root.repository_policy,
+            package: self.root.package_policy,
+        }
     }
 
     pub fn version(&self) -> u64 {
@@ -190,6 +290,7 @@ impl TrustedRoot {
         }
         signer(self.repository_keys(), INDEX_DOMAIN, bytes, sig)?;
         let index = decode_index(bytes)?;
+        manifest::require_canonical(&index, bytes)?;
         if index.version < minimum_version {
             return Err(Error::Rollback);
         }
@@ -208,19 +309,56 @@ impl TrustedRoot {
         }
         signer(self.repository_keys(), ENTRY_DOMAIN, bytes, sig)?;
         let entry = decode_registry_entry(bytes)?;
-        package_key(&entry)?;
-        let package_key = entry.package_key.public_key_bytes()?;
+        manifest::require_canonical(&entry, bytes)?;
+        let package_key = package_key(&entry)?;
+        self.authorize_package_key(package_key)?;
+        Ok(entry)
+    }
+    fn authorize_package_key(&self, key: SuitePublicKey) -> Result<()> {
+        if !self.root.package_policy.allows(key.suite()) {
+            return Err(Error::Unauthorized);
+        }
+        self.check_package_role(&key)
+    }
+
+    /// Reject a package key that shares an algorithm component with a root
+    /// or repository key. Use this for historical rotations, whose earlier
+    /// keys may predate the current package suite policy.
+    pub fn check_package_role(&self, key: &SuitePublicKey) -> Result<()> {
         if self
-            .root
-            .root_keys
+            .pinned
             .iter()
-            .chain(&self.root.repository_keys)
-            .any(|key| key.public_key_bytes() == Ok(package_key))
+            .any(|pinned| pinned.shares_component(key))
         {
             return Err(Error::Unauthorized);
         }
-        Ok(entry)
+        reject_role_reuse(&self.root.root_keys, [Ok(*key)])?;
+        reject_role_reuse(&self.root.repository_keys, [Ok(*key)])
     }
+
+    /// Verify continuity and apply this root's package policy to the offered key.
+    /// Check every key in the rotation chain for reuse across roles.
+    pub fn verify_key_continuity(
+        &self,
+        name: &str,
+        installed: &PackageKey,
+        offered: &PackageKey,
+        rotations: &[SignedRotation<'_>],
+    ) -> Result<()> {
+        self.authorize_package_key(parse_package_key(offered)?)?;
+        check_continuity(name, installed, offered, rotations, |key| {
+            self.check_package_role(key)
+        })
+    }
+}
+
+/// Maximum signature length for a set of trusted keys, or the format cap
+/// if no key is available yet (for example during first use).
+pub fn signature_limit(keys: impl IntoIterator<Item = SuitePublicKey>) -> usize {
+    keys.into_iter()
+        .filter_map(|key| key.suite().signature_bytes().ok())
+        .max()
+        .unwrap_or(MAX_SIGNATURE_BYTES)
 }
 
 /// Require `bytes` to be exactly the file the index lists at `path`.
@@ -238,16 +376,21 @@ pub fn check_listed(index: &Index, path: &str, bytes: &[u8]) -> Result<()> {
 
 /// The public key that must verify the package manifest described by `entry`.
 /// Obtain the entry from [`TrustedRoot::verify_entry`] before using this on a device.
-pub fn package_key(entry: &RegistryEntry) -> Result<PublicKey> {
+pub fn package_key(entry: &RegistryEntry) -> Result<SuitePublicKey> {
     parse_package_key(&entry.package_key)
 }
 
-pub(crate) fn parse_package_key(key: &PackageKey) -> Result<PublicKey> {
+pub(crate) fn parse_package_key(key: &PackageKey) -> Result<SuitePublicKey> {
     key.validate()?;
-    PublicKey::from_bytes(&key.public_key_bytes()?).map_err(|_| Error::Unauthorized)
+    let key = key.public_key_bytes()?;
+    key.validate().map_err(|error| match error {
+        xila_package_verification::Error::UnsupportedSuite => Error::UnsupportedSuite,
+        _ => Error::Unauthorized,
+    })?;
+    Ok(key)
 }
 
-/// The exact rotation JSON and its detached Ed25519 signature.
+/// The exact rotation JSON and its suite-tagged detached signature.
 #[derive(Clone, Copy)]
 pub struct SignedRotation<'a> {
     pub bytes: &'a [u8],
@@ -272,6 +415,7 @@ pub fn verify_rotation(
         signed.signature,
     )?;
     let rotation = decode_rotation(signed.bytes)?;
+    manifest::require_canonical(&rotation, signed.bytes)?;
     if rotation.name != name
         || rotation.generation != current.generation + 1
         || rotation.previous_key_bytes()? != current.public_key_bytes()?
@@ -282,7 +426,10 @@ pub fn verify_rotation(
         generation: rotation.generation,
         public_key: rotation.new_key,
     };
-    parse_package_key(&next)?;
+    let next_key = parse_package_key(&next)?;
+    if current_key.suite().is_hybrid() && !next_key.suite().is_hybrid() {
+        return Err(Error::Unauthorized);
+    }
     Ok(next)
 }
 
@@ -296,7 +443,17 @@ pub fn verify_key_continuity(
     offered: &PackageKey,
     rotations: &[SignedRotation<'_>],
 ) -> Result<()> {
-    parse_package_key(installed)?;
+    check_continuity(name, installed, offered, rotations, |_| Ok(()))
+}
+
+fn check_continuity(
+    name: &str,
+    installed: &PackageKey,
+    offered: &PackageKey,
+    rotations: &[SignedRotation<'_>],
+    check_role: impl Fn(&SuitePublicKey) -> Result<()>,
+) -> Result<()> {
+    check_role(&parse_package_key(installed)?)?;
     offered.validate()?;
     if offered
         .generation
@@ -307,15 +464,16 @@ pub fn verify_key_continuity(
         return Err(Error::Unauthorized);
     }
     let mut current = installed.clone();
-    let mut seen = [[0; 32]; MAX_KEY_GENERATION as usize];
-    seen[0] = installed.public_key_bytes()?;
-    for (index, signed) in rotations.iter().enumerate() {
+    let mut seen = Vec::with_capacity(rotations.len() + 1);
+    seen.push(installed.public_key_bytes()?);
+    for signed in rotations {
         current = verify_rotation(name, &current, *signed)?;
         let raw = current.public_key_bytes()?;
-        if seen[..=index].contains(&raw) {
+        check_role(&raw)?;
+        if seen.contains(&raw) {
             return Err(Error::Unauthorized);
         }
-        seen[index + 1] = raw;
+        seen.push(raw);
     }
     if seen[rotations.len()] != offered.public_key_bytes()? {
         return Err(Error::Unauthorized);
@@ -325,10 +483,10 @@ pub fn verify_key_continuity(
 
 /// Human-comparable fingerprint of a public key: the first 16 bytes of its
 /// SHA-256 as eight groups of four hexadecimal digits.
-pub fn fingerprint(public_key: &[u8; 32]) -> String {
+pub fn fingerprint(public_key: &SuitePublicKey) -> String {
     let mut hasher = Sha256Verifier::new();
-    // A 32-byte input cannot exceed SHA-256's length limit.
-    let _ = hasher.update(public_key);
+    // A tagged key cannot exceed SHA-256's length limit.
+    let _ = hasher.update(public_key.as_bytes());
     let digest = hasher.finalize().unwrap_or([0; 32]);
     let mut output = String::with_capacity(39);
     for (index, pair) in digest[..16].chunks(2).enumerate() {
@@ -389,20 +547,37 @@ mod tests {
     fn named(id: &str, key: &SigningKey) -> NamedKey {
         NamedKey {
             id: id.into(),
-            public_key: encode_public_key(&key.verifying_key().to_bytes(), &mut [0; 44]).into(),
+            public_key: encode_public_key(&xila_package_manifest::SuitePublicKey::from_ed25519(
+                &key.verifying_key().to_bytes(),
+            )),
         }
     }
 
     fn sign(key: &SigningKey, domain: &[u8], bytes: &[u8]) -> Vec<u8> {
-        key.sign(&signed_message(domain, bytes).unwrap())
-            .to_bytes()
-            .to_vec()
+        [
+            &[1][..],
+            &key.sign(
+                &signed_message(
+                    domain,
+                    &xila_package_manifest::SuitePublicKey::from_ed25519(
+                        &key.verifying_key().to_bytes(),
+                    ),
+                    bytes,
+                )
+                .unwrap(),
+            )
+            .to_bytes(),
+        ]
+        .concat()
     }
 
     fn root_json(version: u64, root: &SigningKey, repository: &SigningKey) -> String {
         encode_root(&Root {
             schema: Some(ROOT_SCHEMA_URL.into()),
             format_version: TRUST_FORMAT_VERSION,
+            root_policy: xila_package_manifest::SuitePolicy::Ed25519,
+            repository_policy: xila_package_manifest::SuitePolicy::Ed25519,
+            package_policy: xila_package_manifest::SuitePolicy::Ed25519,
             version,
             root_keys: vec![named("root", root)],
             repository_keys: vec![named("repository", repository)],
@@ -420,7 +595,13 @@ mod tests {
             xila_version: XilaVersion::new(0, 1),
             capabilities: vec![],
             metadata: None,
-            package_key: PackageKey::new(1, &key(3).verifying_key().to_bytes()).unwrap(),
+            package_key: PackageKey::new(
+                1,
+                &xila_package_manifest::SuitePublicKey::from_ed25519(
+                    &key(3).verifying_key().to_bytes(),
+                ),
+            )
+            .unwrap(),
             archive: Archive {
                 url: "https://xila.example/clock.xpk".into(),
                 sha256: "c".repeat(64),
@@ -442,12 +623,15 @@ mod tests {
 
     fn trusted() -> TrustedRoot {
         let root = root_json(1, &key(1), &key(2));
-        let pinned = [key(1).verifying_key().to_bytes()];
+        let pinned = [xila_package_manifest::SuitePublicKey::from_ed25519(
+            &key(1).verifying_key().to_bytes(),
+        )];
         TrustedRoot::bootstrap(
             root.as_bytes(),
             &sign(&key(1), ROOT_DOMAIN, root.as_bytes()),
             &pinned,
             0,
+            PolicyFloor::default(),
         )
         .unwrap()
     }
@@ -455,15 +639,25 @@ mod tests {
     #[test]
     fn bootstrap_requires_a_pinned_root_key() {
         let root = root_json(1, &key(1), &key(2));
-        let pinned = [key(1).verifying_key().to_bytes()];
+        let pinned = [xila_package_manifest::SuitePublicKey::from_ed25519(
+            &key(1).verifying_key().to_bytes(),
+        )];
         let by_repository = sign(&key(2), ROOT_DOMAIN, root.as_bytes());
         assert_eq!(
-            TrustedRoot::bootstrap(root.as_bytes(), &by_repository, &pinned, 0).err(),
+            TrustedRoot::bootstrap(
+                root.as_bytes(),
+                &by_repository,
+                &pinned,
+                0,
+                PolicyFloor::default()
+            )
+            .err(),
             Some(Error::InvalidSignature)
         );
         let good = sign(&key(1), ROOT_DOMAIN, root.as_bytes());
         assert_eq!(
-            TrustedRoot::bootstrap(root.as_bytes(), &good, &pinned, 2).err(),
+            TrustedRoot::bootstrap(root.as_bytes(), &good, &pinned, 2, PolicyFloor::default())
+                .err(),
             Some(Error::Rollback)
         );
         assert_eq!(trusted().version(), 1);
@@ -473,9 +667,11 @@ mod tests {
     fn oversized_documents_are_rejected_before_signature_checks() {
         let trusted = trusted();
         let big = vec![b' '; manifest::MAX_MANIFEST_BYTES + 1];
-        let pinned = [key(1).verifying_key().to_bytes()];
+        let pinned = [xila_package_manifest::SuitePublicKey::from_ed25519(
+            &key(1).verifying_key().to_bytes(),
+        )];
         assert_eq!(
-            TrustedRoot::bootstrap(&big, &[0; 64], &pinned, 0).err(),
+            TrustedRoot::bootstrap(&big, &[0; 64], &pinned, 0, PolicyFloor::default()).err(),
             Some(Error::Metadata(manifest::Error::TooLarge))
         );
         assert_eq!(
@@ -563,7 +759,13 @@ mod tests {
             );
         }
         let repository_entry = RegistryEntry {
-            package_key: PackageKey::new(1, &key(2).verifying_key().to_bytes()).unwrap(),
+            package_key: PackageKey::new(
+                1,
+                &xila_package_manifest::SuitePublicKey::from_ed25519(
+                    &key(2).verifying_key().to_bytes(),
+                ),
+            )
+            .unwrap(),
             ..self::entry()
         };
         let encoded = encode_registry_entry(&repository_entry).unwrap();
@@ -644,7 +846,10 @@ mod tests {
             &sign(&key(1), ROOT_DOMAIN, root.as_bytes()),
         )
         .unwrap();
-        assert_eq!(signer, key(1).verifying_key().to_bytes());
+        assert_eq!(
+            signer,
+            SuitePublicKey::from_ed25519(key(1).verifying_key().as_bytes())
+        );
         assert_eq!(trusted.version(), 1);
         // Signed by its repository key (or anyone else): refused.
         assert_eq!(
@@ -658,7 +863,12 @@ mod tests {
         let print = fingerprint(&signer);
         assert_eq!(print.len(), 39);
         assert_eq!(print.split(' ').count(), 8);
-        assert_ne!(print, fingerprint(&key(2).verifying_key().to_bytes()));
+        assert_ne!(
+            print,
+            fingerprint(&SuitePublicKey::from_ed25519(
+                key(2).verifying_key().as_bytes()
+            ))
+        );
     }
 
     #[test]
@@ -724,7 +934,13 @@ mod tests {
     const PACKAGE_NAME: &str = "dev.xila.clock";
 
     fn pin(generation: u32, seed: u8) -> PackageKey {
-        PackageKey::new(generation, &key(seed).verifying_key().to_bytes()).unwrap()
+        PackageKey::new(
+            generation,
+            &xila_package_manifest::SuitePublicKey::from_ed25519(
+                &key(seed).verifying_key().to_bytes(),
+            ),
+        )
+        .unwrap()
     }
 
     fn rotation(name: &str, generation: u32, previous: u8, next: u8) -> (String, Vec<u8>) {

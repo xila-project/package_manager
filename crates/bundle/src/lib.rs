@@ -4,11 +4,11 @@
 
 extern crate alloc;
 
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{string::String, vec::Vec};
 use xila_package_manifest::{
     self as manifest, DeveloperManifest, MAX_FILES, Manifest, ManifestFile, SIGNED_DOMAIN,
 };
-use xila_package_verification::{ContentVerifier, PublicKey, Sha256Verifier};
+use xila_package_verification::{ContentVerifier, Sha256Verifier, SuitePublicKey};
 
 /// Invalid portable bundle metadata or failed cryptographic verification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,6 +18,7 @@ pub enum Error {
     InvalidManifest,
     HashFailure,
     InvalidSignature,
+    UnsupportedSuite,
     Mismatch,
     TooManyFiles,
 }
@@ -127,54 +128,42 @@ impl Inventory {
     }
 }
 
-/// Domain-separated signed message over the **exact** serialized runtime manifest.
-///
-/// Ed25519 only signs this buffer, but the authenticated manifest contains the
-/// SHA-256 of *every* executable and resource. Signature bytes live separately
-/// in .xila/manifest.sig, avoiding a circular digest.
-pub fn signing_message(manifest_bytes: &[u8]) -> Result<Vec<u8>, Error> {
-    let size = SIGNED_DOMAIN
-        .len()
-        .checked_add(4)
-        .and_then(|n| n.checked_add(manifest_bytes.len()))
-        .ok_or(Error::InvalidManifest)?;
-    let mut output = vec![0_u8; size];
-    let data = manifest::signed_message_into(manifest_bytes, &mut output)
-        .map_err(|_| Error::InvalidManifest)?;
-    let length = data.len();
-    output.truncate(length);
-    Ok(output)
+/// Export the domain-separated message for an external signer.
+pub fn signing_message(manifest_bytes: &[u8], key: &SuitePublicKey) -> Result<Vec<u8>, Error> {
+    if manifest_bytes.len() > manifest::MAX_MANIFEST_BYTES {
+        return Err(Error::InvalidManifest);
+    }
+    manifest::signed_message(SIGNED_DOMAIN, key, manifest_bytes).map_err(|_| Error::InvalidManifest)
 }
 
-/// Verify a detached ordinary Ed25519 signature against the raw runtime
-/// manifest. Trust in the supplied public key is the caller's responsibility.
-///
-/// The signed message is fed to Ed25519 in parts: the manifest is not copied
-/// and no heap allocation is made.
+/// Verify a tagged detached signature from the caller's trusted public key.
+/// Document bytes feed the signature verifier in parts.
 pub fn verify_signature(
     manifest_bytes: &[u8],
-    signature: &[u8; 64],
-    trusted_key: &PublicKey,
+    signature: &[u8],
+    trusted_key: &SuitePublicKey,
 ) -> Result<(), Error> {
     if manifest_bytes.len() > manifest::MAX_MANIFEST_BYTES {
         return Err(Error::InvalidManifest);
     }
-    let length = (manifest_bytes.len() as u32).to_le_bytes();
     trusted_key
-        .verify_parts(&[SIGNED_DOMAIN, &length, manifest_bytes], signature)
-        .map_err(|_| Error::InvalidSignature)
+        .verify_document(SIGNED_DOMAIN, manifest_bytes, signature)
+        .map_err(|error| match error {
+            xila_package_verification::Error::UnsupportedSuite => Error::UnsupportedSuite,
+            _ => Error::InvalidSignature,
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use alloc::{string::ToString, vec};
-    use xila_package_manifest::{FORMAT_VERSION, SCHEMA_URL, XilaVersion};
+    use xila_package_manifest::{DEVELOPER_FORMAT_VERSION, SCHEMA_URL, XilaVersion};
 
     fn authoring() -> DeveloperManifest {
         DeveloperManifest {
             schema: None,
-            format_version: FORMAT_VERSION,
+            format_version: DEVELOPER_FORMAT_VERSION,
             name: "example.xila.example".to_string(),
             version: "1.0.0".to_string(),
             target: "wasm32-wasip1".to_string(),
@@ -204,7 +193,8 @@ mod tests {
         assert_eq!(manifest.files[0].path, "executables/app.wasm");
         assert_eq!(manifest.files[1].path, "resources/icon.png");
         let bytes = manifest::encode(&manifest).unwrap();
-        let signed = signing_message(bytes.as_bytes()).unwrap();
+        let signed =
+            signing_message(bytes.as_bytes(), &SuitePublicKey::from_ed25519(&[42; 32])).unwrap();
         assert!(signed.starts_with(SIGNED_DOMAIN));
     }
 
@@ -227,7 +217,10 @@ mod tests {
     #[test]
     fn signature_message_rejects_excessive_manifest() {
         assert_eq!(
-            signing_message(&vec![0; manifest::MAX_MANIFEST_BYTES + 1]),
+            signing_message(
+                &alloc::vec![0; manifest::MAX_MANIFEST_BYTES + 1],
+                &SuitePublicKey::from_ed25519(&[42; 32])
+            ),
             Err(Error::InvalidManifest)
         );
     }

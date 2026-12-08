@@ -14,7 +14,7 @@ use miniserde::{Deserialize, Serialize};
 use crate::{Error, MAX_MANIFEST_BYTES, Origin, valid_identifier};
 
 pub const TRANSACTION_SCHEMA_URL: &str = "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/package-transaction.schema.json";
-pub const TRANSACTION_FORMAT_VERSION: u32 = 2;
+pub const TRANSACTION_FORMAT_VERSION: u32 = 3;
 
 /// Prefix of a verified, sealed bundle waiting to be activated.
 pub const STAGING_PREFIX: &str = ".incoming-";
@@ -167,7 +167,7 @@ mod tests {
                 .into(),
             package_key: Some(crate::PackageKey {
                 generation: 1,
-                public_key: "6D1cvlGzCAITQrmkWjJgn97DW1s6p3zvDNe8a87pcbc=".into(),
+                public_key: "ed25519:6D1cvlGzCAITQrmkWjJgn97DW1s6p3zvDNe8a87pcbc=".into(),
             }),
         }
     }

@@ -6,10 +6,11 @@ use alloc::{string::String, vec::Vec};
 use miniserde::{Deserialize, Serialize};
 
 use crate::{
-    Error, FORMAT_VERSION, MAX_MANIFEST_BYTES, Manifest, ManifestFile, Metadata, SCHEMA_URL,
-    XilaVersion, decode_versioned, validate,
+    Error, MAX_MANIFEST_BYTES, Manifest, ManifestFile, Metadata, SCHEMA_URL, XilaVersion,
+    decode_versioned, validate,
 };
 
+pub const DEVELOPER_FORMAT_VERSION: u32 = 3;
 pub const DEVELOPER_MANIFEST_FILENAME: &str = "xila-package.json";
 pub const DEVELOPER_SCHEMA_URL: &str = "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/developer-manifest.schema.json";
 
@@ -39,7 +40,7 @@ impl DeveloperManifest {
         {
             return Err(Error::InvalidSchema);
         }
-        if self.format_version != FORMAT_VERSION {
+        if self.format_version != DEVELOPER_FORMAT_VERSION {
             return Err(Error::UnsupportedVersion);
         }
         if !crate::valid_identifier(&self.name)
@@ -73,7 +74,7 @@ impl DeveloperManifest {
         self.validate()?;
         let manifest = Manifest {
             schema: Some(SCHEMA_URL.into()),
-            format_version: self.format_version,
+            format_version: crate::FORMAT_VERSION,
             name: self.name,
             version: self.version,
             target: self.target,
@@ -89,7 +90,7 @@ impl DeveloperManifest {
 
 /// Decode the source configuration. The input is never read at runtime.
 pub fn decode_developer(bytes: &[u8]) -> Result<DeveloperManifest, Error> {
-    let manifest: DeveloperManifest = decode_versioned(bytes, FORMAT_VERSION)?;
+    let manifest: DeveloperManifest = decode_versioned(bytes, DEVELOPER_FORMAT_VERSION)?;
     manifest.validate()?;
     Ok(manifest)
 }
@@ -111,7 +112,7 @@ mod tests {
     fn example() -> DeveloperManifest {
         DeveloperManifest {
             schema: Some(DEVELOPER_SCHEMA_URL.to_string()),
-            format_version: FORMAT_VERSION,
+            format_version: DEVELOPER_FORMAT_VERSION,
             name: "example.xila.weather".to_string(),
             version: "1.0.0".to_string(),
             target: "wasm32-wasip1".to_string(),

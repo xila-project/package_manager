@@ -9,7 +9,7 @@ pub use stream::{FileChunk, StreamError, StreamingVerifier, extract_streaming, i
 use tar_no_std::{BLOCKSIZE, PosixHeader, TarArchiveRef, TypeFlag};
 use xila_package_bundle::{verify_bytes, verify_signature};
 use xila_package_manifest::{MANIFEST_PATH, Manifest, SIGNATURE_PATH};
-use xila_package_verification::PublicKey;
+use xila_package_verification::{Suite, SuitePublicKey};
 
 /// Reasons a TAR archive, manifest or supplied signature was rejected.
 #[derive(Debug, PartialEq, Eq)]
@@ -20,6 +20,7 @@ pub enum Error {
     UnsupportedManifestVersion,
     MissingSignature,
     InvalidSignature,
+    UnsupportedSuite,
     InvalidDigest,
 }
 
@@ -29,6 +30,20 @@ impl Error {
             xila_package_manifest::Error::UnsupportedVersion => Self::UnsupportedManifestVersion,
             _ => Self::InvalidManifest,
         }
+    }
+}
+
+fn signature_encoding_error(error: xila_package_verification::Error) -> Error {
+    match error {
+        xila_package_verification::Error::UnsupportedSuite => Error::UnsupportedSuite,
+        _ => Error::InvalidSignature,
+    }
+}
+
+fn bundle_signature_error(error: xila_package_bundle::Error) -> Error {
+    match error {
+        xila_package_bundle::Error::UnsupportedSuite => Error::UnsupportedSuite,
+        _ => Error::InvalidSignature,
     }
 }
 
@@ -42,7 +57,7 @@ fn require_ordinary_file(header: &PosixHeader) -> Result<(), Error> {
     }
 }
 
-fn inspect_internal(bytes: &[u8], trusted: Option<&PublicKey>) -> Result<Manifest, Error> {
+fn inspect_internal(bytes: &[u8], trusted: Option<&SuitePublicKey>) -> Result<Manifest, Error> {
     let tar = TarArchiveRef::new(bytes).map_err(|_| Error::InvalidArchive)?;
     let mut end_of_entries = 0;
     for (index, header) in tar.headers() {
@@ -86,18 +101,16 @@ fn inspect_internal(bytes: &[u8], trusted: Option<&PublicKey>) -> Result<Manifes
             == SIGNATURE_PATH
     {
         let bytes = candidate.data();
-        if bytes.len() != 64 {
-            return Err(Error::InvalidSignature);
-        }
-        let mut sig = [0u8; 64];
-        sig.copy_from_slice(bytes);
-        signature = Some(sig);
+        Suite::from_signature(bytes).map_err(signature_encoding_error)?;
+        signature = Some(bytes);
         entry = entries.next();
     }
 
     if let Some(key) = trusted {
         let signature = signature.ok_or(Error::MissingSignature)?;
-        verify_signature(raw_manifest, &signature, key).map_err(|_| Error::InvalidSignature)?;
+        verify_signature(raw_manifest, signature, key).map_err(bundle_signature_error)?;
+        xila_package_manifest::require_canonical(&manifest, raw_manifest)
+            .map_err(Error::from_manifest)?;
     }
 
     for declared in &manifest.files {
@@ -122,9 +135,9 @@ pub fn inspect_unsigned(bytes: &[u8]) -> Result<Manifest, Error> {
     inspect_internal(bytes, None)
 }
 
-/// Authenticate the exact manifest bytes with an externally trusted Ed25519
+/// Authenticate the exact manifest bytes with an externally trusted
 /// public key, then verify all archive payloads against the signed inventory.
-pub fn verify_signed(bytes: &[u8], key: &PublicKey) -> Result<Manifest, Error> {
+pub fn verify_signed(bytes: &[u8], key: &SuitePublicKey) -> Result<Manifest, Error> {
     inspect_internal(bytes, Some(key))
 }
 

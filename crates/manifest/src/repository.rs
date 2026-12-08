@@ -11,14 +11,14 @@ use alloc::{string::String, vec::Vec};
 use miniserde::{Deserialize, Serialize};
 
 use crate::{
-    Error, MAX_MANIFEST_BYTES, PackageKey, metadata::is_https_url, public_key::decode_key,
+    Error, MAX_MANIFEST_BYTES, PackageKey, metadata::is_https_url, public_key::decode_public_key,
     registry::valid_key_identifier, trust::valid_digest,
 };
 
 pub const REPOSITORY_SCHEMA_URL: &str = "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/repository.schema.json";
 pub const ORIGIN_SCHEMA_URL: &str = "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/package-origin.schema.json";
-pub const REPOSITORY_FORMAT_VERSION: u32 = 1;
-pub const ORIGIN_FORMAT_VERSION: u32 = 2;
+pub const REPOSITORY_FORMAT_VERSION: u32 = 2;
+pub const ORIGIN_FORMAT_VERSION: u32 = 3;
 
 /// One configured registry.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -30,7 +30,7 @@ pub struct Repository {
     pub name: String,
     /// HTTPS base URL without a trailing slash, e.g. `https://registry.xila.dev`.
     pub url: String,
-    /// Root key trusted for this repository (canonical base64).
+    /// Root key trusted for this repository (suite-tagged Base64).
     pub root_key: String,
     /// Highest `root.json` version accepted (0 before the first sync).
     pub root_version: u64,
@@ -67,15 +67,16 @@ impl Repository {
         if !valid_key_identifier(&self.name)
             || !is_https_url(&self.url)
             || self.url.ends_with('/')
-            || decode_key(&self.root_key).is_none()
+            || decode_public_key(&self.root_key)
+                .is_none_or(|key| !crate::SuitePolicy::Ed25519OrHybrid.allows(key.suite()))
         {
             return Err(Error::InvalidRepository);
         }
         Ok(())
     }
 
-    pub fn root_key_bytes(&self) -> Result<[u8; 32], Error> {
-        decode_key(&self.root_key).ok_or(Error::InvalidRepository)
+    pub fn root_key_bytes(&self) -> Result<crate::SuitePublicKey, Error> {
+        decode_public_key(&self.root_key).ok_or(Error::InvalidRepository)
     }
 
     /// Absolute URL of a registry-relative `path`.
@@ -305,7 +306,7 @@ mod tests {
     use crate::{INDEX_FORMAT_VERSION, INDEX_SCHEMA_URL, Index, IndexFile};
     use alloc::vec;
 
-    const KEY: &str = "AJEDFQ2MPtUO0vu/BnC7xX5Ag8sBuq6DF5+ShKfCQgU=";
+    const KEY: &str = "ed25519:AJEDFQ2MPtUO0vu/BnC7xX5Ag8sBuq6DF5+ShKfCQgU=";
 
     #[test]
     fn repository_round_trips_and_validates() {
@@ -339,7 +340,9 @@ mod tests {
             name: "dev.xila.clock".into(),
             version: "0.1.0".into(),
             archive_sha256: "a".repeat(64),
-            package_key: Some(crate::PackageKey::new(1, &[42; 32]).unwrap()),
+            package_key: Some(
+                crate::PackageKey::new(1, &crate::SuitePublicKey::from_ed25519(&[42; 32])).unwrap(),
+            ),
         };
         assert_eq!(
             decode_origin(encode_origin(&origin).unwrap().as_bytes()).unwrap(),
@@ -364,7 +367,9 @@ mod tests {
             package_key: None,
         };
         assert_eq!(origin.validate(), Err(Error::InvalidPackageKey));
-        origin.package_key = Some(crate::PackageKey::new(1, &[42; 32]).unwrap());
+        origin.package_key = Some(
+            crate::PackageKey::new(1, &crate::SuitePublicKey::from_ed25519(&[42; 32])).unwrap(),
+        );
         assert_eq!(origin.validate(), Ok(()));
     }
 

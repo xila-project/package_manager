@@ -26,7 +26,7 @@
       ]
     },
     "format_version": {
-      "const": 1
+      "const": 2
     },
     "name": {
       "type": "string",
@@ -43,8 +43,8 @@
     },
     "root_key": {
       "type": "string",
-      "pattern": "^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$",
-      "description": "Trusted root key, canonical base64."
+      "pattern": "^(?:ed25519:[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=|ed25519\\+slh-dsa-sha2-128s:[A-Za-z0-9+/]{85}[AQgw]==)$(?![\\s\\S])",
+      "description": "Suite name, colon and canonical Base64 key payload."
     },
     "root_version": {
       "type": "integer",

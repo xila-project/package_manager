@@ -122,10 +122,9 @@ entry of its `releases` output.
 
 **Security and format status:** By default, CI packages are unsigned.
 On trusted `main` pushes, `sign-artifact: true` (and `publish-release: true`) requires the caller
-to pass the `XILA_DEV_SIGNING_SEED_B64` Actions secret (base64 of a 32-byte
-Ed25519 private seed). It signs the canonical manifest, verifies the package,
+to pass the `XILA_DEV_SIGNING_SEED_B64` Actions secret (Base64 of the tagged private seed file). It signs the canonical manifest, verifies the package,
 and publishes the signed archive together with its SHA-256 checksum and
-raw 32-byte public key. The **same public key** is stable across builds until
+suite-tagged public key. The **same public key** is stable across builds until
 that secret is rotated. The Actions artifact contains:
 
 - `<name>-<version>-<target>.xpk`
@@ -134,7 +133,7 @@ that secret is rotated. The Actions artifact contains:
 
 Verify locally with `xila-package verify archive.xpk archive.xpk.pub`.
 Generate a key with `xila-package key generate` for each release package.
-Store the base64-encoded 32-byte private seed as `XILA_DEV_SIGNING_SEED_B64`
+Store the Base64-encoded tagged seed file as `XILA_DEV_SIGNING_SEED_B64`
 in the repository that calls the workflow. Forward the secret explicitly.
 Pull request artifacts remain unsigned. Devices obtain the package public key
 from the signed registry entry and check it against their installed key on an

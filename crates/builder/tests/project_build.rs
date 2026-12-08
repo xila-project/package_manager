@@ -96,8 +96,7 @@ fn cargo_builds_and_signs_the_declared_artifact_and_shortcuts() {
 
     let archive = default_archive(&project);
     let key = fs::read(directory.path().join("public.key")).unwrap();
-    let key = xila_package_verification::PublicKey::from_bytes(key.as_slice().try_into().unwrap())
-        .unwrap();
+    let key = xila_package_verification::SuitePublicKey::from_bytes(&key).unwrap();
     let manifest = xila_package_reader::verify_signed(&archive, &key).unwrap();
     assert_eq!(manifest.target, target);
     assert_eq!(manifest.name, "example.xila.greeting");

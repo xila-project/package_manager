@@ -6,14 +6,14 @@ use libfuzzer_sys::fuzz_target;
 use xila_package_reader::{
     StreamingVerifier, extract_streaming, inspect_streaming, inspect_unsigned, verify_signed,
 };
-use xila_package_verification::PublicKey;
+use xila_package_verification::SuitePublicKey;
 
 // A valid trusted key used by the signed-reader paths of this target.
-fn trusted_key() -> &'static PublicKey {
-    static KEY: OnceLock<PublicKey> = OnceLock::new();
+fn trusted_key() -> &'static SuitePublicKey {
+    static KEY: OnceLock<SuitePublicKey> = OnceLock::new();
     KEY.get_or_init(|| {
         let signing = ed25519_dalek::SigningKey::from_bytes(&[7_u8; 32]);
-        PublicKey::from_bytes(&signing.verifying_key().to_bytes()).unwrap()
+        SuitePublicKey::from_ed25519(&signing.verifying_key().to_bytes())
     })
 }
 

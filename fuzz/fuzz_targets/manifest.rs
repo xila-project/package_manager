@@ -17,11 +17,7 @@ fuzz_target!(|data: &[u8]| {
         }
         // Building the signed message from the exact stored bytes never
         // fails on input that decoded successfully.
-        let mut buffer =
-            vec![0_u8; manifest::SIGNED_DOMAIN.len() + 4 + manifest::MAX_MANIFEST_BYTES];
-        assert!(
-            manifest::signed_message_into(data, &mut buffer).is_ok(),
-            "signed message construction failed on a decoded manifest"
-        );
+        let key = manifest::SuitePublicKey::from_ed25519(&[42; 32]);
+        assert!(key.document(manifest::SIGNED_DOMAIN, data).is_ok());
     }
 });

@@ -7,7 +7,7 @@ use ed25519_dalek::{Signer, SigningKey};
 use xila_package_bundle::{FileHasher, signing_message};
 use xila_package_manifest::{FORMAT_VERSION, MAX_FILES, Manifest, SCHEMA_URL, XilaVersion};
 use xila_package_reader::{Error, StreamingVerifier};
-use xila_package_verification::PublicKey;
+use xila_package_verification::SuitePublicKey;
 use xila_package_writer::{SourceFile, write_package};
 
 thread_local! {
@@ -93,7 +93,7 @@ fn live_bytes() -> usize {
     LIVE_BYTES.with(|live| live.get().max(0) as usize)
 }
 
-fn large_manifest_archive(sign: bool) -> (Vec<u8>, PublicKey, usize, usize) {
+fn large_manifest_archive(sign: bool) -> (Vec<u8>, SuitePublicKey, usize, usize) {
     let payload_bytes = vec![0x5a_u8; 4096];
     let mut paths = Vec::with_capacity(MAX_FILES);
     let mut files = Vec::with_capacity(MAX_FILES);
@@ -125,12 +125,17 @@ fn large_manifest_archive(sign: bool) -> (Vec<u8>, PublicKey, usize, usize) {
     };
 
     let private = SigningKey::from_bytes(&[9_u8; 32]);
-    let public = PublicKey::from_bytes(&private.verifying_key().to_bytes()).unwrap();
+    let public =
+        xila_package_manifest::SuitePublicKey::from_ed25519(&private.verifying_key().to_bytes());
     let json = xila_package_manifest::encode(&manifest).unwrap();
     let manifest_length = json.len();
-    let signature = private
-        .sign(&signing_message(json.as_bytes()).unwrap())
-        .to_bytes();
+    let signature = [
+        &[1][..],
+        &private
+            .sign(&signing_message(json.as_bytes(), &public).unwrap())
+            .to_bytes(),
+    ]
+    .concat();
 
     let sources: Vec<SourceFile<'_>> = paths
         .iter()
@@ -145,7 +150,7 @@ fn large_manifest_archive(sign: bool) -> (Vec<u8>, PublicKey, usize, usize) {
         &mut archive,
         &manifest,
         &sources,
-        sign.then_some(&signature),
+        sign.then_some(signature.as_slice()),
     )
     .unwrap();
 
@@ -158,7 +163,7 @@ fn large_manifest_archive(sign: bool) -> (Vec<u8>, PublicKey, usize, usize) {
 
 fn measure_streaming(
     archive: &[u8],
-    trusted: Option<&PublicKey>,
+    trusted: Option<&SuitePublicKey>,
     first_payload_block: usize,
 ) -> (HeapMeasurement, Manifest) {
     LIVE_BYTES.with(|live| live.set(0));
@@ -231,7 +236,7 @@ fn streaming_verifier_releases_signed_manifest_buffer_during_payload_phase() {
     // Confirm invalid signature fails and poisons the verifier.
     let mut tampered = archive.clone();
     // Flip a byte in the signature block (immediately before first_payload_block).
-    tampered[(first_payload_block - 1) * 512] ^= 1;
+    tampered[(first_payload_block - 1) * 512 + 1] ^= 1;
     let mut verifier = StreamingVerifier::new(Some(&public));
     let mut error = None;
     for chunk in tampered.as_chunks::<512>().0 {

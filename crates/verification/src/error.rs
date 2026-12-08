@@ -1,5 +1,7 @@
 use core::fmt;
 
+use crate::Suite;
+
 /// Verification failures never authorize activation or execution.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
@@ -14,10 +16,16 @@ pub enum Error {
     InvalidState,
     /// The public-key encoding is invalid or disallowed.
     InvalidPublicKey,
+    /// A tagged public key contains an invalid component for this suite.
+    InvalidSuitePublicKey(Suite),
     /// An encoded key or signature has the wrong number of bytes.
     InvalidEncodingLength,
-    /// Strict Ed25519 verification rejected the signature.
+    /// The signature failed verification under its suite.
     InvalidSignature,
+    /// The suite identifier is unknown, reserved or disabled in this build.
+    UnsupportedSuite,
+    /// The public key and signature identify different suites.
+    SuiteMismatch,
 }
 
 pub type Result<T> = core::result::Result<T, Error>;
@@ -25,13 +33,18 @@ pub type Result<T> = core::result::Result<T, Error>;
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::MessageTooLong => "SHA-256 message length limit exceeded",
+            Self::MessageTooLong => "message length limit exceeded",
             Self::LengthMismatch => "content length mismatch",
             Self::DigestMismatch => "SHA-256 digest mismatch",
             Self::InvalidState => "verification stream previously failed",
-            Self::InvalidPublicKey => "invalid Ed25519 public key",
+            Self::InvalidPublicKey => "invalid public key",
+            Self::InvalidSuitePublicKey(suite) => {
+                return write!(f, "invalid {} public key", suite.name());
+            }
             Self::InvalidEncodingLength => "invalid key or signature encoding length",
-            Self::InvalidSignature => "invalid Ed25519 signature",
+            Self::InvalidSignature => "invalid signature",
+            Self::UnsupportedSuite => "unsupported signature suite",
+            Self::SuiteMismatch => "key and signature suites differ",
         })
     }
 }

@@ -17,8 +17,8 @@ pub mod trust;
 mod xila_version;
 use alloc::{string::String, vec::Vec};
 pub use developer::{
-    DEVELOPER_MANIFEST_FILENAME, DEVELOPER_SCHEMA_URL, DeveloperManifest, decode_developer,
-    encode_developer,
+    DEVELOPER_FORMAT_VERSION, DEVELOPER_MANIFEST_FILENAME, DEVELOPER_SCHEMA_URL, DeveloperManifest,
+    decode_developer, encode_developer,
 };
 pub use metadata::Metadata;
 use miniserde::{Deserialize, Serialize};
@@ -26,7 +26,7 @@ pub use namespace::{
     NAMESPACE_FORMAT_VERSION, NAMESPACE_SCHEMA_URL, Namespace, NamespaceOwner, decode_namespace,
     encode_namespace, identifier_namespace, valid_identifier, valid_namespace,
 };
-pub use public_key::encode_public_key;
+pub use public_key::{Suite, SuitePublicKey, decode_public_key, encode_public_key};
 pub use registry::{
     Archive, REGISTRY_ENTRY_SCHEMA_URL, REGISTRY_FORMAT_VERSION, RegistryEntry,
     decode_registry_entry, encode_registry_entry,
@@ -43,8 +43,8 @@ pub use rotation::{
 pub use trust::{
     ENTRY_DOMAIN, INDEX_DOMAIN, INDEX_FORMAT_VERSION, INDEX_PATH, INDEX_SCHEMA_URL, Index,
     IndexFile, MAX_INDEX_BYTES, NamedKey, ROOT_DOMAIN, ROOT_PATH, ROOT_SCHEMA_URL, Root,
-    SIGNATURE_SUFFIX, TRUST_FORMAT_VERSION, decode_index, decode_root, encode_index, encode_root,
-    signed_message,
+    SIGNATURE_SUFFIX, SuitePolicy, TRUST_FORMAT_VERSION, decode_index, decode_root, encode_index,
+    encode_root, signed_message,
 };
 
 pub use target::target_compatible;
@@ -56,7 +56,7 @@ pub use transaction::{
 pub use xila_version::{InvalidXilaVersion, XilaVersion, compatible};
 
 /// Current experimental manifest format version.
-pub const FORMAT_VERSION: u32 = 3;
+pub const FORMAT_VERSION: u32 = 4;
 /// Editor-facing JSON Schema hosted in the package-manager repository.
 /// This is a tooling hint, never a package trust anchor.
 pub const SCHEMA_URL: &str = "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/package-manifest.schema.json";
@@ -66,7 +66,7 @@ pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 pub const MAX_FILES: usize = 128;
 /// Required first TAR entry holding the JSON manifest.
 pub const MANIFEST_PATH: &str = ".xila/manifest.json";
-/// Optional detached 64-byte Ed25519 signature archive entry.
+/// Optional suite-tagged detached signature archive entry.
 pub const SIGNATURE_PATH: &str = ".xila/manifest.sig";
 /// Bundle directory holding executables, mirroring Xila's
 /// `/applications/executables`. A bundle is the extracted archive itself:
@@ -77,13 +77,14 @@ pub const SHORTCUTS_DIRECTORY: &str = "shortcuts";
 /// Maximum size in bytes of one shortcut descriptor.
 pub const MAX_SHORTCUT_BYTES: u64 = 2048;
 /// Domain separator proposed for signing exact manifest bytes.
-pub const SIGNED_DOMAIN: &[u8] = b"XILA-PACKAGE-MANIFEST-V1\0";
+pub const SIGNED_DOMAIN: &[u8] = b"XILA-PACKAGE-MANIFEST-V2\0";
 
 /// Reasons a package manifest or path is rejected.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     TooLarge,
     InvalidJson,
+    NoncanonicalDocument,
     UnsupportedVersion,
     InvalidIdentifier,
     InvalidPath,
@@ -321,6 +322,54 @@ pub fn validate(manifest: &Manifest) -> Result<(), Error> {
     Ok(())
 }
 
+/// Compare canonical JSON a field at a time to avoid a second document buffer.
+pub fn require_canonical(value: &impl Serialize, bytes: &[u8]) -> Result<(), Error> {
+    fn consume(bytes: &mut &[u8], expected: &[u8]) -> Result<(), Error> {
+        *bytes = bytes
+            .strip_prefix(expected)
+            .ok_or(Error::NoncanonicalDocument)?;
+        Ok(())
+    }
+
+    fn compare(value: &dyn Serialize, bytes: &mut &[u8]) -> Result<(), Error> {
+        use miniserde::ser::Fragment;
+
+        match value.begin() {
+            Fragment::Map(mut map) => {
+                consume(bytes, b"{")?;
+                let mut separator: &[u8] = b"";
+                while let Some((key, value)) = map.next() {
+                    consume(bytes, separator)?;
+                    consume(bytes, miniserde::json::to_string(key.as_ref()).as_bytes())?;
+                    consume(bytes, b":")?;
+                    compare(value, bytes)?;
+                    separator = b",";
+                }
+                consume(bytes, b"}")
+            }
+            Fragment::Seq(mut sequence) => {
+                consume(bytes, b"[")?;
+                let mut separator: &[u8] = b"";
+                while let Some(value) = sequence.next() {
+                    consume(bytes, separator)?;
+                    compare(value, bytes)?;
+                    separator = b",";
+                }
+                consume(bytes, b"]")
+            }
+            _ => consume(bytes, miniserde::json::to_string(value).as_bytes()),
+        }
+    }
+
+    let mut remaining = bytes;
+    compare(value, &mut remaining)?;
+    if remaining.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::NoncanonicalDocument)
+    }
+}
+
 /// Parse bounded Miniserde JSON using `alloc`, then validate its structure.
 pub fn decode(bytes: &[u8]) -> Result<Manifest, Error> {
     let value = decode_versioned(bytes, FORMAT_VERSION)?;
@@ -399,23 +448,6 @@ pub fn encode(value: &Manifest) -> Result<String, Error> {
         return Err(Error::TooLarge);
     }
     Ok(json)
-}
-
-/// Prepare the signature message from the exact stored manifest bytes,
-/// without reserializing the JSON or allocating internally.
-pub fn signed_message_into<'a>(bytes: &[u8], output: &'a mut [u8]) -> Result<&'a [u8], Error> {
-    if bytes.len() > MAX_MANIFEST_BYTES {
-        return Err(Error::TooLarge);
-    }
-    let prefix = SIGNED_DOMAIN.len();
-    let len = prefix + 4 + bytes.len();
-    if output.len() < len {
-        return Err(Error::TooLarge);
-    }
-    output[..prefix].copy_from_slice(SIGNED_DOMAIN);
-    output[prefix..prefix + 4].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
-    output[prefix + 4..len].copy_from_slice(bytes);
-    Ok(&output[..len])
 }
 
 #[cfg(test)]
@@ -562,11 +594,11 @@ mod tests {
     #[test]
     fn reject_large_input_and_validate_signed_message() {
         let json = encode(&example()).unwrap();
-        let mut bytes = vec![0; SIGNED_DOMAIN.len() + 4 + json.len()];
-        let message = signed_message_into(json.as_bytes(), &mut bytes).unwrap();
+        let key = SuitePublicKey::from_ed25519(&[42; 32]);
+        let message = signed_message(SIGNED_DOMAIN, &key, json.as_bytes()).unwrap();
         assert!(message.starts_with(SIGNED_DOMAIN));
         assert_eq!(
-            &message[SIGNED_DOMAIN.len()..SIGNED_DOMAIN.len() + 4],
+            &message[SIGNED_DOMAIN.len() + 33..SIGNED_DOMAIN.len() + 37],
             &(json.len() as u32).to_le_bytes()
         );
         assert_eq!(

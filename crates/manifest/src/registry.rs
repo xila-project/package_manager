@@ -17,7 +17,7 @@ use crate::{
 /// Editor-facing JSON Schema; a tooling hint, never a trust anchor.
 pub const REGISTRY_ENTRY_SCHEMA_URL: &str = "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/registry-entry.schema.json";
 /// Current experimental registry entry format version.
-pub const REGISTRY_FORMAT_VERSION: u32 = 4;
+pub const REGISTRY_FORMAT_VERSION: u32 = 5;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Archive {
@@ -173,7 +173,7 @@ mod tests {
     }
 
     fn package_key() -> PackageKey {
-        PackageKey::new(1, &[42; 32]).unwrap()
+        PackageKey::new(1, &crate::SuitePublicKey::from_ed25519(&[42; 32])).unwrap()
     }
 
     fn archive() -> Archive {

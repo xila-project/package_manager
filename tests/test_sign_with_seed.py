@@ -1,86 +1,70 @@
-"""A fixed CI seed signs valid packages without exposing private key material."""
+"""Check how the signing step passes a disposable secret to the builder."""
+
 import base64
+import os
 from pathlib import Path
+import stat
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from tools.sign_with_seed import ED25519_SPKI_PREFIX, decode_seed, sign
+from tools.sign_with_seed import SEED_VARIABLE, decode_seed, sign
 
 
 class DevSigningTests(unittest.TestCase):
-    def test_stable_public_key_and_valid_signature(self):
-        seed_b64 = base64.b64encode(bytes(range(32))).decode("ascii")
+    def test_seed_file_is_private_and_removed(self):
+        seed = b"XILA-SEED-V1\0\x01" + bytes(range(32))
+        encoded = base64.b64encode(seed).decode("ascii")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            message = root / "signing-payload"
-            message.write_bytes(b"Xila canonical signing payload")
-            signatures = []
-            public_keys = []
-
-            for index in range(2):
-                signature = root / f"signature-{index}"
-                public = root / f"public-{index}.pub"
-                sign(message, signature, public, seed_b64=seed_b64)
-                self.assertEqual(signature.stat().st_size, 64)
-                self.assertEqual(public.stat().st_size, 32)
-                signatures.append(signature.read_bytes())
-                public_keys.append(public.read_bytes())
-                public_der = root / f"public-{index}.der"
-                public_der.write_bytes(ED25519_SPKI_PREFIX + public.read_bytes())
-                verified = subprocess.run(
-                    ["openssl", "pkeyutl", "-verify", "-rawin", "-pubin",
-                     "-keyform", "DER", "-inkey", str(public_der),
-                     "-sigfile", str(signature), "-in", str(message)],
-                    capture_output=True, text=True,
-                )
-                self.assertEqual(verified.returncode, 0, verified.stderr)
-
-            self.assertEqual(public_keys[0], public_keys[1])
-            self.assertEqual(signatures[0], signatures[1])
-            self.assertEqual(sorted(root.glob("*.der")), sorted(root.glob("public-*.der")))
-            message.write_bytes(b"tampered")
-            tampered = subprocess.run(
-                ["openssl", "pkeyutl", "-verify", "-rawin", "-pubin",
-                 "-keyform", "DER", "-inkey", str(root / "public-0.der"),
-                 "-sigfile", str(root / "signature-0"), "-in", str(message)],
-                capture_output=True,
-            )
-            self.assertNotEqual(tampered.returncode, 0)
-
-    def test_invalid_or_missing_secret_is_rejected(self):
-        for value in ("", "invalid@base64", "YQ==", base64.b64encode(b"x" * 64).decode()):
-            with self.subTest(value=value[:10]), self.assertRaises(ValueError):
-                decode_seed(value)
-
-    def test_refuse_overwrite_or_missing_payload(self):
-        seed_b64 = base64.b64encode(bytes(range(32))).decode("ascii")
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            message = root / "payload"
-            message.write_bytes(b"test")
+            builder = root / "xila-package"
+            manifest = root / "manifest"
             signature = root / "signature"
             public = root / "public"
-            sign(message, signature, public, seed_b64=seed_b64)
-            with self.assertRaises(ValueError):
-                sign(message, signature, public, seed_b64=seed_b64)
-            with self.assertRaises(ValueError):
-                sign(root / "missing", root / "other-sig", root / "other-pub",
-                     seed_b64=seed_b64)
+            manifest.touch()
+            calls = []
 
-    def test_different_seed_produces_different_key(self):
+            def run(arguments, *, check, env):
+                private = arguments[-2]
+                self.assertEqual(private.read_bytes(), seed)
+                self.assertEqual(stat.S_IMODE(private.stat().st_mode), 0o600)
+                self.assertNotIn(SEED_VARIABLE, env)
+                self.assertTrue(check)
+                calls.append(arguments)
+                arguments[-1].touch(exist_ok=False)
+
+            with patch.dict(os.environ, {SEED_VARIABLE: encoded}), patch(
+                "tools.sign_with_seed.subprocess.run", side_effect=run
+            ):
+                sign(builder, manifest, signature, public, seed_b64=encoded)
+                with self.assertRaises(ValueError):
+                    sign(builder, manifest, signature, public, seed_b64=encoded)
+            self.assertEqual([call[1:3] for call in calls], [
+                ["key", "public"], ["manifest", "sign"]
+            ])
+            self.assertFalse(calls[0][-2].exists())
+
+    def test_failed_signing_removes_public_key(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            payload = root / "payload"
-            payload.write_bytes(b"test")
-            keys = []
-            for i in range(2):
-                public = root / f"public-{i}"
-                sign(payload, root / f"signature-{i}", public,
-                     seed_b64=base64.b64encode(bytes([i + 1]) * 32).decode())
-                keys.append(public.read_bytes())
-            self.assertNotEqual(keys[0], keys[1])
+            manifest = root / "manifest"
+            manifest.touch()
+            public = root / "public"
 
+            def run(arguments, **_):
+                if arguments[1] == "key":
+                    public.touch(exist_ok=False)
+                else:
+                    raise subprocess.CalledProcessError(1, arguments)
 
-if __name__ == "__main__":
-    unittest.main()
+            with patch("tools.sign_with_seed.subprocess.run", side_effect=run):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    sign(root / "builder", manifest, root / "signature", public,
+                         seed_b64=base64.b64encode(b"fixture").decode("ascii"))
+            self.assertFalse(public.exists())
+
+    def test_invalid_or_missing_secret_is_rejected(self):
+        for value in ("", "invalid@base64"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                decode_seed(value)

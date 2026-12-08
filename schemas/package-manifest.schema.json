@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/package-manifest.schema.json",
-  "title": "Xila package manifest (experimental version 3)",
+  "title": "Xila package manifest (experimental version 4)",
   "description": "Authoring and structural validation for the experimental .xpk manifest. Validation is not a substitute for SHA-256, publisher trust, application reference resolution, or installation policy.",
   "type": "object",
   "additionalProperties": false,
@@ -27,7 +27,7 @@
       ]
     },
     "format_version": {
-      "const": 3,
+      "const": 4,
       "description": "Experimental wire format version 3. Breaking changes may occur before the format is frozen."
     },
     "name": {

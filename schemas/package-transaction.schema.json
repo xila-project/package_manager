@@ -27,7 +27,7 @@
       ]
     },
     "format_version": {
-      "const": 2
+      "const": 3
     },
     "operation": {
       "enum": [

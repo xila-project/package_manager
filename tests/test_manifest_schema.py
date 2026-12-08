@@ -26,7 +26,7 @@ class ManifestSchemaTests(unittest.TestCase):
 
     def test_standalone_executable_package(self):
         VALIDATOR.validate(FIXTURE)
-        self.assertEqual(FIXTURE["format_version"], 3)
+        self.assertEqual(FIXTURE["format_version"], 4)
         package = copy.deepcopy(FIXTURE)
         package["$schema"] = None
         VALIDATOR.validate(package)

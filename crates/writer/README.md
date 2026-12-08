@@ -1,7 +1,7 @@
 # xila-package-writer
 
 Deterministic **host-only** USTAR archive builder. It embeds the versioned
-Miniserde JSON manifest first, an optional detached Ed25519 signature
+Miniserde JSON manifest first, an optional suite-tagged detached signature
 second, and the declared regular-file payloads in manifest order.
 File sizes and SHA-256 hashes are checked before writing.
 

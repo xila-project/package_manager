@@ -1,17 +1,18 @@
 [package]
 name = "xila-package-verification"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Allocation-free SHA-256 and strict Ed25519 verification primitives"
+description = "Allocation-free SHA-256 and tagged signature verification primitives"
 
 [features]
 default = ["sha256"]
 sha256 = ["dep:sha2", "dep:subtle"]
 # `hazmat` only exposes Dalek's incremental verifier; it adds no dependency.
 ed25519 = ["dep:ed25519-dalek", "ed25519-dalek/hazmat", "dep:curve25519-dalek"]
+slh-dsa-sha2-128s = ["ed25519", "dep:slh-dsa"]
 
 [dependencies]
 sha2 = { version = "0.11", default-features = false, optional = true }
@@ -20,6 +21,7 @@ ed25519-dalek = { version = "3.0", default-features = false, optional = true }
 # Already used by ed25519-dalek; needed to apply its strict signature checks
 # to the incremental verifier.
 curve25519-dalek = { version = "5.0", default-features = false, optional = true }
+slh-dsa = { version = "=0.2.0", default-features = false, optional = true }
 
 [dev-dependencies]
 sha2 = { version = "0.11", default-features = false }

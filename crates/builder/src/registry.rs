@@ -3,7 +3,7 @@
 //! Entries are derived from the archive itself so the registry never restates
 //! (and can never contradict) the developer-signed manifest by hand.
 
-use ed25519_dalek::{Signer, SigningKey};
+use crate::key::read_public_key;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -13,16 +13,17 @@ use std::{
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
-use xila_package_manager::trust::{self, TrustedRoot};
+use xila_package_manager::trust::{self, PolicyFloor, TrustedRoot};
+use xila_package_manifest::SuitePolicy;
 use xila_package_manifest::{
     Archive, ENTRY_DOMAIN, INDEX_DOMAIN, INDEX_FORMAT_VERSION, INDEX_PATH, INDEX_SCHEMA_URL, Index,
     IndexFile, MAX_MANIFEST_BYTES, MAX_ROTATION_BYTES, NamedKey, PackageKey, ROOT_DOMAIN,
     ROOT_PATH, ROOT_SCHEMA_URL, ROTATION_DOMAIN, ROTATION_FORMAT_VERSION, ROTATION_SCHEMA_URL,
     RegistryEntry, Root, Rotation, SIGNATURE_SUFFIX, TRUST_FORMAT_VERSION, decode_namespace,
     decode_registry_entry, decode_rotation, encode_index, encode_public_key, encode_registry_entry,
-    encode_root, encode_rotation, signed_message,
+    encode_root, encode_rotation,
 };
-use xila_package_verification::PublicKey;
+use xila_package_verification::{MAX_SIGNATURE_BYTES, Suite, SuitePublicKey};
 
 use crate::{Result, invalid, manifest_error, package_verification_error};
 
@@ -57,8 +58,7 @@ pub fn entry(
     output: &Path,
 ) -> Result<()> {
     let bytes = fs::read(archive)?;
-    let raw_key = read_raw_public_key(public_key)?;
-    let key = PublicKey::from_bytes(&raw_key).map_err(|_| invalid("invalid Ed25519 public key"))?;
+    let key = read_public_key(public_key)?;
     let manifest =
         xila_package_reader::verify_signed(&bytes, &key).map_err(package_verification_error)?;
     let location = Archive {
@@ -66,7 +66,7 @@ pub fn entry(
         sha256: sha256_hex(&bytes),
         size: bytes.len() as u64,
     };
-    let pin = PackageKey::new(generation, &raw_key)
+    let pin = PackageKey::new(generation, &key)
         .map_err(|error| manifest_error("invalid package key", error))?;
     let entry = RegistryEntry::from_manifest(&manifest, pin, location)
         .map_err(|error| manifest_error("invalid registry entry", error))?;
@@ -175,16 +175,16 @@ impl RotationFile {
 
     fn from_bytes(path: &Path, bytes: Vec<u8>) -> Result<Self> {
         let signature_file = signature_path(path);
-        let signature = match read_bounded(&signature_file, 64) {
+        let signature = match read_bounded(&signature_file, MAX_SIGNATURE_BYTES) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Err(failure(&signature_file, "rotation signature is missing"));
             }
             result => result?,
         };
-        if signature.len() != 64 {
+        if Suite::from_signature(&signature).is_err() {
             return Err(failure(
                 &signature_file,
-                "rotation signature must be 64 bytes",
+                "invalid rotation signature encoding",
             ));
         }
         let record = decode_rotation(&bytes).map_err(|error| {
@@ -248,7 +248,7 @@ impl RegistryHistory {
         Ok(())
     }
 
-    fn verify(&self) -> Result<()> {
+    fn verify(&self, trusted: Option<&TrustedRoot>) -> Result<()> {
         let mut key_owners = BTreeMap::new();
         for (name, history) in &self.packages {
             let fail = |message: &str| invalid(&format!("{name}: {message}"));
@@ -277,6 +277,11 @@ impl RegistryHistory {
                 let public_key = key
                     .public_key_bytes()
                     .map_err(|error| manifest_error("invalid package key", error))?;
+                if let Some(trusted) = trusted {
+                    trusted
+                        .check_package_role(&public_key)
+                        .map_err(|error| fail(&error.to_string()))?;
+                }
                 if let Some(owner) = key_owners.insert(public_key, name) {
                     return Err(fail(&format!("package key already used by {owner}")).into());
                 }
@@ -375,7 +380,7 @@ pub fn check(root: &Path, archives: Option<&Path>, previous: Option<&Path>) -> R
     for path in &rotations {
         history.add_rotation(relative_path(root, path)?, RotationFile::read(path)?)?;
     }
-    history.verify()?;
+    history.verify(None)?;
     if let Some(previous) = previous {
         check_publication(root, previous, &history)?;
     }
@@ -409,7 +414,11 @@ fn check_publication(root: &Path, previous: &Path, history: &RegistryHistory) ->
             };
             if changed(limit, &old, &new)?
                 || (directory == "rotations"
-                    && changed(64, &signature_path(&old), &signature_path(&new))?)
+                    && changed(
+                        MAX_SIGNATURE_BYTES,
+                        &signature_path(&old),
+                        &signature_path(&new),
+                    )?)
             {
                 return Err(failure(&new, "published registry file changed"));
             }
@@ -444,19 +453,18 @@ pub fn rotate(
     output: &Path,
 ) -> Result<()> {
     let previous = crate::key::read_seed(previous_seed)?;
-    let raw_key = read_raw_public_key(new_public_key)?;
-    PublicKey::from_bytes(&raw_key).map_err(|_| invalid("invalid new Ed25519 public key"))?;
+    let raw_key = read_public_key(new_public_key)?;
     let rotation = Rotation {
         schema: Some(ROTATION_SCHEMA_URL.into()),
         format_version: ROTATION_FORMAT_VERSION,
         name: name.into(),
         generation,
-        previous_key: encode_public_key(&previous.verifying_key().to_bytes(), &mut [0; 44]).into(),
-        new_key: encode_public_key(&raw_key, &mut [0; 44]).into(),
+        previous_key: encode_public_key(&previous.public_key()),
+        new_key: encode_public_key(&raw_key),
     };
     let text =
         encode_rotation(&rotation).map_err(|error| manifest_error("invalid rotation", error))?;
-    let signature = sign_bytes(&previous, ROTATION_DOMAIN, text.as_bytes())?;
+    let signature = previous.sign_document(ROTATION_DOMAIN, text.as_bytes())?;
     write_new_file(output, text.as_bytes())?;
     if let Err(error) = write_new_file(&signature_path(output), &signature) {
         fs::remove_file(output)?;
@@ -492,12 +500,6 @@ pub fn check_rotation(root: &Path, previous: &Path, offered: &Path) -> Result<()
     Ok(())
 }
 
-fn read_raw_public_key(path: &Path) -> Result<[u8; 32]> {
-    Ok(read_bounded(path, 32)?
-        .try_into()
-        .map_err(|_| invalid("public key must be exactly 32 raw bytes"))?)
-}
-
 fn signature_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(SIGNATURE_SUFFIX);
@@ -517,11 +519,6 @@ pub(crate) fn write_new_file(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn sign_bytes(key: &SigningKey, domain: &[u8], bytes: &[u8]) -> Result<[u8; 64]> {
-    let message = signed_message(domain, bytes).map_err(|_| invalid("document too large"))?;
-    Ok(key.sign(&message).to_bytes())
-}
-
 fn now() -> Result<u64> {
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -539,36 +536,44 @@ pub fn root(
     repository_id: &str,
     version: u64,
     output: &Path,
+    package_policy: SuitePolicy,
 ) -> Result<()> {
     let root_key = crate::key::read_seed(root_seed)?;
+    let repository_key = read_public_key(repository_public_key)?;
+    let policy = |key: &SuitePublicKey| match key.suite() {
+        Suite::Ed25519 => Ok(SuitePolicy::Ed25519),
+        Suite::Ed25519SlhDsaSha2_128s => Ok(SuitePolicy::HybridRequired),
+        _ => Err(invalid("unsupported suite for a registry role")),
+    };
     let root = Root {
         schema: Some(ROOT_SCHEMA_URL.into()),
         format_version: TRUST_FORMAT_VERSION,
         version,
         root_keys: vec![NamedKey {
             id: root_id.into(),
-            public_key: encode_public_key(&root_key.verifying_key().to_bytes(), &mut [0; 44])
-                .into(),
+            public_key: encode_public_key(&root_key.public_key()),
         }],
+        root_policy: policy(&root_key.public_key())?,
         repository_keys: vec![NamedKey {
             id: repository_id.into(),
-            public_key: encode_public_key(
-                &read_raw_public_key(repository_public_key)?,
-                &mut [0; 44],
-            )
-            .into(),
+            public_key: encode_public_key(&repository_key),
         }],
+        repository_policy: policy(&repository_key)?,
+        package_policy,
     };
     let text = encode_root(&root).map_err(|_| {
         invalid("invalid root (version 0, bad identifier, or one key in both roles)")
     })?;
-    let signature = sign_bytes(&root_key, ROOT_DOMAIN, text.as_bytes())?;
+    let signature = root_key.sign_document(ROOT_DOMAIN, text.as_bytes())?;
     let signature_file = signature_path(output);
     if signature_file.exists() {
         return Err(invalid("root signature output already exists").into());
     }
     write_new_file(output, text.as_bytes())?;
-    write_new_file(&signature_file, &signature)?;
+    if let Err(error) = write_new_file(&signature_file, &signature) {
+        fs::remove_file(output)?;
+        return Err(error);
+    }
     Ok(())
 }
 
@@ -604,13 +609,22 @@ fn write_signed_site(
     version: Option<u64>,
     expires_in_days: u64,
 ) -> Result<()> {
-    let pinned = [read_raw_public_key(root_public_key)?];
+    let pinned = [read_public_key(root_public_key)?];
     let root_bytes = read_bounded(&registry.join(ROOT_PATH), MAX_MANIFEST_BYTES)?;
-    let root_signature = read_bounded(&signature_path(&registry.join(ROOT_PATH)), 64)?;
-    let trusted = TrustedRoot::bootstrap(&root_bytes, &root_signature, &pinned, 0)
-        .map_err(|error| invalid(&format!("{ROOT_PATH}: {error}")))?;
+    let root_signature = read_bounded(
+        &signature_path(&registry.join(ROOT_PATH)),
+        trust::signature_limit(pinned),
+    )?;
+    let trusted = TrustedRoot::bootstrap(
+        &root_bytes,
+        &root_signature,
+        &pinned,
+        0,
+        PolicyFloor::default(),
+    )
+    .map_err(|error| invalid(&format!("{ROOT_PATH}: {error}")))?;
     let key = crate::key::read_seed(repository_seed)?;
-    let public = key.verifying_key().to_bytes();
+    let public = key.public_key();
     if !trusted
         .root()
         .repository_keys
@@ -650,8 +664,8 @@ fn write_signed_site(
                         &manifest_error("invalid registry entry", error).to_string(),
                     )
                 })?;
+                let signature = key.sign_document(ENTRY_DOMAIN, &bytes)?;
                 catalog_entries.push((relative.to_owned(), entry));
-                let signature = sign_bytes(&key, ENTRY_DOMAIN, &bytes)?.to_vec();
                 (bytes, signature)
             };
             let destination = output.join(relative);
@@ -677,7 +691,7 @@ fn write_signed_site(
     write_new_file(&output.join(INDEX_PATH), index.as_bytes())?;
     write_new_file(
         &signature_path(&output.join(INDEX_PATH)),
-        &sign_bytes(&key, INDEX_DOMAIN, index.as_bytes())?,
+        &key.sign_document(INDEX_DOMAIN, index.as_bytes())?,
     )?;
     crate::catalog::write(output, version, &catalog_entries)?;
     verify_signed(output, root_public_key, Some(version))
@@ -818,7 +832,7 @@ pub fn init(
     println!("Created registry {}", registry.display());
     println!(
         "Root key {}",
-        trust::fingerprint(&read_raw_public_key(&root_public)?)
+        trust::fingerprint(&read_public_key(&root_public)?)
     );
     println!(
         "Private keys written to {} (keep them outside the registry):",
@@ -872,10 +886,10 @@ fn create_registry(
     let root_public = registry.join("root.pub");
     // Record a key pair only once it exists: a failed generate may leave a
     // pre-existing file untouched, and that file must not be removed.
-    crate::key::generate(&root_seed, &root_public)?;
+    crate::key::generate(&root_seed, &root_public, Suite::Ed25519)?;
     created.push(root_seed.clone());
     created.push(root_public.clone());
-    crate::key::generate(&repository_seed, &repository_public)?;
+    crate::key::generate(&repository_seed, &repository_public, Suite::Ed25519)?;
     created.push(repository_seed.clone());
     created.push(repository_public.clone());
     create_directories(&registry.join("rotations"), None, created)?;
@@ -893,6 +907,7 @@ fn create_registry(
         repository_id,
         1,
         &root_json,
+        SuitePolicy::Ed25519OrHybrid,
     )
 }
 
@@ -917,7 +932,7 @@ fn collect_site(root: &Path, directory: &Path, output: &mut Vec<String>) -> Resu
 
 /// Print `trust::fingerprint` of a raw public key file.
 pub fn fingerprint(public_key: &Path) -> Result<()> {
-    println!("{}", trust::fingerprint(&read_raw_public_key(public_key)?));
+    println!("{}", trust::fingerprint(&read_public_key(public_key)?));
     Ok(())
 }
 
@@ -925,18 +940,27 @@ pub fn fingerprint(public_key: &Path) -> Result<()> {
 /// rotation, package key continuity and the exact index file listing.
 pub fn verify_signed(site: &Path, root_public_key: &Path, now: Option<u64>) -> Result<()> {
     reject_legacy_layout(site)?;
-    let pinned = [read_raw_public_key(root_public_key)?];
-    let read_signed = |relative: &str, limit| -> Result<(Vec<u8>, Vec<u8>)> {
+    let pinned = [read_public_key(root_public_key)?];
+    let read_signed = |relative: &str, limit, signature_limit| -> Result<(Vec<u8>, Vec<u8>)> {
         let path = site.join(relative);
         Ok((
             read_bounded(&path, limit)?,
-            read_bounded(&signature_path(&path), 64)?,
+            read_bounded(&signature_path(&path), signature_limit)?,
         ))
     };
-    let (root, root_signature) = read_signed(ROOT_PATH, MAX_MANIFEST_BYTES)?;
-    let trusted = TrustedRoot::bootstrap(&root, &root_signature, &pinned, 0)
-        .map_err(|error| invalid(&format!("{ROOT_PATH}: {error}")))?;
-    let (index, index_signature) = read_signed(INDEX_PATH, xila_package_manifest::MAX_INDEX_BYTES)?;
+    let (root, root_signature) = read_signed(
+        ROOT_PATH,
+        MAX_MANIFEST_BYTES,
+        trust::signature_limit(pinned),
+    )?;
+    let trusted =
+        TrustedRoot::bootstrap(&root, &root_signature, &pinned, 0, PolicyFloor::default())
+            .map_err(|error| invalid(&format!("{ROOT_PATH}: {error}")))?;
+    let (index, index_signature) = read_signed(
+        INDEX_PATH,
+        xila_package_manifest::MAX_INDEX_BYTES,
+        trusted.repository_signature_limit(),
+    )?;
     let index = trusted
         .verify_index(&index, &index_signature, 0, now)
         .map_err(|error| invalid(&format!("{INDEX_PATH}: {error}")))?;
@@ -968,13 +992,17 @@ pub fn verify_signed(site: &Path, root_public_key: &Path, now: Option<u64>) -> R
             let rotation = RotationFile::from_bytes(&path, bytes)?;
             history.add_rotation(&file.path, rotation)?;
         } else {
-            let (bytes, signature) = read_signed(&file.path, MAX_MANIFEST_BYTES)?;
+            let (bytes, signature) = read_signed(
+                &file.path,
+                MAX_MANIFEST_BYTES,
+                trusted.repository_signature_limit(),
+            )?;
             trust::check_listed(&index, &file.path, &bytes).map_err(fail)?;
             let entry = trusted.verify_entry(&bytes, &signature).map_err(fail)?;
             history.add_entry(&file.path, entry)?;
         }
     }
-    history.verify()?;
+    history.verify(Some(&trusted))?;
     println!(
         "Verified signed registry: root v{} (root key {}), index v{} (expires {}), {} package entries and key rotations",
         trusted.version(),
@@ -1003,9 +1031,11 @@ mod tests {
             metadata: None,
             package_key: PackageKey::new(
                 1,
-                &ed25519_dalek::SigningKey::from_bytes(&[42; 32])
-                    .verifying_key()
-                    .to_bytes(),
+                &xila_package_manifest::SuitePublicKey::from_ed25519(
+                    &ed25519_dalek::SigningKey::from_bytes(&[42; 32])
+                        .verifying_key()
+                        .to_bytes(),
+                ),
             )
             .unwrap(),
             archive: Archive {
@@ -1032,8 +1062,13 @@ mod tests {
     fn new_keys() -> Keys {
         let directory = tempfile::tempdir().unwrap();
         let path = |name: &str| directory.path().join(name);
-        crate::key::generate(&path("root.seed"), &path("root.pub")).unwrap();
-        crate::key::generate(&path("repository.seed"), &path("repository.pub")).unwrap();
+        crate::key::generate(&path("root.seed"), &path("root.pub"), Suite::Ed25519).unwrap();
+        crate::key::generate(
+            &path("repository.seed"),
+            &path("repository.pub"),
+            Suite::Ed25519,
+        )
+        .unwrap();
         Keys {
             root_seed: path("root.seed"),
             root_public: path("root.pub"),
@@ -1056,6 +1091,7 @@ mod tests {
             "repository-test",
             1,
             &registry.join(ROOT_PATH),
+            SuitePolicy::Ed25519OrHybrid,
         )
         .unwrap();
         // Never overwrites.
@@ -1067,6 +1103,7 @@ mod tests {
                 "repository-test",
                 2,
                 &registry.join(ROOT_PATH),
+                SuitePolicy::Ed25519OrHybrid,
             )
             .is_err()
         );
@@ -1141,6 +1178,7 @@ mod tests {
             "repository-test",
             1,
             &registry.join(ROOT_PATH),
+            SuitePolicy::Ed25519OrHybrid,
         )
         .unwrap();
         for (root_public, seed) in [
@@ -1170,6 +1208,7 @@ mod tests {
                 "repository-test",
                 1,
                 &temp.path().join("other-root.json"),
+                SuitePolicy::Ed25519OrHybrid,
             )
             .is_err()
         );
@@ -1188,6 +1227,7 @@ mod tests {
             "repository-test",
             1,
             &registry.join(ROOT_PATH),
+            SuitePolicy::Ed25519OrHybrid,
         )
         .unwrap();
 
@@ -1224,6 +1264,7 @@ mod tests {
             "repository-test",
             1,
             &registry.join(ROOT_PATH),
+            SuitePolicy::Ed25519OrHybrid,
         )
         .unwrap();
 
@@ -1247,9 +1288,11 @@ mod tests {
                 metadata: None,
                 package_key: PackageKey::new(
                     1,
-                    &ed25519_dalek::SigningKey::from_bytes(&seed)
-                        .verifying_key()
-                        .to_bytes(),
+                    &xila_package_manifest::SuitePublicKey::from_ed25519(
+                        &ed25519_dalek::SigningKey::from_bytes(&seed)
+                            .verifying_key()
+                            .to_bytes(),
+                    ),
                 )
                 .unwrap(),
                 archive: Archive {

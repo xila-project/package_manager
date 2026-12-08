@@ -1,10 +1,10 @@
 # Registry trust model
 
-Each package has its own Ed25519 signing key. The repository key authenticates
+Each package has its own signing key. The repository key authenticates
 a registry entry that pins the package key for one identifier and version.
 The package key authenticates the manifest. The manifest authenticates each
 file by SHA-256.
-Registry entries use format 4. The root uses format 1 and the index uses format 2.
+Registry entries use format 5. The root uses format 2 and the index uses format 3.
 
 ## Keys and files
 
@@ -23,24 +23,30 @@ with directory separators. For example, the entry for
 
 | File | Format version | Signature domain |
 |---|---|---|
-| `root.json` | 1 | `XILA-REGISTRY-ROOT-V1\0` |
-| `index.json` | 2 | `XILA-REGISTRY-INDEX-V2\0` |
-| `packages/<identifier>/<version>.json` | 4 | `XILA-REGISTRY-ENTRY-V3\0` |
-| `rotations/<identifier>/<generation>.json` | 1 | `XILA-PACKAGE-KEY-ROTATION-V1\0` |
+| `root.json` | 2 | `XILA-REGISTRY-ROOT-V2\0` |
+| `index.json` | 3 | `XILA-REGISTRY-INDEX-V3\0` |
+| `packages/<identifier>/<version>.json` | 5 | `XILA-REGISTRY-ENTRY-V5\0` |
+| `rotations/<identifier>/<generation>.json` | 2 | `XILA-PACKAGE-KEY-ROTATION-V2\0` |
 
-Each detached `.sig` contains a raw 64-byte Ed25519 signature over the domain
-above, followed by the JSON length as a little-endian 32-bit integer, followed
-by the exact JSON bytes. The index lists each entry and rotation by path,
-SHA-256 and size, sorted by path. A rotation's detached signature comes from
-the previous package key and is copied to the published site.
+Each detached signature starts with the suite byte. Both hybrid signatures
+cover `domain || suite byte || public key payload || u32_le(document length) ||
+canonical JSON`. The index lists each entry and rotation by path, SHA-256 and
+size, sorted by path. The previous package key signs its rotation. The builder
+copies that signature to the published site.
+
+Root metadata specifies an allowed suite set for each role. A hybrid boot
+pin requires a hybrid root. A root update can advance each role from
+`ed25519` through `ed25519-or-hybrid` to `hybrid-required`. The previous root
+authorizes the update. A package that uses the hybrid cannot rotate to a
+classical key. Keep the current authenticated root and its policies when
+you persist trust state across reboot.
 
 `registry sign` also writes an unsigned `catalog.json` summary (and
 `catalog/<page>.json` pages above 500 packages) for the website catalog.
 This catalog is not signed and is not trusted. Devices never read it.
 
 The [entry schema](../schemas/registry-entry.schema.json) defines
-`package_key` as a generation and a canonical base64 encoding of the raw
-32-byte Ed25519 public key. The entry also pins the archive URL, SHA-256 and
+`package_key` as a generation and a tagged canonical Base64 key. The entry also pins the archive URL, SHA-256 and
 size. The [rotation schema](../schemas/registry-rotation.schema.json) defines
 the identifier, next generation, previous key and new key. The first key is
 generation 1. Generations increase by one, up to 33. Each rotation document can
@@ -94,8 +100,13 @@ authorization formats are retired. Published releases and tags are preserved.
 ## Device verification
 
 1. Authenticate `root.json` with `TrustedRoot::bootstrap` from the pinned root.
-   Pass the highest accepted root version. Apply later root versions in order
-   with `TrustedRoot::update`.
+   Pass the highest accepted root version and the suite policies returned by
+   `TrustedRoot::policy_floor`. Use a default `PolicyFloor` only for first
+   installation. Installer persistence of the policy floor beside the root
+   version is migration step 2. If the stored floor requires a hybrid root,
+   bootstrap requires a hybrid pin. Apply later root versions in order with
+   `TrustedRoot::update`. Read detached signatures within the limit
+   derived from the trusted signing keys.
 2. Authenticate the index with `verify_index`. Pass the highest accepted
    index version and the current time if available. Persist the accepted
    versions and check each entry and rotation with `check_listed`.
@@ -108,7 +119,9 @@ authorization formats are retired. Published releases and tags are preserved.
 5. Record the verified key in the new origin. For an upgrade, fetch the rotation
    records and signatures from the generation after the installed origin
    through the offered generation. Pass these records in order to
-   `installation::activate`. It checks continuity against the stored origin
+   `TrustedRoot::verify_key_continuity` to check the authenticated suite policy
+   and role separation. Pass the records to `installation::activate` as well.
+   It checks continuity against the stored origin
    before writing the installation journal. The journal commits the new
    bundle and origin together or restores the previous origin on rollback.
 

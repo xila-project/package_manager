@@ -571,7 +571,13 @@ mod tests {
             name: name.into(),
             version: version.into(),
             archive_sha256: "a".repeat(64),
-            package_key: Some(PackageKey::new(1, &[42; 32]).unwrap()),
+            package_key: Some(
+                PackageKey::new(
+                    1,
+                    &xila_package_manifest::SuitePublicKey::from_ed25519(&[42; 32]),
+                )
+                .unwrap(),
+            ),
         }
     }
 

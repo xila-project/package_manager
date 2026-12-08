@@ -1,8 +1,7 @@
 # Verification
 
 Allocation-free, `no_std` cryptographic primitives. SHA-256 is enabled by default;
-strict Ed25519 verification is optional. This library does not establish trust
-policy or define a package format.
+strict Ed25519 and SLH-DSA verification are optional. The caller establishes trust policy.
 
 ## API
 
@@ -46,13 +45,34 @@ the exact supplied bytes, **not Ed25519ph**. Signing a digest is not equivalent
 to signing the original message. Callers bound and retain their message bytes;
 no bespoke digest-statement schema or manifest encoding is provided here.
 
+## Tagged signatures
+
+`SuitePublicKey::verify_document` verifies a detached tagged signature over
+the document domain, the tagged public key, the 32-bit little-endian
+document length and the exact document bytes. Both hybrid components use
+the same message. SLH-DSA uses the pure FIPS 205 interface with an empty context.
+
+| Byte | Suite | Public key bytes | Signature bytes |
+| --- | --- | ---: | ---: |
+| `0x01` | `ed25519` | 33 | 65 |
+| `0x02` | `ml-dsa-44` | Reserved | Reserved |
+| `0x03` | `slh-dsa-sha2-128s` | 33 | 7857 |
+| `0x04` | `ed25519+ml-dsa-44` | Reserved | Reserved |
+| `0x05` | `ed25519+slh-dsa-sha2-128s` | 65 | 7921 |
+
+Lengths include the suite byte. Hybrid payloads store Ed25519 first. Enable
+`slh-dsa-sha2-128s` to authenticate SLH-DSA and hybrid signatures. Builds
+with the feature disabled reject both suites at verification and omit the
+RustCrypto SLH-DSA code. The underlying SLH-DSA release has no independent audit.
+
 ## Features and dependencies
 
 | Feature | Behavior |
 | --- | --- |
 | `sha256` (default) | sha2 0.11 + subtle 2.6, defaults disabled |
 | `ed25519` | ed25519-dalek 3.0 (`hazmat` only, no dependency) and curve25519-dalek 5.0, defaults disabled |
-| neither | Error/Result types only |
+| `slh-dsa-sha2-128s` | Adds SLH-DSA-SHA2-128s and its Ed25519 hybrid through RustCrypto `slh-dsa` 0.2.0, with default features disabled |
+| none | Suite framing and message parts |
 
 SHA-256 and Ed25519 are independently selectable. Dalek uses SHA-512 from the
 same sha2 0.11 dependency, not another implementation. This crate enables no

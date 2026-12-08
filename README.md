@@ -17,7 +17,7 @@ Shared Rust workspace for building, signing and validating Xila application bund
 
 | Crate | Responsibility |
 | --- | --- |
-| `xila-package-verification` | `no_std` incremental SHA-256 and strict Ed25519 verification, migrated from Xila Core |
+| `xila-package-verification` | `no_std` incremental SHA-256 and tagged signature verification |
 | `xila-package-manifest` | Shared versioned schema and validation via Miniserde JSON (`no_std + alloc`) |
 | `xila-package-bundle` | `no_std + alloc` streaming hashes, file inventory and signing helpers, reusable with Xila VFS |
 | `xila-package-reader` | Full-buffer TAR inspection with `tar-no-std`, file hashes and optional signature verification |
@@ -97,7 +97,7 @@ cargo run -p xila-package-builder -- bundle archive ./Weather.app ./Weather.xpk
 ```
 
 For signed releases, pass `--signing-key /secure/private.seed` to `bundle
-build` (raw 32-byte Ed25519 private seed) or export a signing payload and
+build` (tagged private seed file) or export a signing payload and
 attach an externally produced detached signature with `bundle signing-payload`
 and `bundle attach-signature`. Every resource is covered through the signed
 manifest hashes, not only the Wasm. See
@@ -106,7 +106,7 @@ manifest hashes, not only the Wasm. See
 
 ### Registry signing
 
-Generate one Ed25519 key pair per package identifier with
+Generate one signing key pair per package identifier with
 `xila-package key generate`. The first registry entry pins the public key
 after namespace ownership verification. Use the same key for later releases
 or sign a rotation with the previous key. The installer saves the verified

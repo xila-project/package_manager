@@ -9,3 +9,4 @@ description = "Portable manifest format for Xila application packages"
 
 [dependencies]
 miniserde = { version = "0.1.46", default-features = false }
+xila-package-verification = { version = "0.1.1", path = "../verification", default-features = false }

@@ -1,6 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/package-manifest.schema.json",
-  "format_version": 3,
+  "format_version": 4,
   "name": "example.xila.example",
   "version": "0.1.0",
   "target": "wasm32-wasip1",
