@@ -270,7 +270,7 @@ mod tests {
 
     #[test]
     fn hybrid_role_policies_reject_downgrades_and_component_reuse() {
-        use xila_package_manager::trust::{self, Error, SignedRotation, TrustedRoot};
+        use xila_package_manager::trust::{self, Error, PolicyFloor, SignedRotation, TrustedRoot};
         use xila_package_manifest::{
             NamedKey, PackageKey, ROOT_DOMAIN, ROTATION_DOMAIN, ROTATION_FORMAT_VERSION, Root,
             Rotation, SuitePolicy, TRUST_FORMAT_VERSION, encode_public_key, encode_root,
@@ -304,9 +304,14 @@ mod tests {
         let signature = root_signer
             .sign_document(ROOT_DOMAIN, raw.as_bytes())
             .unwrap();
-        let trusted =
-            TrustedRoot::bootstrap(raw.as_bytes(), &signature, &[root_signer.public_key()], 0)
-                .unwrap();
+        let trusted = TrustedRoot::bootstrap(
+            raw.as_bytes(),
+            &signature,
+            &[root_signer.public_key()],
+            0,
+            PolicyFloor::default(),
+        )
+        .unwrap();
         assert_eq!(trusted.repository_signature_limit(), 7921);
         assert!(
             trusted
@@ -323,18 +328,6 @@ mod tests {
         );
         root.repository_keys[0] = named("repository", &reused);
         assert!(encode_root(&root).is_err());
-
-        root.version = 2;
-        root.repository_keys[0] = named("repository", &classical_key);
-        root.repository_policy = SuitePolicy::Ed25519;
-        let raw = encode_root(&root).unwrap();
-        let signature = root_signer
-            .sign_document(ROOT_DOMAIN, raw.as_bytes())
-            .unwrap();
-        assert!(matches!(
-            trusted.update(raw.as_bytes(), &signature),
-            Err(Error::Unauthorized)
-        ));
 
         let current = PackageKey::new(1, &package_signer.public_key()).unwrap();
         let next = PackageKey::new(2, &classical_key).unwrap();
@@ -362,6 +355,114 @@ mod tests {
             trusted.verify_key_continuity(&rotation.name, &current, &next, &[signed]),
             Err(Error::Unauthorized)
         );
+    }
+
+    #[test]
+    fn bootstrap_preserves_each_role_policy_across_restart() {
+        use xila_package_manager::trust::{Error, PolicyFloor, TrustedRoot};
+        use xila_package_manifest::{
+            NamedKey, ROOT_DOMAIN, Root, SuitePolicy, TRUST_FORMAT_VERSION, encode_public_key,
+            encode_root,
+        };
+
+        let hybrid = Suite::Ed25519SlhDsaSha2_128s;
+        let root_signer = SigningKey::from_seed(hybrid, &[1; 80]).unwrap();
+        let repository = SigningKey::from_seed(hybrid, &[2; 80])
+            .unwrap()
+            .public_key();
+        let classical_signer = SigningKey::from_seed(Suite::Ed25519, &[3; 32]).unwrap();
+        let classical = classical_signer.public_key();
+        let hybrid_pin = root_signer.public_key();
+        let named = |id: &str, public_key: &SuitePublicKey| NamedKey {
+            id: id.into(),
+            public_key: encode_public_key(public_key),
+        };
+        let root = Root {
+            schema: None,
+            format_version: TRUST_FORMAT_VERSION,
+            version: 1,
+            root_keys: vec![named("root", &hybrid_pin)],
+            root_policy: SuitePolicy::HybridRequired,
+            repository_keys: vec![named("repository", &repository)],
+            repository_policy: SuitePolicy::HybridRequired,
+            package_policy: SuitePolicy::HybridRequired,
+        };
+        let raw = encode_root(&root).unwrap();
+        let signature = root_signer
+            .sign_document(ROOT_DOMAIN, raw.as_bytes())
+            .unwrap();
+        let classical_signature = classical_signer
+            .sign_document(ROOT_DOMAIN, raw.as_bytes())
+            .unwrap();
+        let pins = [classical, hybrid_pin];
+        let trusted =
+            TrustedRoot::bootstrap(raw.as_bytes(), &signature, &pins, 0, PolicyFloor::default())
+                .unwrap();
+        let version = trusted.version();
+        let floor = trusted.policy_floor();
+        assert!(TrustedRoot::bootstrap(raw.as_bytes(), &signature, &pins, version, floor).is_ok());
+
+        for pins in [&[hybrid_pin][..], &pins] {
+            assert!(matches!(
+                TrustedRoot::bootstrap(
+                    raw.as_bytes(),
+                    &classical_signature,
+                    pins,
+                    0,
+                    PolicyFloor::default()
+                ),
+                Err(Error::InvalidSignature)
+            ));
+        }
+        assert!(matches!(
+            TrustedRoot::bootstrap(
+                raw.as_bytes(),
+                &classical_signature,
+                &[classical],
+                version,
+                floor
+            ),
+            Err(Error::InvalidSignature)
+        ));
+
+        let mut weaker_root = root.clone();
+        weaker_root.root_keys[0] = named("root", &classical);
+        weaker_root.root_policy = SuitePolicy::Ed25519;
+        let mut weaker_repository = root.clone();
+        let classical_repository = SigningKey::from_seed(Suite::Ed25519, &[4; 32])
+            .unwrap()
+            .public_key();
+        weaker_repository.repository_keys[0] = named("repository", &classical_repository);
+        weaker_repository.repository_policy = SuitePolicy::Ed25519;
+        let mut weaker_package = root;
+        weaker_package.package_policy = SuitePolicy::Ed25519;
+        for mut weaker in [weaker_root, weaker_repository, weaker_package] {
+            weaker.version = version + 1;
+            let raw = encode_root(&weaker).unwrap();
+            let signature = root_signer
+                .sign_document(ROOT_DOMAIN, raw.as_bytes())
+                .unwrap();
+            let fresh = TrustedRoot::bootstrap(
+                raw.as_bytes(),
+                &signature,
+                &pins,
+                0,
+                PolicyFloor::default(),
+            );
+            if weaker.root_policy == SuitePolicy::Ed25519 {
+                assert!(matches!(fresh, Err(Error::Unauthorized)));
+            } else {
+                assert!(fresh.is_ok());
+            }
+            assert!(matches!(
+                TrustedRoot::bootstrap(raw.as_bytes(), &signature, &pins, version, floor),
+                Err(Error::Unauthorized)
+            ));
+            assert!(matches!(
+                trusted.update(raw.as_bytes(), &signature),
+                Err(Error::Unauthorized)
+            ));
+        }
     }
 
     #[cfg(unix)]

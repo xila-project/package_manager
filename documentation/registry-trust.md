@@ -100,8 +100,12 @@ authorization formats are retired. Published releases and tags are preserved.
 ## Device verification
 
 1. Authenticate `root.json` with `TrustedRoot::bootstrap` from the pinned root.
-   Pass the highest accepted root version. Apply later root versions in order
-   with `TrustedRoot::update`. Read detached signatures within the limit
+   Pass the highest accepted root version and the suite policies returned by
+   `TrustedRoot::policy_floor`. Use a default `PolicyFloor` only for first
+   installation. Installer persistence of the policy floor beside the root
+   version is migration step 2. If the stored floor requires a hybrid root,
+   bootstrap requires a hybrid pin. Apply later root versions in order with
+   `TrustedRoot::update`. Read detached signatures within the limit
    derived from the trusted signing keys.
 2. Authenticate the index with `verify_index`. Pass the highest accepted
    index version and the current time if available. Persist the accepted

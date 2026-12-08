@@ -71,6 +71,11 @@ impl Suite {
         Ok(suite)
     }
 
+    /// Whether this suite combines two signature algorithms.
+    pub const fn is_hybrid(self) -> bool {
+        matches!(self, Self::Ed25519MlDsa44 | Self::Ed25519SlhDsaSha2_128s)
+    }
+
     fn has_ed25519(self) -> bool {
         matches!(self, Self::Ed25519 | Self::Ed25519SlhDsaSha2_128s)
     }
@@ -135,7 +140,8 @@ impl SuitePublicKey {
         }
         if suite.has_ed25519() {
             #[cfg(feature = "ed25519")]
-            crate::PublicKey::from_slice(&self.0[1..33])?;
+            crate::PublicKey::from_slice(&self.0[1..33])
+                .map_err(|_| Error::InvalidSuitePublicKey(suite))?;
             #[cfg(not(feature = "ed25519"))]
             return Err(Error::UnsupportedSuite);
         }
@@ -167,6 +173,7 @@ impl SuitePublicKey {
         }
         if suite.has_ed25519() {
             verify_ed25519(
+                suite,
                 self.0[1..33].try_into().expect("checked public key length"),
                 signature[1..65]
                     .try_into()
@@ -177,6 +184,7 @@ impl SuitePublicKey {
         #[cfg(feature = "slh-dsa-sha2-128s")]
         if suite.has_slh_dsa() {
             verify_slh_dsa(
+                suite,
                 self.as_bytes()
                     .last_chunk::<32>()
                     .expect("checked public key length"),
@@ -191,12 +199,19 @@ impl SuitePublicKey {
 }
 
 #[cfg(feature = "ed25519")]
-fn verify_ed25519(key: &[u8; 32], signature: &[u8; 64], parts: &[&[u8]]) -> Result<()> {
-    crate::PublicKey::from_bytes(key)?.verify_parts(parts, signature)
+fn verify_ed25519(
+    suite: Suite,
+    key: &[u8; 32],
+    signature: &[u8; 64],
+    parts: &[&[u8]],
+) -> Result<()> {
+    crate::PublicKey::from_bytes(key)
+        .map_err(|_| Error::InvalidSuitePublicKey(suite))?
+        .verify_parts(parts, signature)
 }
 
 #[cfg(not(feature = "ed25519"))]
-fn verify_ed25519(_: &[u8; 32], _: &[u8; 64], _: &[&[u8]]) -> Result<()> {
+fn verify_ed25519(_: Suite, _: &[u8; 32], _: &[u8; 64], _: &[&[u8]]) -> Result<()> {
     Err(Error::UnsupportedSuite)
 }
 
@@ -204,13 +219,14 @@ fn verify_ed25519(_: &[u8; 32], _: &[u8; 64], _: &[&[u8]]) -> Result<()> {
 // Keep the large SLH-DSA signature frame out of the Ed25519 verification path.
 #[inline(never)]
 fn verify_slh_dsa(
+    suite: Suite,
     key: &[u8; 32],
     signature: &[u8; SLH_DSA_SIGNATURE_BYTES],
     parts: &[&[u8]],
 ) -> Result<()> {
     use slh_dsa::{Sha2_128s, Signature, VerifyingKey, signature::MultipartVerifier};
-    let key =
-        VerifyingKey::<Sha2_128s>::try_from(key.as_slice()).map_err(|_| Error::InvalidPublicKey)?;
+    let key = VerifyingKey::<Sha2_128s>::try_from(key.as_slice())
+        .map_err(|_| Error::InvalidSuitePublicKey(suite))?;
     let signature = Signature::<Sha2_128s>::try_from(signature.as_slice())
         .map_err(|_| Error::InvalidSignature)?;
     key.multipart_verify(parts, &signature)

@@ -1470,6 +1470,7 @@ mod tests {
 
     mod index {
         use super::*;
+        use crate::trust::PolicyFloor;
         use alloc::collections::BTreeMap;
         use ed25519_dalek::{Signer, SigningKey};
         use xila_package_manifest::{
@@ -1539,6 +1540,7 @@ mod tests {
                     &key(1).verifying_key().to_bytes(),
                 )],
                 0,
+                PolicyFloor::default(),
             )
             .unwrap()
         }

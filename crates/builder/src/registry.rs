@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
-use xila_package_manager::trust::{self, TrustedRoot};
+use xila_package_manager::trust::{self, PolicyFloor, TrustedRoot};
 use xila_package_manifest::SuitePolicy;
 use xila_package_manifest::{
     Archive, ENTRY_DOMAIN, INDEX_DOMAIN, INDEX_FORMAT_VERSION, INDEX_PATH, INDEX_SCHEMA_URL, Index,
@@ -615,8 +615,14 @@ fn write_signed_site(
         &signature_path(&registry.join(ROOT_PATH)),
         trust::signature_limit(pinned),
     )?;
-    let trusted = TrustedRoot::bootstrap(&root_bytes, &root_signature, &pinned, 0)
-        .map_err(|error| invalid(&format!("{ROOT_PATH}: {error}")))?;
+    let trusted = TrustedRoot::bootstrap(
+        &root_bytes,
+        &root_signature,
+        &pinned,
+        0,
+        PolicyFloor::default(),
+    )
+    .map_err(|error| invalid(&format!("{ROOT_PATH}: {error}")))?;
     let key = crate::key::read_seed(repository_seed)?;
     let public = key.public_key();
     if !trusted
@@ -947,8 +953,9 @@ pub fn verify_signed(site: &Path, root_public_key: &Path, now: Option<u64>) -> R
         MAX_MANIFEST_BYTES,
         trust::signature_limit(pinned),
     )?;
-    let trusted = TrustedRoot::bootstrap(&root, &root_signature, &pinned, 0)
-        .map_err(|error| invalid(&format!("{ROOT_PATH}: {error}")))?;
+    let trusted =
+        TrustedRoot::bootstrap(&root, &root_signature, &pinned, 0, PolicyFloor::default())
+            .map_err(|error| invalid(&format!("{ROOT_PATH}: {error}")))?;
     let (index, index_signature) = read_signed(
         INDEX_PATH,
         xila_package_manifest::MAX_INDEX_BYTES,

@@ -109,6 +109,33 @@ fn reject_role_reuse(
     Ok(())
 }
 
+/// The minimum allowed suite policy for each registry role.
+/// Persist these values with the highest accepted root version.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PolicyFloor {
+    pub root: SuitePolicy,
+    pub repository: SuitePolicy,
+    pub package: SuitePolicy,
+}
+
+impl Default for PolicyFloor {
+    fn default() -> Self {
+        Self {
+            root: SuitePolicy::Ed25519,
+            repository: SuitePolicy::Ed25519,
+            package: SuitePolicy::Ed25519,
+        }
+    }
+}
+
+impl PolicyFloor {
+    fn allows(self, root: &Root) -> bool {
+        root.root_policy >= self.root
+            && root.repository_policy >= self.repository
+            && root.package_policy >= self.package
+    }
+}
+
 /// An authenticated `root.json`.
 ///
 /// Keep keys encoded and expand a key only during validation or verification.
@@ -140,37 +167,42 @@ impl TrustedRoot {
     }
 
     /// Accept a first `root.json` signed by one of the keys pinned on the
-    /// device. `minimum_version` is the root version already persisted, if any.
+    /// device. Pass the persisted root version and policy floor together.
+    /// For a fresh repository, pass version zero and the default policy floor.
     pub fn bootstrap(
         bytes: &[u8],
         sig: &[u8],
         pinned: &[SuitePublicKey],
         minimum_version: u64,
+        minimum_policy: PolicyFloor,
     ) -> Result<Self> {
         if bytes.len() > manifest::MAX_MANIFEST_BYTES {
             return Err(manifest::Error::TooLarge.into());
         }
-        let hybrid_pin = pinned
-            .iter()
-            .any(|key| key.suite() == Suite::Ed25519SlhDsaSha2_128s);
+        let hybrid_required = minimum_policy.root == SuitePolicy::HybridRequired
+            || pinned.iter().any(|key| key.suite().is_hybrid());
         for key in pinned {
             key.validate().map_err(verification_error)?;
         }
-        let allowed = |key: &&SuitePublicKey| {
-            if hybrid_pin {
-                SuitePolicy::HybridRequired.allows(key.suite())
-            } else {
-                SuitePolicy::Ed25519.allows(key.suite())
-            }
+        let pin_policy = if hybrid_required {
+            SuitePolicy::HybridRequired
+        } else {
+            SuitePolicy::Ed25519
         };
-        let allowed_pins = pinned.iter().filter(allowed).copied().map(Ok);
+        let allowed_pins = pinned
+            .iter()
+            .copied()
+            .filter(|key| pin_policy.allows(key.suite()))
+            .map(Ok);
         signer(allowed_pins, ROOT_DOMAIN, bytes, sig)?;
         let root = decode_root(bytes)?;
         manifest::require_canonical(&root, bytes)?;
         if root.version < minimum_version {
             return Err(Error::Rollback);
         }
-        if hybrid_pin && root.root_policy != SuitePolicy::HybridRequired {
+        if !minimum_policy.allows(&root)
+            || (hybrid_required && root.root_policy != SuitePolicy::HybridRequired)
+        {
             return Err(Error::Unauthorized);
         }
         reject_role_reuse(&root.repository_keys, pinned.iter().copied().map(Ok))?;
@@ -205,10 +237,7 @@ impl TrustedRoot {
         if root.version <= self.root.version {
             return Err(Error::Rollback);
         }
-        if root.root_policy < self.root.root_policy
-            || root.repository_policy < self.root.repository_policy
-            || root.package_policy < self.root.package_policy
-        {
+        if !self.policy_floor().allows(&root) {
             return Err(Error::Unauthorized);
         }
         reject_role_reuse(&root.repository_keys, self.root_keys())?;
@@ -231,6 +260,15 @@ impl TrustedRoot {
 
     pub fn root(&self) -> &Root {
         &self.root
+    }
+
+    /// The suite policies to persist alongside this root's version.
+    pub fn policy_floor(&self) -> PolicyFloor {
+        PolicyFloor {
+            root: self.root.root_policy,
+            repository: self.root.repository_policy,
+            package: self.root.package_policy,
+        }
     }
 
     pub fn version(&self) -> u64 {
@@ -389,9 +427,7 @@ pub fn verify_rotation(
         public_key: rotation.new_key,
     };
     let next_key = parse_package_key(&next)?;
-    if current_key.suite() == Suite::Ed25519SlhDsaSha2_128s
-        && next_key.suite() != Suite::Ed25519SlhDsaSha2_128s
-    {
+    if current_key.suite().is_hybrid() && !next_key.suite().is_hybrid() {
         return Err(Error::Unauthorized);
     }
     Ok(next)
@@ -595,6 +631,7 @@ mod tests {
             &sign(&key(1), ROOT_DOMAIN, root.as_bytes()),
             &pinned,
             0,
+            PolicyFloor::default(),
         )
         .unwrap()
     }
@@ -607,12 +644,20 @@ mod tests {
         )];
         let by_repository = sign(&key(2), ROOT_DOMAIN, root.as_bytes());
         assert_eq!(
-            TrustedRoot::bootstrap(root.as_bytes(), &by_repository, &pinned, 0).err(),
+            TrustedRoot::bootstrap(
+                root.as_bytes(),
+                &by_repository,
+                &pinned,
+                0,
+                PolicyFloor::default()
+            )
+            .err(),
             Some(Error::InvalidSignature)
         );
         let good = sign(&key(1), ROOT_DOMAIN, root.as_bytes());
         assert_eq!(
-            TrustedRoot::bootstrap(root.as_bytes(), &good, &pinned, 2).err(),
+            TrustedRoot::bootstrap(root.as_bytes(), &good, &pinned, 2, PolicyFloor::default())
+                .err(),
             Some(Error::Rollback)
         );
         assert_eq!(trusted().version(), 1);
@@ -626,7 +671,7 @@ mod tests {
             &key(1).verifying_key().to_bytes(),
         )];
         assert_eq!(
-            TrustedRoot::bootstrap(&big, &[0; 64], &pinned, 0).err(),
+            TrustedRoot::bootstrap(&big, &[0; 64], &pinned, 0, PolicyFloor::default()).err(),
             Some(Error::Metadata(manifest::Error::TooLarge))
         );
         assert_eq!(

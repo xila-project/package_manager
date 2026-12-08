@@ -7,7 +7,7 @@ use std::{
 };
 
 use ed25519_dalek::{Signer, SigningKey};
-use xila_package_manager::trust::{self, SignedRotation, TrustedRoot};
+use xila_package_manager::trust::{self, PolicyFloor, SignedRotation, TrustedRoot};
 use xila_package_manifest::{
     self as manifest, ENTRY_DOMAIN, INDEX_DOMAIN, INDEX_FORMAT_VERSION, INDEX_SCHEMA_URL, Index,
     IndexFile, NamedKey, PackageKey, ROOT_DOMAIN, ROOT_SCHEMA_URL, Root, TRUST_FORMAT_VERSION,
@@ -115,6 +115,7 @@ fn signature_checks_do_not_allocate() {
         &sign(&key(1), ROOT_DOMAIN, root.as_bytes()),
         &pinned,
         0,
+        PolicyFloor::default(),
     )
     .unwrap();
     let index = manifest::encode_index(&Index {
@@ -149,7 +150,16 @@ fn signature_checks_do_not_allocate() {
     let decoded = manifest::decode_index(index.as_bytes()).unwrap();
 
     let count = allocations(|| {
-        assert!(TrustedRoot::bootstrap(root.as_bytes(), &root_signature, &pinned, 0).is_err());
+        assert!(
+            TrustedRoot::bootstrap(
+                root.as_bytes(),
+                &root_signature,
+                &pinned,
+                0,
+                PolicyFloor::default()
+            )
+            .is_err()
+        );
         assert!(trusted.update(root.as_bytes(), &root_signature).is_err());
         assert!(
             trusted

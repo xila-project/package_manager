@@ -2,7 +2,7 @@
 
 use libfuzzer_sys::fuzz_target;
 use xila_package_manager::trust::{
-    SignedRotation, TrustedRoot, check_listed, package_key, verify_rotation,
+    PolicyFloor, SignedRotation, TrustedRoot, check_listed, package_key, verify_rotation,
 };
 use xila_package_manifest::index_packages;
 
@@ -30,7 +30,9 @@ fuzz_target!(|data: &[u8]| {
     let pinned =
         xila_package_manifest::SuitePublicKey::from_ed25519(signing.verifying_key().as_bytes());
 
-    if let Ok(trusted) = TrustedRoot::bootstrap(root, root_signature, &[pinned], 0) {
+    if let Ok(trusted) =
+        TrustedRoot::bootstrap(root, root_signature, &[pinned], 0, PolicyFloor::default())
+    {
         let _ = trusted.update(root, root_signature);
         if let Ok(index) = trusted.verify_index(index, index_signature, 0, None) {
             let _ = check_listed(&index, "packages/example/xila/seed/0.1.0.json", entry);

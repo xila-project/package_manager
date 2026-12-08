@@ -2,12 +2,16 @@
 
 use alloc::string::String;
 
+use xila_package_verification::MAX_PUBLIC_KEY_BYTES;
+
 pub use xila_package_verification::{Suite, SuitePublicKey};
+
+const MAX_KEY_PAYLOAD_BYTES: usize = MAX_PUBLIC_KEY_BYTES - 1;
 
 /// Encode the suite name followed by standard padded Base64 of the key payload.
 pub fn encode_public_key(key: &SuitePublicKey) -> String {
     let payload = &key.as_bytes()[1..];
-    let mut buffer = [0; 88];
+    let mut buffer = [0; MAX_KEY_PAYLOAD_BYTES.div_ceil(3) * 4];
     let buffer = &mut buffer[..payload.len().div_ceil(3) * 4];
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     for (chunk, output) in payload.chunks(3).zip(buffer.chunks_exact_mut(4)) {
@@ -48,7 +52,7 @@ pub fn decode_public_key(encoded: &str) -> Option<SuitePublicKey> {
     if encoded.len() != length.div_ceil(3) * 4 {
         return None;
     }
-    let mut output = [0; 64];
+    let mut output = [0; MAX_KEY_PAYLOAD_BYTES];
     for (chunk, out) in encoded
         .as_bytes()
         .chunks_exact(4)
@@ -106,6 +110,24 @@ mod tests {
         for character in ["B", "C", "D"] {
             let mut alias = encoded.clone();
             alias.replace_range(50..51, character);
+            assert_eq!(decode_public_key(&alias), None);
+        }
+    }
+
+    #[test]
+    fn rejects_noncanonical_hybrid_padding() {
+        let key = SuitePublicKey::from_payload(Suite::Ed25519SlhDsaSha2_128s, &[0; 64]).unwrap();
+        let encoded = encode_public_key(&key);
+        let last_digit = encoded.len() - 3;
+        assert!(encoded.ends_with("AA=="));
+        for (start, end, replacement) in [
+            (last_digit, last_digit + 1, "B"),
+            (last_digit, last_digit + 1, "="),
+            (last_digit + 1, last_digit + 2, "A"),
+            (last_digit + 2, last_digit + 3, ""),
+        ] {
+            let mut alias = encoded.clone();
+            alias.replace_range(start..end, replacement);
             assert_eq!(decode_public_key(&alias), None);
         }
     }
