@@ -22,7 +22,7 @@ directory. Relative command-line paths use your current directory. The command
 refuses to overwrite an archive. It removes its staging files after each
 build. It creates no registry entry.
 
-Pass `--signing-key <seed>` to sign with a raw 32-byte Ed25519 seed. Generate a
+Pass `--signing-key <seed>` to sign with a tagged seed file. Generate a
 key pair once with `xila-package key generate <seed> <public-key>`. Omit the
 key to build an unsigned archive with a complete SHA-256 inventory.
 
@@ -165,9 +165,7 @@ when signed) so devices can verify the archive while streaming it.
 
 ### 3. Sign the complete bundle (optional for local development)
 
-To sign during build, explicitly supply a developer-owned Ed25519 private
-key as a file containing a **raw 32-byte seed**, stored **outside the
-source directory**:
+To sign during build, supply a tagged private seed file outside the source directory.
 
 ```sh
 xila-package bundle build ./weather ./Weather.app --signing-key ./signing/private.seed
@@ -175,7 +173,7 @@ xila-package bundle verify ./Weather.app --public-key ./signing/public.key
 xila-package bundle archive ./Weather.app ./Weather.xpk
 ```
 
-The verifying key is a raw **32-byte Ed25519 public key**. The builder never
+The public key file starts with the suite byte. The builder never
 generates a private identity silently, and never copies a private key into
 the bundle. The developer or release infrastructure manages key storage,
 recovery and trust separately. Avoid checking private keys into git.
@@ -183,12 +181,15 @@ recovery and trust separately. Avoid checking private keys into git.
 To create a key pair explicitly:
 
 ```sh
-xila-package key generate ./signing/private.seed ./signing/public.key
+xila-package key generate ./signing/private.seed ./signing/public.key --suite ed25519+slh-dsa-sha2-128s
 xila-package key public ./signing/private.seed ./signing/public.key  # re-derive later
 ```
 
 `key` commands are stateless: they only write the paths given, never
 overwrite an existing file, and create the seed owner-only (`0600`) on Unix.
+The suite defaults to `ed25519`. For a hybrid root, generate a hybrid seed
+and pass that seed to `registry root`. To require hybrid package keys,
+pass `--package-policy hybrid-required` to `registry root`.
 Generate a separate key pair for each package identifier. Store the private seed as a secret in the repository that builds that package.
 
 For a hardware signer, KMS or separate signing job, export the exact
@@ -196,19 +197,17 @@ domain-separated signing message and attach the returned detached signature:
 
 ```sh
 xila-package bundle build ./weather ./Weather.app
-xila-package bundle signing-payload ./Weather.app ./to-sign.bin
-# Sign ./to-sign.bin externally with ordinary Ed25519 (not Ed25519ph);
-# write a raw 64-byte signature to ./signature.bin
+xila-package bundle signing-payload ./Weather.app ./signing/public.key ./to-sign.bin
+# Sign ./to-sign.bin with the selected suite. Prefix the signature with its suite byte.
 xila-package bundle attach-signature ./Weather.app ./signature.bin ./signing/public.key
 xila-package bundle verify ./Weather.app --public-key ./signing/public.key
 xila-package bundle archive ./Weather.app ./Weather.xpk
 ```
 
-**What is signed?** Only the exact generated `.xila/manifest.json` bytes
-(using `signed_message_into` for domain separation), **not just the Wasm,
-and not the TAR padding**. This manifest contains SHA-256 hashes for every
+The signature covers the domain, tagged signing public key, little-endian
+document length and canonical `.xila/manifest.json` bytes. This manifest contains SHA-256 hashes for every
 bundle file, including icons, translations, fonts and assets. Altering any
-one of them invalidates the bundle, even though the Ed25519 signature file
+one of them invalidates the bundle, even though the detached signature file
 itself is only 64 bytes and remains unchanged. The detached signature is kept
 in `.xila/manifest.sig` to avoid signing itself.
 

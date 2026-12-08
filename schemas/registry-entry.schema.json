@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/registry-entry.schema.json",
-  "title": "Xila package registry entry (experimental version 4)",
+  "title": "Xila package registry entry (experimental version 5)",
   "description": "One released package version. The entry pins the archive URL, size, SHA-256 and package key. Generate it with xila-package registry entry.",
   "type": "object",
   "additionalProperties": false,
@@ -29,7 +29,7 @@
       ]
     },
     "format_version": {
-      "const": 4
+      "const": 5
     },
     "name": {
       "type": "string",
@@ -88,8 +88,8 @@
         },
         "public_key": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$",
-          "description": "Canonical base64 encoding of a raw 32-byte Ed25519 public key."
+          "pattern": "^(?:ed25519:[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=|ed25519\\+slh-dsa-sha2-128s:[A-Za-z0-9+/]{85}[AQgw]==)$(?![\\s\\S])",
+          "description": "Suite name, colon and canonical Base64 key payload."
         }
       }
     },

@@ -3,7 +3,7 @@
 The archive reader has two APIs:
 
 - **In-memory legacy API:** `inspect_unsigned(&[u8])` and
-  `verify_signed(&[u8], &PublicKey)` use `TarArchiveRef` and require the
+  `verify_signed(&[u8], &SuitePublicKey)` use `TarArchiveRef` and require the
   entire archive in RAM. They remain for backwards compatibility.
 - **Incremental API:** `inspect_streaming(read_block, trusted_key)` or the
   push-oriented `StreamingVerifier::push(&[u8; 512])` / `finish()` use
@@ -16,32 +16,32 @@ The archive reader has two APIs:
 ```rust,no_run
 use core::convert::Infallible;
 use xila_package_reader::inspect_streaming;
-use xila_package_verification::PublicKey;
+use xila_package_verification::SuitePublicKey;
 
 // This illustrates the block-source contract. A real source should read from
 // flash, Xila VFS, or a network stream and propagate any I/O error.
 fn verify_from_blocks(
     mut next: impl FnMut(&mut [u8; 512]) -> Result<bool, Infallible>,
-    trusted: &PublicKey,
+    trusted: &SuitePublicKey,
 ) {
     let manifest = inspect_streaming(&mut next, Some(trusted)).unwrap();
     assert!(!manifest.files.is_empty());
 }
 ```
 
-The reader verifies the detached ordinary Ed25519 signature **over the
-exact raw runtime manifest** before hashing the first executable or resource.
-It does **not** sign a SHA-256 digest in lieu of the manifest: that would
-change the signature protocol and invalidate compatibility with old packages.
+The reader verifies the suite-tagged signature over the canonical runtime
+manifest and its signed message prefix before hashing the first payload.
+Enable `slh-dsa-sha2-128s` for hybrid or standalone SLH-DSA verification.
 
 Every declared payload is then checked with
 `xila-package-verification::ContentVerifier`: a single incremental SHA-256
 state and an exact byte counter. Files do not have to fit in RAM, and content
 bytes do not enter an aggregate `Vec`.
 
-Memory is dominated by **at most 64 KiB of raw manifest / signing-message
-bytes**, plus the allocated parsed manifest (max 128 entries), Ed25519 state
-and the caller's 512-byte block. The archive itself is never buffered.
+The streaming reader keeps the raw manifest (up to 64 KiB), the decoded
+manifest (up to 128 files) and the caller's 512-byte block. It uses a temporary
+buffer for the detached signature, bounded by the expected suite. It releases
+the raw manifest and signature before streaming the payload.
 
 The caller **must** submit all TAR blocks and call `finish()` after EOF:
 until then, even verified individual files cannot be considered an accepted
@@ -67,11 +67,11 @@ if any call or `finish()` fails.
 ```rust,no_run
 use core::convert::Infallible;
 use xila_package_reader::extract_streaming;
-use xila_package_verification::PublicKey;
+use xila_package_verification::SuitePublicKey;
 
 fn install_from_blocks(
     mut next: impl FnMut(&mut [u8; 512]) -> Result<bool, Infallible>,
-    trusted: &PublicKey,
+    trusted: &SuitePublicKey,
 ) {
     let manifest = extract_streaming(&mut next, Some(trusted), |file, chunk| {
         // Create `file.path` in staging when `chunk.first`, append

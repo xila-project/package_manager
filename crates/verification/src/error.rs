@@ -18,6 +18,8 @@ pub enum Error {
     InvalidEncodingLength,
     /// Strict Ed25519 verification rejected the signature.
     InvalidSignature,
+    UnsupportedSuite,
+    SuiteMismatch,
 }
 
 pub type Result<T> = core::result::Result<T, Error>;
@@ -25,13 +27,15 @@ pub type Result<T> = core::result::Result<T, Error>;
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::MessageTooLong => "SHA-256 message length limit exceeded",
+            Self::MessageTooLong => "message length limit exceeded",
             Self::LengthMismatch => "content length mismatch",
             Self::DigestMismatch => "SHA-256 digest mismatch",
             Self::InvalidState => "verification stream previously failed",
             Self::InvalidPublicKey => "invalid Ed25519 public key",
             Self::InvalidEncodingLength => "invalid key or signature encoding length",
-            Self::InvalidSignature => "invalid Ed25519 signature",
+            Self::InvalidSignature => "invalid signature",
+            Self::UnsupportedSuite => "unsupported signature suite",
+            Self::SuiteMismatch => "key and signature suites differ",
         })
     }
 }

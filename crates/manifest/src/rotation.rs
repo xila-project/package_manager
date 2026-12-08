@@ -3,11 +3,13 @@
 use alloc::{format, string::String};
 use miniserde::{Deserialize, Serialize};
 
-use crate::{Error, decode_versioned, encode_public_key, public_key::decode_key, valid_identifier};
+use crate::{
+    Error, decode_versioned, encode_public_key, public_key::decode_public_key, valid_identifier,
+};
 
 pub const ROTATION_SCHEMA_URL: &str = "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/registry-rotation.schema.json";
-pub const ROTATION_FORMAT_VERSION: u32 = 1;
-pub const ROTATION_DOMAIN: &[u8] = b"XILA-PACKAGE-KEY-ROTATION-V1\0";
+pub const ROTATION_FORMAT_VERSION: u32 = 2;
+pub const ROTATION_DOMAIN: &[u8] = b"XILA-PACKAGE-KEY-ROTATION-V2\0";
 pub const MAX_ROTATION_BYTES: usize = 1024;
 /// Generation 1 is the first key. Each identifier allows 32 rotations.
 pub const MAX_KEY_GENERATION: u32 = 33;
@@ -15,15 +17,15 @@ pub const MAX_KEY_GENERATION: u32 = 33;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackageKey {
     pub generation: u32,
-    /// Canonical base64 of the raw Ed25519 public key.
+    /// Suite name and canonical Base64 key payload.
     pub public_key: String,
 }
 
 impl PackageKey {
-    pub fn new(generation: u32, public_key: &[u8; 32]) -> Result<Self, Error> {
+    pub fn new(generation: u32, public_key: &crate::SuitePublicKey) -> Result<Self, Error> {
         let key = Self {
             generation,
-            public_key: encode_public_key(public_key, &mut [0; 44]).into(),
+            public_key: encode_public_key(public_key),
         };
         key.validate()?;
         Ok(key)
@@ -33,12 +35,15 @@ impl PackageKey {
         if !(1..=MAX_KEY_GENERATION).contains(&self.generation) {
             return Err(Error::InvalidPackageKey);
         }
-        self.public_key_bytes()?;
+        let key = self.public_key_bytes()?;
+        if !crate::SuitePolicy::Ed25519OrHybrid.allows(key.suite()) {
+            return Err(Error::InvalidPackageKey);
+        }
         Ok(())
     }
 
-    pub fn public_key_bytes(&self) -> Result<[u8; 32], Error> {
-        decode_key(&self.public_key).ok_or(Error::InvalidPackageKey)
+    pub fn public_key_bytes(&self) -> Result<crate::SuitePublicKey, Error> {
+        decode_public_key(&self.public_key).ok_or(Error::InvalidPackageKey)
     }
 }
 
@@ -70,7 +75,7 @@ impl Rotation {
         if !valid_identifier(&self.name)
             || !(2..=MAX_KEY_GENERATION).contains(&self.generation)
             || self.previous_key_bytes()?
-                == decode_key(&self.new_key).ok_or(Error::InvalidRotation)?
+                == decode_public_key(&self.new_key).ok_or(Error::InvalidRotation)?
         {
             return Err(Error::InvalidRotation);
         }
@@ -78,8 +83,8 @@ impl Rotation {
     }
 
     /// Decode the key that must authorize this rotation.
-    pub fn previous_key_bytes(&self) -> Result<[u8; 32], Error> {
-        decode_key(&self.previous_key).ok_or(Error::InvalidRotation)
+    pub fn previous_key_bytes(&self) -> Result<crate::SuitePublicKey, Error> {
+        decode_public_key(&self.previous_key).ok_or(Error::InvalidRotation)
     }
 }
 
@@ -113,14 +118,14 @@ mod tests {
             format_version: ROTATION_FORMAT_VERSION,
             name: "dev.xila.clock".into(),
             generation: 2,
-            previous_key: encode_public_key(&[1; 32], &mut [0; 44]).into(),
-            new_key: encode_public_key(&[2; 32], &mut [0; 44]).into(),
+            previous_key: encode_public_key(&crate::SuitePublicKey::from_ed25519(&[1; 32])),
+            new_key: encode_public_key(&crate::SuitePublicKey::from_ed25519(&[2; 32])),
         }
     }
 
     #[test]
     fn package_keys_validate_their_generation_and_encoding() {
-        let mut pin = PackageKey::new(1, &[7; 32]).unwrap();
+        let mut pin = PackageKey::new(1, &crate::SuitePublicKey::from_ed25519(&[7; 32])).unwrap();
         assert_eq!(pin.validate(), Ok(()));
         for generation in [0, MAX_KEY_GENERATION + 1] {
             pin.generation = generation;

@@ -1,9 +1,16 @@
-//! Canonical Ed25519 public key encoding for package and registry metadata.
+//! Canonical tagged public key encoding for package and registry metadata.
 
-/// Encode a raw Ed25519 public key as 44 characters of standard Base64 with padding.
-pub fn encode_public_key<'buffer>(key: &[u8; 32], buffer: &'buffer mut [u8; 44]) -> &'buffer str {
+use alloc::string::String;
+
+pub use xila_package_verification::{Suite, SuitePublicKey};
+
+/// Encode the suite name followed by standard padded Base64 of the key payload.
+pub fn encode_public_key(key: &SuitePublicKey) -> String {
+    let payload = &key.as_bytes()[1..];
+    let mut buffer = [0; 88];
+    let buffer = &mut buffer[..payload.len().div_ceil(3) * 4];
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    for (chunk, output) in key.chunks(3).zip(buffer.chunks_exact_mut(4)) {
+    for (chunk, output) in payload.chunks(3).zip(buffer.chunks_exact_mut(4)) {
         let mut block = [0; 3];
         block[..chunk.len()].copy_from_slice(chunk);
         let value = u32::from_be_bytes([0, block[0], block[1], block[2]]);
@@ -15,7 +22,11 @@ pub fn encode_public_key<'buffer>(key: &[u8; 32], buffer: &'buffer mut [u8; 44])
             };
         }
     }
-    core::str::from_utf8(buffer).expect("Base64 uses only ASCII")
+    let mut output = String::with_capacity(key.suite().name().len() + 1 + buffer.len());
+    output.push_str(key.suite().name());
+    output.push(':');
+    output.push_str(core::str::from_utf8(buffer).expect("Base64 uses only ASCII"));
+    output
 }
 
 fn base64_value(byte: u8) -> Option<u8> {
@@ -29,66 +40,73 @@ fn base64_value(byte: u8) -> Option<u8> {
     }
 }
 
-/// Decode the canonical 44-character base64 form of 32 bytes.
-pub(crate) fn decode_key(encoded: &str) -> Option<[u8; 32]> {
-    let bytes = encoded.as_bytes();
-    if bytes.len() != 44 || bytes[43] != b'=' {
+/// Decode a public key with an exact suite name, length and canonical padding.
+pub fn decode_public_key(encoded: &str) -> Option<SuitePublicKey> {
+    let (name, encoded) = encoded.split_once(':')?;
+    let suite = Suite::from_name(name).ok()?;
+    let length = suite.public_key_bytes().ok()? - 1;
+    if encoded.len() != length.div_ceil(3) * 4 {
         return None;
     }
-    let mut output = [0u8; 33];
-    for (chunk_index, (chunk, out)) in bytes.chunks_exact(4).zip(output.chunks_mut(3)).enumerate() {
+    let mut output = [0; 64];
+    for (chunk, out) in encoded
+        .as_bytes()
+        .chunks_exact(4)
+        .zip(output[..length].chunks_mut(3))
+    {
         let mut accumulator = 0u32;
         for (index, &byte) in chunk.iter().enumerate() {
-            let value = if chunk_index * 4 + index == 43 {
+            let value = if index > out.len() {
+                if byte != b'=' {
+                    return None;
+                }
                 0
             } else {
                 base64_value(byte)?
             };
             accumulator = (accumulator << 6) | u32::from(value);
         }
-        out.copy_from_slice(&accumulator.to_be_bytes()[1..]);
+        let block = accumulator.to_be_bytes();
+        if block[1 + out.len()..].iter().any(|&byte| byte != 0) {
+            return None;
+        }
+        out.copy_from_slice(&block[1..1 + out.len()]);
     }
-    // Reject non-canonical encodings: the unused low bits must be zero.
-    if base64_value(bytes[42])? & 0b11 != 0 || output[32] != 0 {
-        return None;
-    }
-    let mut key = [0u8; 32];
-    key.copy_from_slice(&output[..32]);
-    Some(key)
+    SuitePublicKey::from_payload(suite, &output[..length]).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::string::ToString;
 
     #[test]
     fn canonical_public_key_round_trips() {
-        let key = core::array::from_fn(|index| index as u8);
-        let mut buffer = [0; 44];
-        let encoded = encode_public_key(&key, &mut buffer);
-        assert_eq!(encoded, "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=");
-        assert_eq!(decode_key(encoded), Some(key));
+        let payload = core::array::from_fn::<_, 32, _>(|index| index as u8);
+        let key = SuitePublicKey::from_payload(Suite::Ed25519, &payload).unwrap();
+        let encoded = encode_public_key(&key);
+        assert_eq!(
+            encoded,
+            "ed25519:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+        );
+        assert_eq!(decode_public_key(&encoded), Some(key));
+        assert_eq!(decode_public_key(&encoded[8..]), None);
+        let key = SuitePublicKey::from_payload(Suite::Ed25519SlhDsaSha2_128s, &[1; 64]).unwrap();
+        assert_eq!(decode_public_key(&encode_public_key(&key)), Some(key));
     }
 
     #[test]
-    fn rejects_padding_before_the_last_character() {
-        let mut buffer = [0; 44];
-        let encoded = encode_public_key(&[0; 32], &mut buffer);
-        for index in (3..43).step_by(4) {
-            let mut alias = encoded.to_string();
+    fn rejects_noncanonical_padding() {
+        let key = SuitePublicKey::from_payload(Suite::Ed25519, &[0; 32]).unwrap();
+        let encoded = encode_public_key(&key);
+        for index in (11..51).step_by(4) {
+            let mut alias = encoded.clone();
             alias.replace_range(index..=index, "=");
-            assert_eq!(decode_key(&alias), None, "padding at offset {index}");
+            assert_eq!(decode_public_key(&alias), None);
         }
-    }
-
-    #[test]
-    fn rejects_nonzero_padding_bits() {
-        let mut buffer = [0; 44];
-        let mut encoded = encode_public_key(&[0; 32], &mut buffer).to_string();
         for character in ["B", "C", "D"] {
-            encoded.replace_range(42..43, character);
-            assert_eq!(decode_key(&encoded), None);
+            let mut alias = encoded.clone();
+            alias.replace_range(50..51, character);
+            assert_eq!(decode_public_key(&alias), None);
         }
     }
 }

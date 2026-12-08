@@ -15,7 +15,7 @@ use xila_package_bundle::{decode_sha256, verify_signature};
 use xila_package_manifest::{
     MANIFEST_PATH, MAX_MANIFEST_BYTES, Manifest, ManifestFile, SIGNATURE_PATH,
 };
-use xila_package_verification::{ContentVerifier, PublicKey};
+use xila_package_verification::{ContentVerifier, Suite, SuitePublicKey};
 
 use crate::{Error, require_ordinary_file};
 
@@ -51,7 +51,7 @@ enum State {
     ManifestHeader,
     Manifest { size: usize, received: usize },
     AfterManifest,
-    Signature { received: usize },
+    Signature { size: usize, received: usize },
     Files,
     Payload,
     End,
@@ -64,11 +64,11 @@ enum State {
 ///   decoding succeeds when no trusted key is supplied), then released before
 ///   payload verification begins. The parsed manifest also allocates a bounded
 ///   inventory. The signature check itself feeds the domain separator, the
-///   length and the buffered bytes to Ed25519 in parts and allocates nothing.
+///   tagged public key, length and buffered bytes to the verifier in parts.
 /// - Each payload is hashed with a constant-size SHA-256 state, independently
 ///   of its size; the caller owns the 512-byte I/O buffer.
-/// - When a trusted key is supplied, the detached *ordinary* Ed25519 signature
-///   is verified before the first payload is processed.
+/// - When a trusted key is supplied, hold only one bounded detached signature.
+///   Release it after verifying the header, before processing the first payload.
 /// - Every TAR entry must be a regular file. Because the upstream streaming
 ///   parser silently skips special entries, a skipped nonzero block is rejected
 ///   here (including directory, PAX, link, and extension headers).
@@ -79,11 +79,11 @@ enum State {
 /// written into temporary staging until the complete package is verified.
 pub struct StreamingVerifier<'a> {
     parser: TarStreamParser,
-    trusted: Option<&'a PublicKey>,
+    trusted: Option<&'a SuitePublicKey>,
     state: State,
     raw_manifest: Vec<u8>,
     manifest: Option<Manifest>,
-    signature: [u8; 64],
+    signature: Vec<u8>,
     has_signature: bool,
     signature_verified: bool,
     file_index: usize,
@@ -92,14 +92,14 @@ pub struct StreamingVerifier<'a> {
 }
 
 impl<'a> StreamingVerifier<'a> {
-    pub fn new(trusted: Option<&'a PublicKey>) -> Self {
+    pub fn new(trusted: Option<&'a SuitePublicKey>) -> Self {
         Self {
             parser: TarStreamParser::new(),
             trusted,
             state: State::ManifestHeader,
             raw_manifest: Vec::new(),
             manifest: None,
-            signature: [0; 64],
+            signature: Vec::new(),
             has_signature: false,
             signature_verified: false,
             file_index: 0,
@@ -129,6 +129,7 @@ impl<'a> StreamingVerifier<'a> {
         if result.is_err() {
             self.failed = true;
             self.raw_manifest = Vec::new();
+            self.signature = Vec::new();
         }
         result
     }
@@ -186,11 +187,21 @@ impl<'a> StreamingVerifier<'a> {
                 Ok(None)
             }
             State::AfterManifest if path == SIGNATURE_PATH => {
-                if size != self.signature.len() {
+                let valid_size = if let Some(trusted) = self.trusted {
+                    trusted.suite().signature_bytes() == Ok(size)
+                } else {
+                    [
+                        Suite::Ed25519,
+                        Suite::SlhDsaSha2_128s,
+                        Suite::Ed25519SlhDsaSha2_128s,
+                    ]
+                    .into_iter()
+                    .any(|suite| suite.signature_bytes() == Ok(size))
+                };
+                if !valid_size {
                     return Err(Error::InvalidSignature);
                 }
-                self.has_signature = true;
-                self.state = State::Signature { received: 0 };
+                self.state = State::Signature { size, received: 0 };
                 Ok(None)
             }
             State::AfterManifest | State::Files => {
@@ -256,17 +267,39 @@ impl<'a> StreamingVerifier<'a> {
                 }
                 Ok(None)
             }
-            State::Signature { received } => {
-                let next = received
-                    .checked_add(bytes.len())
-                    .filter(|&len| len <= 64)
-                    .ok_or(Error::InvalidSignature)?;
-                self.signature[received..next].copy_from_slice(bytes);
-                self.state = if next == 64 {
-                    State::Files
+            State::Signature { size, received } => {
+                let next = received + bytes.len();
+                if next > size || (remaining == 0 && next != size) {
+                    return Err(Error::InvalidSignature);
+                }
+                if received == 0 {
+                    let identifier = *bytes.first().ok_or(Error::InvalidSignature)?;
+                    let suite =
+                        Suite::from_byte(identifier).map_err(crate::signature_encoding_error)?;
+                    if suite
+                        .signature_bytes()
+                        .map_err(crate::signature_encoding_error)?
+                        != size
+                        || self.trusted.is_some_and(|trusted| trusted.suite() != suite)
+                    {
+                        return Err(Error::InvalidSignature);
+                    }
+                    if self.trusted.is_some() {
+                        self.signature = Vec::with_capacity(size);
+                    }
+                }
+                if self.trusted.is_some() {
+                    self.signature.extend_from_slice(bytes);
+                }
+                if next == size {
+                    self.has_signature = true;
+                    self.state = State::Files;
                 } else {
-                    State::Signature { received: next }
-                };
+                    self.state = State::Signature {
+                        size,
+                        received: next,
+                    };
+                }
                 Ok(None)
             }
             State::Payload => {
@@ -310,7 +343,11 @@ impl<'a> StreamingVerifier<'a> {
                 return Err(Error::MissingSignature);
             }
             verify_signature(&self.raw_manifest, &self.signature, trusted)
-                .map_err(|_| Error::InvalidSignature)?;
+                .map_err(crate::bundle_signature_error)?;
+            self.signature = Vec::new();
+            let manifest = self.manifest.as_ref().ok_or(Error::InvalidManifest)?;
+            xila_package_manifest::require_canonical(manifest, &self.raw_manifest)
+                .map_err(Error::from_manifest)?;
         }
         self.raw_manifest = Vec::new();
         self.signature_verified = true;
@@ -352,7 +389,7 @@ impl<'a> StreamingVerifier<'a> {
 /// until EOF and StreamingVerifier::finish() have both succeeded.
 pub fn inspect_streaming<S, E>(
     mut read_block: S,
-    trusted: Option<&PublicKey>,
+    trusted: Option<&SuitePublicKey>,
 ) -> Result<Manifest, StreamError<E>>
 where
     S: FnMut(&mut [u8; BLOCKSIZE]) -> Result<bool, E>,
@@ -376,7 +413,7 @@ where
 /// produced.
 pub fn extract_streaming<S, W, E>(
     mut read_block: S,
-    trusted: Option<&PublicKey>,
+    trusted: Option<&SuitePublicKey>,
     mut write: W,
 ) -> Result<Manifest, StreamError<E>>
 where
@@ -420,7 +457,7 @@ mod tests {
         hasher.finish().unwrap()
     }
 
-    fn fixture(sign: bool) -> (Vec<u8>, PublicKey, Vec<u8>) {
+    fn fixture(sign: bool) -> (Vec<u8>, SuitePublicKey, Vec<u8>) {
         let wasm = vec![42_u8; 8 * 1024 + 17];
         let icon = b"distinct-icon-resource".to_vec();
         let manifest = Manifest {
@@ -438,11 +475,17 @@ mod tests {
             metadata: None,
         };
         let private = SigningKey::from_bytes(&[7_u8; 32]);
-        let public = PublicKey::from_bytes(&private.verifying_key().to_bytes()).unwrap();
+        let public = xila_package_manifest::SuitePublicKey::from_ed25519(
+            &private.verifying_key().to_bytes(),
+        );
         let json = xila_package_manifest::encode(&manifest).unwrap();
-        let signature = private
-            .sign(&signing_message(json.as_bytes()).unwrap())
-            .to_bytes();
+        let signature = [
+            &[1][..],
+            &private
+                .sign(&signing_message(json.as_bytes(), &public).unwrap())
+                .to_bytes(),
+        ]
+        .concat();
         let mut archive = Vec::new();
         write_package(
             &mut archive,
@@ -457,7 +500,7 @@ mod tests {
                     bytes: &icon,
                 },
             ],
-            sign.then_some(&signature),
+            sign.then_some(signature.as_slice()),
         )
         .unwrap();
         (archive, public, icon)
@@ -465,7 +508,7 @@ mod tests {
 
     fn from_bytes<E>(
         bytes: &[u8],
-        trusted: Option<&PublicKey>,
+        trusted: Option<&SuitePublicKey>,
     ) -> Result<Manifest, StreamError<E>> {
         assert_eq!(bytes.len() % 512, 0);
         let mut blocks = bytes.as_chunks::<512>().0.iter();
@@ -489,7 +532,7 @@ mod tests {
     /// that chunks arrive in order with consistent `first`/`last` flags.
     fn extract_all(
         bytes: &[u8],
-        trusted: Option<&PublicKey>,
+        trusted: Option<&SuitePublicKey>,
     ) -> Result<(Manifest, Extracted), StreamError<()>> {
         let mut blocks = bytes.as_chunks::<512>().0.iter();
         let mut files: Extracted = Vec::new();
@@ -593,7 +636,8 @@ mod tests {
     fn extraction_delivers_nothing_before_the_signature_is_verified() {
         let (archive, _, _) = fixture(true);
         let other = SigningKey::from_bytes(&[8_u8; 32]);
-        let other = PublicKey::from_bytes(&other.verifying_key().to_bytes()).unwrap();
+        let other =
+            xila_package_manifest::SuitePublicKey::from_ed25519(&other.verifying_key().to_bytes());
         assert_eq!(
             extract_all(&archive, Some(&other)).err(),
             Some(StreamError::Package(Error::InvalidSignature))
@@ -677,12 +721,12 @@ mod tests {
     #[test]
     fn rejects_unsupported_manifest_versions_in_both_readers() {
         let (mut archive, _, _) = fixture(false);
-        let format = br#""format_version":3"#;
+        let format = br#""format_version":4"#;
         let offset = archive
             .windows(format.len())
             .position(|bytes| bytes == format)
             .unwrap();
-        archive[offset + format.len() - 1] = b'2';
+        archive[offset + format.len() - 1] = b'3';
         assert_eq!(
             crate::inspect_unsigned(&archive),
             Err(Error::UnsupportedManifestVersion)
@@ -933,7 +977,7 @@ mod tests {
         // Corrupt the signature and confirm the buffer is released on failure
         // and the verifier stays permanently poisoned.
         let signature_data_block = 1 + manifest_length.div_ceil(BLOCKSIZE) + 1;
-        archive[signature_data_block * BLOCKSIZE] ^= 0xff;
+        archive[signature_data_block * BLOCKSIZE + 1] ^= 0xff;
         let mut failing = StreamingVerifier::new(Some(&public));
         let mut observed = None;
         for chunk in archive.as_chunks::<BLOCKSIZE>().0 {

@@ -25,7 +25,7 @@
       ]
     },
     "format_version": {
-      "const": 2
+      "const": 3
     },
     "repository": {
       "oneOf": [
@@ -77,8 +77,8 @@
             },
             "public_key": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$",
-              "description": "Canonical base64 encoding of a raw 32-byte Ed25519 public key."
+              "pattern": "^(?:ed25519:[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=|ed25519\\+slh-dsa-sha2-128s:[A-Za-z0-9+/]{85}[AQgw]==)$(?![\\s\\S])",
+              "description": "Suite name, colon and canonical Base64 key payload."
             }
           }
         }

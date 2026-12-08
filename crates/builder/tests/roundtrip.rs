@@ -1,6 +1,6 @@
 use std::{fs, process::Command};
 use tempfile::tempdir;
-use xila_package_manifest::encode_public_key;
+use xila_package_manifest::{SuitePublicKey, encode_public_key};
 
 #[test]
 fn command_generates_updates_and_packs() {
@@ -165,10 +165,17 @@ fn external_signing_authenticates_manifest_and_payload() {
         "--xila-version",
         "0.1"
     ]));
+    let signer = SigningKey::from_bytes(&[42; 32]);
+    fs::write(
+        &key,
+        SuitePublicKey::from_ed25519(signer.verifying_key().as_bytes()).as_bytes(),
+    )
+    .unwrap();
     assert!(args(&[
         "manifest",
         "signing-payload",
         manifest.to_str().unwrap(),
+        key.to_str().unwrap(),
         payload.to_str().unwrap()
     ]));
     let mut noncanonical = fs::read(&manifest).unwrap();
@@ -179,11 +186,18 @@ fn external_signing_authenticates_manifest_and_payload() {
         "manifest",
         "signing-payload",
         noncanonical_path.to_str().unwrap(),
+        key.to_str().unwrap(),
         temp.path().join("bad-payload").to_str().unwrap()
     ]));
-    let signer = SigningKey::from_bytes(&[42; 32]);
-    fs::write(&sig, signer.sign(&fs::read(&payload).unwrap()).to_bytes()).unwrap();
-    fs::write(&key, signer.verifying_key().to_bytes()).unwrap();
+    fs::write(
+        &sig,
+        [
+            &[1][..],
+            &signer.sign(&fs::read(&payload).unwrap()).to_bytes(),
+        ]
+        .concat(),
+    )
+    .unwrap();
     assert!(args(&[
         "pack",
         source.to_str().unwrap(),
@@ -253,15 +267,28 @@ fn externally_signed_developer_bundle_authenticates_shortcut() {
         bundle.to_str().unwrap()
     ]));
     let manifest = bundle.join(".xila/manifest.json");
+    let signer = SigningKey::from_bytes(&[42; 32]);
+    fs::write(
+        &key,
+        SuitePublicKey::from_ed25519(signer.verifying_key().as_bytes()).as_bytes(),
+    )
+    .unwrap();
     assert!(args(&[
         "manifest",
         "signing-payload",
         manifest.to_str().unwrap(),
+        key.to_str().unwrap(),
         payload.to_str().unwrap()
     ]));
-    let signer = SigningKey::from_bytes(&[42; 32]);
-    fs::write(&sig, signer.sign(&fs::read(&payload).unwrap()).to_bytes()).unwrap();
-    fs::write(&key, signer.verifying_key().to_bytes()).unwrap();
+    fs::write(
+        &sig,
+        [
+            &[1][..],
+            &signer.sign(&fs::read(&payload).unwrap()).to_bytes(),
+        ]
+        .concat(),
+    )
+    .unwrap();
     assert!(args(&[
         "pack",
         source.to_str().unwrap(),
@@ -388,7 +415,7 @@ fn registry_entry_is_generated_from_and_checked_against_a_signed_bundle() {
     ]));
 
     let mut foreign_pin = xila_package_manifest::decode_registry_entry(entry.as_bytes()).unwrap();
-    let foreign_key = fs::read(path("other.pub")).unwrap().try_into().unwrap();
+    let foreign_key = SuitePublicKey::from_bytes(&fs::read(path("other.pub")).unwrap()).unwrap();
     foreign_pin.package_key = xila_package_manifest::PackageKey::new(1, &foreign_key).unwrap();
     fs::write(
         path("foreign.json"),
@@ -549,12 +576,10 @@ fn registry_init_creates_a_registry_that_signs_and_verifies_end_to_end() {
     assert!(temp.path().join("registry/rotations").is_dir());
     assert!(temp.path().join("registry/packages").is_dir());
     let root = fs::read_to_string(path("registry/root.json")).unwrap();
-    let repository_public = fs::read(path("private/repository.pub"))
-        .unwrap()
-        .try_into()
-        .unwrap();
+    let repository_public =
+        SuitePublicKey::from_bytes(&fs::read(path("private/repository.pub")).unwrap()).unwrap();
     assert!(
-        root.contains(encode_public_key(&repository_public, &mut [0; 44])),
+        root.contains(&encode_public_key(&repository_public)),
         "{root}"
     );
     assert!(root.contains(r#""id":"repository""#), "{root}");
@@ -576,7 +601,39 @@ fn registry_init_creates_a_registry_that_signs_and_verifies_end_to_end() {
     );
 
     // Add one entry for a test package with its own key.
-    assert!(run(&["key", "generate", &path("dev.seed"), &path("dev.pub")]).0);
+    for (seed, public) in [
+        ("private/hybrid-root.seed", "registry/hybrid-root.pub"),
+        (
+            "private/hybrid-repository.seed",
+            "private/hybrid-repository.pub",
+        ),
+        ("dev.seed", "dev.pub"),
+    ] {
+        let (success, _, stderr) = run(&[
+            "key",
+            "generate",
+            &path(seed),
+            &path(public),
+            "--suite",
+            "ed25519+slh-dsa-sha2-128s",
+        ]);
+        assert!(success, "{stderr}");
+    }
+    fs::remove_file(path("registry/root.json")).unwrap();
+    fs::remove_file(path("registry/root.json.sig")).unwrap();
+    let (success, _, stderr) = run(&[
+        "registry",
+        "root",
+        &path("private/hybrid-root.seed"),
+        "root",
+        &path("private/hybrid-repository.pub"),
+        "repository",
+        "2",
+        &path("registry/root.json"),
+        "--package-policy",
+        "hybrid-required",
+    ]);
+    assert!(success, "{stderr}");
 
     fs::create_dir_all(temp.path().join("source/executables")).unwrap();
     fs::write(temp.path().join("source/executables/clock.wasm"), b"clock").unwrap();
@@ -613,8 +670,8 @@ fn registry_init_creates_a_registry_that_signs_and_verifies_end_to_end() {
         "registry",
         "sign",
         &path("registry"),
-        &path("registry/root.pub"),
-        &path("private/repository.seed"),
+        &path("registry/hybrid-root.pub"),
+        &path("private/hybrid-repository.seed"),
         &path("site"),
     ]);
     assert!(success, "{stderr}");
@@ -622,7 +679,7 @@ fn registry_init_creates_a_registry_that_signs_and_verifies_end_to_end() {
         "registry",
         "verify-signed",
         &path("site"),
-        &path("registry/root.pub"),
+        &path("registry/hybrid-root.pub"),
     ]);
     assert!(success, "{stderr}");
     assert!(
@@ -636,8 +693,8 @@ fn registry_init_creates_a_registry_that_signs_and_verifies_end_to_end() {
             "registry",
             "sign",
             &path("registry"),
-            &path("registry/root.pub"),
-            &path("private/root.seed"),
+            &path("registry/hybrid-root.pub"),
+            &path("private/hybrid-root.seed"),
             &path("site-wrong"),
         ])
         .0
@@ -842,10 +899,8 @@ fn registry_publication_checks_ownership_and_key_rotations() {
     ))
     .unwrap();
     let pin = |generation, key| {
-        let bytes = fs::read(path(&format!("{key}.pub")))
-            .unwrap()
-            .try_into()
-            .unwrap();
+        let bytes =
+            SuitePublicKey::from_bytes(&fs::read(path(&format!("{key}.pub"))).unwrap()).unwrap();
         PackageKey::new(generation, &bytes).unwrap()
     };
     let write = |entry: &RegistryEntry, destination: &str| {
@@ -931,9 +986,11 @@ fn registry_publication_checks_ownership_and_key_rotations() {
     fs::write(&signature_path, []).unwrap();
     rejects(
         &["registry", "check", &path("registry")],
-        "rotation signature must be 64 bytes",
+        "invalid rotation signature encoding",
     );
-    fs::write(&signature_path, [0; 64]).unwrap();
+    let mut invalid_signature = signature.clone();
+    invalid_signature[1] ^= 1;
+    fs::write(&signature_path, invalid_signature).unwrap();
     rejects(
         &["registry", "check", &path("registry")],
         "signature not made by a trusted key",
@@ -1042,7 +1099,9 @@ fn registry_publication_checks_ownership_and_key_rotations() {
         "file is not listed in the index with this hash",
     );
     fs::write(&published_rotation, original).unwrap();
-    fs::write(&published_signature, [0; 64]).unwrap();
+    let mut invalid_signature = fs::read(&published_signature).unwrap();
+    invalid_signature[1] ^= 1;
+    fs::write(&published_signature, invalid_signature).unwrap();
     rejects(
         &[
             "registry",

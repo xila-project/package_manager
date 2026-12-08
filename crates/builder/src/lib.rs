@@ -22,7 +22,7 @@ enum InventoryMode {
 use getargs_derive::{GetArgs, Subcommand};
 use std::{
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 use xila_package_bundle::FileHasher;
@@ -236,21 +236,13 @@ fn pack(
         })
         .collect();
 
-    let signature = if let Some(path) = signature {
-        let signature = fs::read(path)?;
-        let signature: [u8; 64] = signature
-            .try_into()
-            .map_err(|_| invalid("signature must be exactly 64 bytes"))?;
-        Some(signature)
-    } else {
-        None
-    };
+    let signature = signature.map(key::read_signature).transpose()?;
 
     // Write to a sibling temporary file first; do not leave a partial archive.
     let temporary = output.with_extension("xpk.tmp");
     let operation = (|| -> Result<()> {
         let file = File::create(&temporary)?;
-        xila_package_writer::write_package(file, &manifest, &sources, signature.as_ref())?;
+        xila_package_writer::write_package(file, &manifest, &sources, signature.as_deref())?;
         // The reader is a second implementation of framing/inventory checks.
         let archive = fs::read(&temporary)?;
         xila_package_reader::inspect_unsigned(&archive)
@@ -264,8 +256,7 @@ fn pack(
     operation
 }
 
-/// Export the exact canonical manifest message for an external Ed25519 signer.
-fn manifest_signing_payload(manifest: &Path, output: &Path) -> Result<()> {
+fn canonical_manifest(manifest: &Path) -> Result<Vec<u8>> {
     let raw = fs::read(manifest)?;
     let decoded = xila_package_manifest::decode(&raw)
         .map_err(|error| manifest_error("invalid manifest", error))?;
@@ -274,23 +265,29 @@ fn manifest_signing_payload(manifest: &Path, output: &Path) -> Result<()> {
     if canonical.as_bytes() != raw {
         return Err(invalid("cannot sign a noncanonical manifest").into());
     }
-    let message = xila_package_bundle::signing_message(&raw)
+    Ok(raw)
+}
+
+fn manifest_signing_payload(manifest: &Path, public_key: &Path, output: &Path) -> Result<()> {
+    let raw = canonical_manifest(manifest)?;
+    let key = key::read_public_key(public_key)?;
+    let message = xila_package_bundle::signing_message(&raw, &key)
         .map_err(|_| invalid("invalid signing message"))?;
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(output)?;
-    file.write_all(&message)?;
+    key::write_new(output, &message, false)?;
     Ok(())
 }
 
-/// Verify a signed archive against a caller-selected raw Ed25519 public key.
+fn sign_manifest(manifest: &Path, signing_key: &Path, output: &Path) -> Result<()> {
+    let raw = canonical_manifest(manifest)?;
+    let signer = key::read_seed(signing_key)?;
+    let signature = signer.sign_document(xila_package_manifest::SIGNED_DOMAIN, &raw)?;
+    key::write_new(output, &signature, false)?;
+    Ok(())
+}
+
+/// Verify a signed archive against a caller-selected tagged public key.
 fn verify_archive(archive: &Path, public_key: &Path) -> Result<()> {
-    let raw: [u8; 32] = fs::read(public_key)?
-        .try_into()
-        .map_err(|_| invalid("public key must be exactly 32 raw bytes"))?;
-    let key = xila_package_verification::PublicKey::from_bytes(&raw)
-        .map_err(|_| invalid("invalid Ed25519 public key"))?;
+    let key = key::read_public_key(public_key)?;
     xila_package_reader::verify_signed(&fs::read(archive)?, &key)
         .map_err(package_verification_error)?;
     Ok(())
@@ -314,7 +311,7 @@ pub enum Command<'a> {
         /// New .xpk file (default `target/<identifier>-<version>.xpk` in the project).
         #[arg(long)]
         output: Option<&'a str>,
-        /// Raw 32-byte Ed25519 seed file. Omit it for an unsigned package.
+        /// Tagged private seed file. Omit it for an unsigned package.
         #[arg(long)]
         signing_key: Option<&'a str>,
         /// Override the target triple in the project metadata.
@@ -328,7 +325,7 @@ pub enum Command<'a> {
     Manifest(ManifestCommand<'a>),
     /// Build an unpacked, self-contained application bundle or archive it.
     Bundle(BundleCommand<'a>),
-    /// Generate or inspect raw Ed25519 signing keys (stateless, explicit paths).
+    /// Generate or inspect tagged signing keys (stateless, explicit paths).
     Key(KeyCommand<'a>),
     /// Generate or check registry entries for released, signed archives.
     Registry(RegistryCommand<'a>),
@@ -347,7 +344,7 @@ pub enum Command<'a> {
         manifest: &'a str,
         /// Destination archive path.
         output: &'a str,
-        /// Optional 64-byte Ed25519 signature prepared outside this tool.
+        /// Optional suite-tagged signature prepared outside this tool.
         signature: Option<&'a str>,
     },
 }
@@ -364,7 +361,7 @@ pub enum RegistryOperation<'a> {
     Entry {
         /// Signed .xpk archive.
         archive: &'a str,
-        /// Raw 32-byte public key of the package.
+        /// Tagged public key of the package.
         public_key: &'a str,
         /// HTTPS download URL of the archive.
         url: &'a str,
@@ -398,9 +395,9 @@ pub enum RegistryOperation<'a> {
         name: &'a str,
         /// New package key generation.
         generation: u32,
-        /// Raw 32-byte private seed of the previous package key.
+        /// Tagged private seed of the previous package key.
         previous_seed: &'a str,
-        /// Raw 32-byte public key of the new package key.
+        /// Tagged public key of the new package key.
         new_public_key: &'a str,
         /// New rotation JSON file. The signature goes next to it.
         output: &'a str,
@@ -424,11 +421,11 @@ pub enum RegistryOperation<'a> {
     /// Write a root-signed root.json (and root.json.sig) naming the root and
     /// repository keys. Run offline with the root key; never overwrites.
     Root {
-        /// Raw 32-byte private seed of the root key.
+        /// Tagged private seed of the root key.
         root_seed: &'a str,
         /// Identifier of the root key, e.g. root-2026.
         root_id: &'a str,
-        /// Raw 32-byte public key of the repository key.
+        /// Tagged public key of the repository key.
         repository_public_key: &'a str,
         /// Identifier of the repository key, e.g. repository-2026.
         repository_id: &'a str,
@@ -436,15 +433,18 @@ pub enum RegistryOperation<'a> {
         version: u64,
         /// New root.json file (the signature is written next to it).
         output: &'a str,
+        /// Package suite policy: ed25519, ed25519-or-hybrid or hybrid-required.
+        #[arg(long)]
+        package_policy: Option<&'a str>,
     },
     /// Check a registry, then write it signed by the repository key into a
     /// new directory with signed entries and index, and the existing signed rotations.
     Sign {
         /// Registry root containing root.json, packages and rotations.
         registry: &'a str,
-        /// Raw 32-byte public key of the root key (as pinned on devices).
+        /// Tagged public key of the root key (as pinned on devices).
         root_public_key: &'a str,
-        /// Raw 32-byte private seed of a repository key listed in root.json.
+        /// Tagged private seed of a repository key listed in root.json.
         repository_seed: &'a str,
         /// New output directory.
         output: &'a str,
@@ -475,14 +475,14 @@ pub enum RegistryOperation<'a> {
     /// Print the fingerprint of a raw public key, as devices show it before
     /// trusting a repository's root key.
     Fingerprint {
-        /// Raw 32-byte public key file.
+        /// Tagged public key file.
         public_key: &'a str,
     },
     /// Verify a signed registry from the pinned root key, as a device would.
     VerifySigned {
         /// Signed registry directory (output of `registry sign`).
         site: &'a str,
-        /// Raw 32-byte public key of the root key.
+        /// Tagged public key of the root key.
         root_public_key: &'a str,
         /// Reject an index expired at this Unix time (default: now; 0 skips).
         #[arg(long)]
@@ -534,18 +534,21 @@ pub struct KeyCommand<'a> {
 
 #[derive(Debug, Subcommand)]
 pub enum KeyOperation<'a> {
-    /// Generate a new Ed25519 key pair for a package or registry role.
+    /// Generate a signed-package or registry key pair.
     Generate {
-        /// New raw 32-byte private seed file (created owner-only).
+        /// New tagged private seed file (created owner-only).
         seed: &'a str,
-        /// New raw 32-byte public key file.
+        /// New suite-tagged public key file.
         public_key: &'a str,
+        /// Suite name. Defaults to ed25519.
+        #[arg(long)]
+        suite: Option<&'a str>,
     },
     /// Derive the raw public key of an existing private seed.
     Public {
-        /// Existing raw 32-byte private seed file.
+        /// Existing tagged private seed file.
         seed: &'a str,
-        /// New raw 32-byte public key file.
+        /// New suite-tagged public key file.
         public_key: &'a str,
     },
 }
@@ -587,7 +590,7 @@ pub enum BundleOperation<'a> {
         directory: &'a str,
         /// New output bundle directory (must not exist).
         output: &'a str,
-        /// Optional raw 32-byte Ed25519 private seed file outside source.
+        /// Optional tagged private seed file outside source.
         #[arg(long)]
         signing_key: Option<&'a str>,
     },
@@ -595,6 +598,8 @@ pub enum BundleOperation<'a> {
     SigningPayload {
         /// Previously built, unsigned bundle.
         directory: &'a str,
+        /// Tagged public key of the external signer.
+        public_key: &'a str,
         /// File to create containing the exact message to sign.
         output: &'a str,
     },
@@ -602,9 +607,9 @@ pub enum BundleOperation<'a> {
     AttachSignature {
         /// Previously built, unsigned bundle.
         directory: &'a str,
-        /// Raw 64-byte Ed25519 signature.
+        /// Suite-tagged detached signature.
         signature: &'a str,
-        /// Raw 32-byte Ed25519 public key for signature verification.
+        /// Suite-tagged public key for signature verification.
         public_key: &'a str,
     },
     /// Verify every payload hash and optionally the package signature.
@@ -649,7 +654,17 @@ pub enum ManifestOperation<'a> {
         xila_version: XilaVersion,
     },
     /// Export the exact canonical manifest signing payload.
-    SigningPayload { manifest: &'a str, output: &'a str },
+    SigningPayload {
+        manifest: &'a str,
+        public_key: &'a str,
+        output: &'a str,
+    },
+    /// Sign a canonical manifest with a tagged private seed.
+    Sign {
+        manifest: &'a str,
+        signing_key: &'a str,
+        output: &'a str,
+    },
     /// Refresh file sizes and hashes in an existing manifest.
     Update {
         /// Directory containing payload files.
@@ -706,9 +721,24 @@ pub fn execute(command_line: CommandLine<'_>) -> Result<()> {
                 target,
                 xila_version,
             ),
-            ManifestOperation::SigningPayload { manifest, output } => {
-                manifest_signing_payload(Path::new(manifest), Path::new(output))
-            }
+            ManifestOperation::SigningPayload {
+                manifest,
+                public_key,
+                output,
+            } => manifest_signing_payload(
+                Path::new(manifest),
+                Path::new(public_key),
+                Path::new(output),
+            ),
+            ManifestOperation::Sign {
+                manifest,
+                signing_key,
+                output,
+            } => sign_manifest(
+                Path::new(manifest),
+                Path::new(signing_key),
+                Path::new(output),
+            ),
             ManifestOperation::Update {
                 directory,
                 manifest,
@@ -743,9 +773,15 @@ pub fn execute(command_line: CommandLine<'_>) -> Result<()> {
                 Path::new(output),
                 signing_key.map(Path::new),
             ),
-            BundleOperation::SigningPayload { directory, output } => {
-                bundle::export_signing_payload(Path::new(directory), Path::new(output))
-            }
+            BundleOperation::SigningPayload {
+                directory,
+                public_key,
+                output,
+            } => bundle::export_signing_payload(
+                Path::new(directory),
+                Path::new(public_key),
+                Path::new(output),
+            ),
             BundleOperation::AttachSignature {
                 directory,
                 signature,
@@ -770,8 +806,16 @@ pub fn execute(command_line: CommandLine<'_>) -> Result<()> {
             TargetOperation::Compatible { package, device } => target_compatible(package, device),
         },
         Command::Key(KeyCommand { command }) => match command {
-            KeyOperation::Generate { seed, public_key } => {
-                key::generate(Path::new(seed), Path::new(public_key))
+            KeyOperation::Generate {
+                seed,
+                public_key,
+                suite,
+            } => {
+                let suite = suite
+                    .map(xila_package_manifest::Suite::from_name)
+                    .transpose()?
+                    .unwrap_or(xila_package_manifest::Suite::Ed25519);
+                key::generate(Path::new(seed), Path::new(public_key), suite)
             }
             KeyOperation::Public { seed, public_key } => {
                 key::public(Path::new(seed), Path::new(public_key))
@@ -836,6 +880,7 @@ pub fn execute(command_line: CommandLine<'_>) -> Result<()> {
                 repository_id,
                 version,
                 output,
+                package_policy,
             } => registry::root(
                 Path::new(root_seed),
                 root_id,
@@ -843,6 +888,12 @@ pub fn execute(command_line: CommandLine<'_>) -> Result<()> {
                 repository_id,
                 version,
                 Path::new(output),
+                match package_policy.unwrap_or("ed25519-or-hybrid") {
+                    "ed25519" => xila_package_manifest::SuitePolicy::Ed25519,
+                    "ed25519-or-hybrid" => xila_package_manifest::SuitePolicy::Ed25519OrHybrid,
+                    "hybrid-required" => xila_package_manifest::SuitePolicy::HybridRequired,
+                    _ => return Err(invalid("unknown package suite policy").into()),
+                },
             ),
             RegistryOperation::Sign {
                 registry: directory,
@@ -967,7 +1018,7 @@ mod tests {
             public_key.to_str().unwrap(),
         ];
         execute(CommandLine::from_args(arguments.into_iter()).unwrap()).unwrap();
-        assert_eq!(fs::read(&public_key).unwrap().len(), 32);
+        assert_eq!(fs::read(&public_key).unwrap().len(), 33);
         fs::remove_dir_all(directory).unwrap();
     }
 }

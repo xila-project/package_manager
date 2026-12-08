@@ -245,9 +245,11 @@ fn origin(version: &str, repository: Option<&str>) -> Origin {
         package_key: repository.map(|_| {
             xila_package_manifest::PackageKey::new(
                 1,
-                &ed25519_dalek::SigningKey::from_bytes(&[42; 32])
-                    .verifying_key()
-                    .to_bytes(),
+                &xila_package_manifest::SuitePublicKey::from_ed25519(
+                    &ed25519_dalek::SigningKey::from_bytes(&[42; 32])
+                        .verifying_key()
+                        .to_bytes(),
+                ),
             )
             .unwrap()
         }),
@@ -637,7 +639,11 @@ fn upgrade_persists_the_key_only_after_a_valid_rotation_chain() {
     let second = SigningKey::from_bytes(&[43; 32]);
     let third = SigningKey::from_bytes(&[44; 32]);
     let pin = |generation, key: &SigningKey| {
-        PackageKey::new(generation, &key.verifying_key().to_bytes()).unwrap()
+        PackageKey::new(
+            generation,
+            &xila_package_manifest::SuitePublicKey::from_ed25519(&key.verifying_key().to_bytes()),
+        )
+        .unwrap()
     };
     let record = |generation, previous: &SigningKey, new: &SigningKey| {
         encode_rotation(&Rotation {
@@ -645,15 +651,31 @@ fn upgrade_persists_the_key_only_after_a_valid_rotation_chain() {
             format_version: ROTATION_FORMAT_VERSION,
             name: NAME.into(),
             generation,
-            previous_key: encode_public_key(&previous.verifying_key().to_bytes(), &mut [0; 44])
-                .into(),
-            new_key: encode_public_key(&new.verifying_key().to_bytes(), &mut [0; 44]).into(),
+            previous_key: encode_public_key(&xila_package_manifest::SuitePublicKey::from_ed25519(
+                &previous.verifying_key().to_bytes(),
+            )),
+            new_key: encode_public_key(&xila_package_manifest::SuitePublicKey::from_ed25519(
+                &new.verifying_key().to_bytes(),
+            )),
         })
         .unwrap()
     };
     let sign = |key: &SigningKey, document: &str| {
-        key.sign(&signed_message(ROTATION_DOMAIN, document.as_bytes()).unwrap())
-            .to_bytes()
+        [
+            &[1][..],
+            &key.sign(
+                &signed_message(
+                    ROTATION_DOMAIN,
+                    &xila_package_manifest::SuitePublicKey::from_ed25519(
+                        &key.verifying_key().to_bytes(),
+                    ),
+                    document.as_bytes(),
+                )
+                .unwrap(),
+            )
+            .to_bytes(),
+        ]
+        .concat()
     };
     let second_record = record(2, &first, &second);
     let third_record = record(3, &second, &third);
@@ -747,7 +769,13 @@ fn install_refuses_an_invalid_package_public_key() {
     let mut memory = Memory::new();
     memory.staged("0.1.0");
     let mut offered = origin("0.1.0", Some("xila"));
-    offered.package_key = Some(xila_package_manifest::PackageKey::new(1, &[0; 32]).unwrap());
+    offered.package_key = Some(
+        xila_package_manifest::PackageKey::new(
+            1,
+            &xila_package_manifest::SuitePublicKey::from_ed25519(&[0; 32]),
+        )
+        .unwrap(),
+    );
     assert_eq!(
         block_on(installation::activate(
             &mut memory,

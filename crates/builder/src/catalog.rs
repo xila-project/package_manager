@@ -209,7 +209,11 @@ mod tests {
             xila_version: XilaVersion::new(0, 1),
             capabilities: capabilities.into_iter().map(str::to_owned).collect(),
             metadata,
-            package_key: PackageKey::new(1, &[42; 32]).unwrap(),
+            package_key: PackageKey::new(
+                1,
+                &xila_package_manifest::SuitePublicKey::from_ed25519(&[42; 32]),
+            )
+            .unwrap(),
             archive: Archive {
                 url: format!("https://xila.example/{name}-{version}.xpk"),
                 sha256: "a".repeat(64),

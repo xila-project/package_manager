@@ -37,13 +37,13 @@ fn append<W: Write>(archive: &mut Builder<W>, path: &str, bytes: &[u8]) -> io::R
 /// development inspection; untrusted packages must never be installed.
 ///
 /// The caller signs the exact JSON output from xila_package_manifest::encode after
-/// applying the domain-separated message from signed_message_into. This writer
+/// applying the domain-separated message from the tagged package format. This writer
 /// does not possess private keys and does not silently create signatures.
 pub fn write_package<W: Write>(
     output: W,
     manifest: &Manifest,
     payloads: &[SourceFile<'_>],
-    signature: Option<&[u8; 64]>,
+    signature: Option<&[u8]>,
 ) -> io::Result<()> {
     let json =
         xila_package_manifest::encode(manifest).map_err(|_| bad_input("invalid manifest"))?;
@@ -59,6 +59,10 @@ pub fn write_package<W: Write>(
         }
         verify_bytes(declared, source.bytes)
             .map_err(|_| bad_input("incorrect file size or digest"))?;
+    }
+    if let Some(signature) = signature {
+        xila_package_manifest::Suite::from_signature(signature)
+            .map_err(|error| bad_input(&error.to_string()))?;
     }
     let mut archive = Builder::new(output);
     append(&mut archive, MANIFEST_PATH, json.as_bytes())?;

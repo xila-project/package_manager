@@ -75,10 +75,10 @@ After the update, install the trusted format 3 releases. See the
 
 ## Authentication and installation
 
-The Ed25519 signature covers `XILA-PACKAGE-MANIFEST-V1\0`, the little-endian
-32-bit length and the exact manifest bytes. The verified inventory binds
-every shortcut and other resource to the signature. Changing a shortcut
-changes the inventory and requires a new signature.
+The detached signature starts with the suite byte. It covers
+`XILA-PACKAGE-MANIFEST-V2\0`, the tagged signing public key, the little-endian
+32-bit length of the canonical manifest, and the canonical manifest bytes.
+The runtime manifest uses format 4.
 
 The device verifies the archive as it writes a private staging directory.
 It verifies the publisher and file hashes before activation. The installed

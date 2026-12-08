@@ -1,29 +1,19 @@
-//! Registry trust metadata: the root of trust and the signed index.
-//!
-//! Three roles, each with its own Ed25519 key:
-//!
-//! - the **root** key (kept offline) signs `root.json`, which names the keys
-//!   allowed to sign the next root version and the online repository keys;
-//! - a **repository** key signs `index.json` and every registry entry;
-//! - a **package** key signs package manifests and its own rotation record.
-//!
-//! Every signature is a detached raw 64-byte Ed25519 signature over
-//! [`signed_message`]: a per-document domain separator, the little-endian
-//! 32-bit length and the exact file bytes. Devices pin the root key and verify
-//! root → repository key → entry → package key → package signature →
-//! file hashes.
+//! Registry trust metadata and versioned signature domains.
 
 use alloc::{string::String, vec::Vec};
 use miniserde::{Deserialize, Serialize};
 
-use crate::{Error, MAX_MANIFEST_BYTES, public_key::decode_key, registry::valid_key_identifier};
+use crate::{
+    Error, MAX_MANIFEST_BYTES, Suite, SuitePublicKey, decode_public_key,
+    registry::valid_key_identifier,
+};
 
 /// Editor-facing JSON Schemas; tooling hints, never trust anchors.
 pub const ROOT_SCHEMA_URL: &str = "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/registry-root.schema.json";
 pub const INDEX_SCHEMA_URL: &str = "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/registry-index.schema.json";
 /// Current experimental format version of `root.json`.
-pub const TRUST_FORMAT_VERSION: u32 = 1;
-pub const INDEX_FORMAT_VERSION: u32 = 2;
+pub const TRUST_FORMAT_VERSION: u32 = 2;
+pub const INDEX_FORMAT_VERSION: u32 = 3;
 
 /// Registry file names, relative to the registry root.
 pub const ROOT_PATH: &str = "root.json";
@@ -32,9 +22,9 @@ pub const INDEX_PATH: &str = "index.json";
 pub const SIGNATURE_SUFFIX: &str = ".sig";
 
 /// Domain separators: a signature for one document kind never verifies as another.
-pub const ROOT_DOMAIN: &[u8] = b"XILA-REGISTRY-ROOT-V1\0";
-pub const INDEX_DOMAIN: &[u8] = b"XILA-REGISTRY-INDEX-V2\0";
-pub const ENTRY_DOMAIN: &[u8] = b"XILA-REGISTRY-ENTRY-V3\0";
+pub const ROOT_DOMAIN: &[u8] = b"XILA-REGISTRY-ROOT-V2\0";
+pub const INDEX_DOMAIN: &[u8] = b"XILA-REGISTRY-INDEX-V3\0";
+pub const ENTRY_DOMAIN: &[u8] = b"XILA-REGISTRY-ENTRY-V5\0";
 
 /// Maximum keys per role in `root.json`; verifiers try each, so keep it small.
 pub const MAX_ROLE_KEYS: usize = 4;
@@ -43,17 +33,34 @@ pub const MAX_ROLE_KEYS: usize = 4;
 pub const MAX_INDEX_BYTES: usize = 1024 * 1024;
 pub const MAX_INDEX_FILES: usize = 8192;
 
-/// Domain-separated message signed for `bytes`.
-pub fn signed_message(domain: &[u8], bytes: &[u8]) -> Result<Vec<u8>, Error> {
-    let length = u32::try_from(bytes.len()).map_err(|_| Error::TooLarge)?;
-    let mut message = Vec::with_capacity(domain.len() + 4 + bytes.len());
-    message.extend_from_slice(domain);
-    message.extend_from_slice(&length.to_le_bytes());
-    message.extend_from_slice(bytes);
-    Ok(message)
+/// Export the exact message for an external signer.
+pub fn signed_message(domain: &[u8], key: &SuitePublicKey, bytes: &[u8]) -> Result<Vec<u8>, Error> {
+    let document = key.document(domain, bytes).map_err(|_| Error::TooLarge)?;
+    Ok(document.parts().concat())
 }
 
-/// A named Ed25519 public key in canonical base64.
+/// The allowed suite set for a trust role, in migration order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+pub enum SuitePolicy {
+    #[serde(rename = "ed25519")]
+    Ed25519,
+    #[serde(rename = "ed25519-or-hybrid")]
+    Ed25519OrHybrid,
+    #[serde(rename = "hybrid-required")]
+    HybridRequired,
+}
+
+impl SuitePolicy {
+    pub fn allows(self, suite: Suite) -> bool {
+        match suite {
+            Suite::Ed25519 => self != Self::HybridRequired,
+            Suite::Ed25519SlhDsaSha2_128s => self != Self::Ed25519,
+            _ => false,
+        }
+    }
+}
+
+/// A named, suite-tagged public key.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NamedKey {
     pub id: String,
@@ -61,8 +68,8 @@ pub struct NamedKey {
 }
 
 impl NamedKey {
-    pub fn public_key_bytes(&self) -> Result<[u8; 32], Error> {
-        decode_key(&self.public_key).ok_or(Error::InvalidRoot)
+    pub fn public_key_bytes(&self) -> Result<SuitePublicKey, Error> {
+        decode_public_key(&self.public_key).ok_or(Error::InvalidRoot)
     }
 }
 
@@ -77,19 +84,23 @@ pub struct Root {
     pub version: u64,
     /// Keys allowed to sign the **next** root version (rotation and revocation).
     pub root_keys: Vec<NamedKey>,
+    pub root_policy: SuitePolicy,
     /// Online keys allowed to sign the index and entries.
     pub repository_keys: Vec<NamedKey>,
+    pub repository_policy: SuitePolicy,
+    pub package_policy: SuitePolicy,
 }
 
-fn valid_keys(keys: &[NamedKey]) -> bool {
+fn valid_keys(keys: &[NamedKey], policy: SuitePolicy) -> bool {
     !keys.is_empty()
         && keys.len() <= MAX_ROLE_KEYS
         && keys.iter().enumerate().all(|(index, key)| {
             valid_key_identifier(&key.id)
                 && key.public_key_bytes().is_ok_and(|public_key| {
-                    keys[..index].iter().all(|other| {
-                        other.id != key.id && other.public_key_bytes() != Ok(public_key)
-                    })
+                    policy.allows(public_key.suite())
+                        && keys[..index].iter().all(|other| {
+                            other.id != key.id && other.public_key_bytes() != Ok(public_key)
+                        })
                 })
         })
 }
@@ -106,19 +117,20 @@ impl Root {
         if self.format_version != TRUST_FORMAT_VERSION {
             return Err(Error::UnsupportedVersion);
         }
-        // A key may not hold both roles: the online key must never be able to
-        // sign a new root.
-        let shared = self.root_keys.iter().any(|root| {
-            self.repository_keys
-                .iter()
-                .any(|repository| repository.public_key_bytes() == root.public_key_bytes())
-        });
         if self.version == 0
-            || !valid_keys(&self.root_keys)
-            || !valid_keys(&self.repository_keys)
-            || shared
+            || !valid_keys(&self.root_keys, self.root_policy)
+            || !valid_keys(&self.repository_keys, self.repository_policy)
         {
             return Err(Error::InvalidRoot);
+        }
+        // The online repository key cannot also authorize a new root.
+        for root in &self.root_keys {
+            let root = root.public_key_bytes()?;
+            for repository in &self.repository_keys {
+                if root.shares_component(&repository.public_key_bytes()?) {
+                    return Err(Error::InvalidRoot);
+                }
+            }
         }
         Ok(())
     }
@@ -221,7 +233,7 @@ fn decode<T: miniserde::Deserialize>(bytes: &[u8], limit: usize) -> Result<T, Er
 }
 
 pub fn decode_root(bytes: &[u8]) -> Result<Root, Error> {
-    let root: Root = decode(bytes, MAX_MANIFEST_BYTES)?;
+    let root: Root = crate::decode_versioned(bytes, TRUST_FORMAT_VERSION)?;
     root.validate()?;
     Ok(root)
 }
@@ -251,14 +263,17 @@ mod tests {
     use super::*;
     use alloc::vec;
 
-    const KEY_A: &str = "6D1cvlGzCAITQrmkWjJgn97DW1s6p3zvDNe8a87pcbc=";
+    const KEY_A: &str = "ed25519:6D1cvlGzCAITQrmkWjJgn97DW1s6p3zvDNe8a87pcbc=";
     // RFC 8032 test 1 public key.
-    const KEY_B: &str = "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=";
+    const KEY_B: &str = "ed25519:11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=";
 
     fn root() -> Root {
         Root {
             schema: Some(ROOT_SCHEMA_URL.into()),
             format_version: TRUST_FORMAT_VERSION,
+            root_policy: crate::SuitePolicy::Ed25519,
+            repository_policy: crate::SuitePolicy::Ed25519,
+            package_policy: crate::SuitePolicy::Ed25519,
             version: 1,
             root_keys: vec![NamedKey {
                 id: "root-2026".into(),
@@ -299,13 +314,14 @@ mod tests {
 
     #[test]
     fn messages_are_domain_separated_and_length_prefixed() {
-        let message = signed_message(ENTRY_DOMAIN, b"{}").unwrap();
+        let key = decode_public_key(KEY_A).unwrap();
+        let message = signed_message(ENTRY_DOMAIN, &key, b"{}").unwrap();
         assert_eq!(&message[..ENTRY_DOMAIN.len()], ENTRY_DOMAIN);
         assert_eq!(
-            &message[ENTRY_DOMAIN.len()..ENTRY_DOMAIN.len() + 4],
+            &message[ENTRY_DOMAIN.len() + 33..ENTRY_DOMAIN.len() + 37],
             &2u32.to_le_bytes()
         );
-        assert_ne!(message, signed_message(INDEX_DOMAIN, b"{}").unwrap());
+        assert_ne!(message, signed_message(INDEX_DOMAIN, &key, b"{}").unwrap());
         // No domain is a prefix of another.
         let domains = [
             ROOT_DOMAIN,
@@ -367,7 +383,7 @@ mod tests {
             assert_eq!(value.validate(), Err(Error::InvalidRoot));
         }
         let mut value = root();
-        value.format_version = 2;
+        value.format_version = 1;
         assert_eq!(value.validate(), Err(Error::UnsupportedVersion));
     }
 

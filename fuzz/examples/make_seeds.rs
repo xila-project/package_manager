@@ -15,7 +15,7 @@ use xila_package_manifest::{
     XilaVersion, encode_index, encode_public_key, encode_registry_entry, encode_root,
     encode_rotation, signed_message,
 };
-use xila_package_verification::{PublicKey, Sha256Verifier};
+use xila_package_verification::{Sha256Verifier, SuitePublicKey};
 use xila_package_writer::{SourceFile, write_package};
 
 fn manifest() -> Manifest {
@@ -55,28 +55,49 @@ fn trust_chain_seed() -> Vec<u8> {
     let repository_key = SigningKey::from_bytes(&[2_u8; 32]);
     let package_key = SigningKey::from_bytes(&[3_u8; 32]);
     let sign = |key: &SigningKey, domain: &[u8], bytes: &[u8]| {
-        key.sign(&signed_message(domain, bytes).unwrap()).to_bytes()
+        [
+            &[1][..],
+            &key.sign(
+                &signed_message(
+                    domain,
+                    &SuitePublicKey::from_ed25519(key.verifying_key().as_bytes()),
+                    bytes,
+                )
+                .unwrap(),
+            )
+            .to_bytes(),
+        ]
+        .concat()
     };
 
     let root = Root {
         schema: Some(ROOT_SCHEMA_URL.into()),
         format_version: TRUST_FORMAT_VERSION,
+        root_policy: xila_package_manifest::SuitePolicy::Ed25519,
+        repository_policy: xila_package_manifest::SuitePolicy::Ed25519,
+        package_policy: xila_package_manifest::SuitePolicy::Ed25519,
         version: 1,
         root_keys: vec![NamedKey {
             id: "root-next".into(),
-            public_key: encode_public_key(&root_key.verifying_key().to_bytes(), &mut [0; 44])
-                .into(),
+            public_key: encode_public_key(&SuitePublicKey::from_ed25519(
+                &root_key.verifying_key().to_bytes(),
+            )),
         }],
         repository_keys: vec![NamedKey {
             id: "repository".into(),
-            public_key: encode_public_key(&repository_key.verifying_key().to_bytes(), &mut [0; 44])
-                .into(),
+            public_key: encode_public_key(&SuitePublicKey::from_ed25519(
+                &repository_key.verifying_key().to_bytes(),
+            )),
         }],
     };
     let root_bytes = encode_root(&root).unwrap();
     let root_signature = sign(&root_key, ROOT_DOMAIN, root_bytes.as_bytes());
 
-    let pin = PackageKey::new(1, &package_key.verifying_key().to_bytes()).unwrap();
+    let pin = PackageKey::new(
+        1,
+        &SuitePublicKey::from_ed25519(&package_key.verifying_key().to_bytes()),
+    )
+    .unwrap();
     let next = SigningKey::from_bytes(&[4_u8; 32]);
     let rotation = Rotation {
         schema: None,
@@ -84,7 +105,9 @@ fn trust_chain_seed() -> Vec<u8> {
         name: "example.xila.seed".into(),
         generation: 2,
         previous_key: pin.public_key.clone(),
-        new_key: encode_public_key(&next.verifying_key().to_bytes(), &mut [0; 44]).into(),
+        new_key: encode_public_key(&SuitePublicKey::from_ed25519(
+            &next.verifying_key().to_bytes(),
+        )),
     };
     let rotation_bytes = encode_rotation(&rotation).unwrap();
     let rotation_signature = sign(&package_key, ROTATION_DOMAIN, rotation_bytes.as_bytes());
@@ -149,11 +172,15 @@ fn main() {
         .expect("usage: make_seeds <corpus-root>");
     let manifest = manifest();
     let signing = SigningKey::from_bytes(&[7_u8; 32]);
-    let public = PublicKey::from_bytes(&signing.verifying_key().to_bytes()).unwrap();
+    let public = SuitePublicKey::from_ed25519(&signing.verifying_key().to_bytes());
     let json = xila_package_manifest::encode(&manifest).unwrap();
-    let signature = signing
-        .sign(&signing_message(json.as_bytes()).unwrap())
-        .to_bytes();
+    let signature = [
+        &[1][..],
+        &signing
+            .sign(&signing_message(json.as_bytes(), &public).unwrap())
+            .to_bytes(),
+    ]
+    .concat();
     let wasm = b"\0asm\x01\0\0\0seed";
     let icon = b"seed-icon";
     let sources = [

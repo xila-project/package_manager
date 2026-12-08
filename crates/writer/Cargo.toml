@@ -8,6 +8,6 @@ repository.workspace = true
 description = "Write Xila application bundles"
 
 [dependencies]
-xila-package-manifest = { version = "0.5.1", path = "../manifest" }
-xila-package-bundle = { version = "0.5.1", path = "../bundle" }
+xila-package-manifest = { version = "0.6.0", path = "../manifest" }
+xila-package-bundle = { version = "0.6.0", path = "../bundle" }
 tar = "0.4.46"

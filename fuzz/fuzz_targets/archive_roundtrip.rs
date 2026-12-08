@@ -5,7 +5,7 @@ use libfuzzer_sys::fuzz_target;
 use xila_package_bundle::{FileHasher, Inventory, signing_message};
 use xila_package_manifest as manifest;
 use xila_package_reader::{StreamingVerifier, inspect_unsigned, verify_signed};
-use xila_package_verification::PublicKey;
+use xila_package_verification::SuitePublicKey;
 use xila_package_writer::{SourceFile, write_package};
 
 // Archive round-trip: build a package from the decoded manifest with payload
@@ -57,16 +57,20 @@ fuzz_target!(|data: &[u8]| {
         })
         .collect();
     let signing = SigningKey::from_bytes(&[7_u8; 32]);
-    let public = PublicKey::from_bytes(&signing.verifying_key().to_bytes()).unwrap();
+    let public = SuitePublicKey::from_ed25519(&signing.verifying_key().to_bytes());
     // A valid compact manifest just under the size limit can grow past it
     // when optional fields are encoded as explicit null, so encoding can
     // fail even though decoding succeeded.
     let Ok(json) = manifest::encode(&rebuilt) else {
         return;
     };
-    let signature = signing
-        .sign(&signing_message(json.as_bytes()).unwrap())
-        .to_bytes();
+    let signature = [
+        &[1][..],
+        &signing
+            .sign(&signing_message(json.as_bytes(), &public).unwrap())
+            .to_bytes(),
+    ]
+    .concat();
 
     let mut archive = Vec::new();
     if write_package(&mut archive, &rebuilt, &sources, Some(&signature)).is_err() {

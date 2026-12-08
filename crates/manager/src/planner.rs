@@ -839,9 +839,11 @@ mod tests {
             metadata: None,
             package_key: xila_package_manifest::PackageKey::new(
                 1,
-                &ed25519_dalek::SigningKey::from_bytes(&[42; 32])
-                    .verifying_key()
-                    .to_bytes(),
+                &xila_package_manifest::SuitePublicKey::from_ed25519(
+                    &ed25519_dalek::SigningKey::from_bytes(&[42; 32])
+                        .verifying_key()
+                        .to_bytes(),
+                ),
             )
             .unwrap(),
             archive: Archive {
@@ -1482,9 +1484,21 @@ mod tests {
         }
 
         fn sign(key: &SigningKey, domain: &[u8], bytes: &[u8]) -> Vec<u8> {
-            key.sign(&signed_message(domain, bytes).unwrap())
-                .to_bytes()
-                .to_vec()
+            [
+                &[1][..],
+                &key.sign(
+                    &signed_message(
+                        domain,
+                        &xila_package_manifest::SuitePublicKey::from_ed25519(
+                            &key.verifying_key().to_bytes(),
+                        ),
+                        bytes,
+                    )
+                    .unwrap(),
+                )
+                .to_bytes(),
+            ]
+            .concat()
         }
 
         fn sha256_hex(bytes: &[u8]) -> String {
@@ -1501,11 +1515,18 @@ mod tests {
         fn trusted() -> TrustedRoot {
             let named = |id: &str, key: &SigningKey| NamedKey {
                 id: id.into(),
-                public_key: encode_public_key(&key.verifying_key().to_bytes(), &mut [0; 44]).into(),
+                public_key: encode_public_key(
+                    &xila_package_manifest::SuitePublicKey::from_ed25519(
+                        &key.verifying_key().to_bytes(),
+                    ),
+                ),
             };
             let root = encode_root(&Root {
                 schema: Some(ROOT_SCHEMA_URL.into()),
                 format_version: xila_package_manifest::TRUST_FORMAT_VERSION,
+                root_policy: xila_package_manifest::SuitePolicy::Ed25519,
+                repository_policy: xila_package_manifest::SuitePolicy::Ed25519,
+                package_policy: xila_package_manifest::SuitePolicy::Ed25519,
                 version: 1,
                 root_keys: vec![named("root", &key(1))],
                 repository_keys: vec![named("repository", &key(2))],
@@ -1514,7 +1535,9 @@ mod tests {
             TrustedRoot::bootstrap(
                 root.as_bytes(),
                 &sign(&key(1), ROOT_DOMAIN, root.as_bytes()),
-                &[key(1).verifying_key().to_bytes()],
+                &[xila_package_manifest::SuitePublicKey::from_ed25519(
+                    &key(1).verifying_key().to_bytes(),
+                )],
                 0,
             )
             .unwrap()

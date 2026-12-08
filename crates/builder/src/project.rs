@@ -13,8 +13,8 @@ use miniserde::{
     json::{self, Array, Number, Object, Value},
 };
 use xila_package_manifest::{
-    DEVELOPER_MANIFEST_FILENAME, DeveloperManifest, EXECUTABLES_DIRECTORY, FORMAT_VERSION,
-    decode_developer, encode_developer, validate_path,
+    DEVELOPER_FORMAT_VERSION, DEVELOPER_MANIFEST_FILENAME, DeveloperManifest,
+    EXECUTABLES_DIRECTORY, decode_developer, encode_developer, validate_path,
 };
 
 use crate::{Result, bundle, invalid, key, manifest_error};
@@ -267,7 +267,7 @@ fn read_metadata(root: &Path, system: BuildSystem) -> Result<(DeveloperManifest,
                 .map_err(|_| invalid("invalid Cargo package build inputs"))?;
             xila.insert(
                 "format_version".into(),
-                Value::Number(Number::U64(FORMAT_VERSION.into())),
+                Value::Number(Number::U64(DEVELOPER_FORMAT_VERSION.into())),
             );
             xila.entry("capabilities".into())
                 .or_insert_with(|| Value::Array(Array::new()));
