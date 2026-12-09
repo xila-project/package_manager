@@ -1,5 +1,5 @@
 [vars]
-rust_version = "1.97.0"
+rust_version = "1.100.0"
 # Nightly toolchain used only by the fuzzing jobs; same pin as the workspace's
 # mise/shared.toml and Xila core.
 nightly_version = "nightly-2026-10-12"

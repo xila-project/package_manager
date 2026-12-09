@@ -83,7 +83,7 @@ this crate. Host proc-macro/build dependencies using std do not imply runtime st
 
 The lockfiles record independently tested sha2 0.11.1 (Rust 1.88), Dalek 3.0.0
 and curve25519-dalek 5.0.0 (Rust 1.85). This crate shares the workspace MSRV of
-Rust 1.97.
+Rust 1.100.
 Dalek/curve25519-dalek are BSD-3-Clause, sha2/digest MIT OR Apache-2.0,
 subtle BSD-3-Clause. Mature dependencies do not constitute an independent audit
 of this wrapper or every dependency version.
