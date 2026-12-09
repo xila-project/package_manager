@@ -9,7 +9,7 @@ license = "Apache-2.0"
 cargo-fuzz = true
 
 # Separate workspace: the fuzz harnesses and their nightly-only libFuzzer
-# build never affect the MSRV (1.97) or the default build of the crates.
+# build never affect the MSRV (1.100) or the default build of the crates.
 [workspace]
 
 [dependencies]

@@ -14,7 +14,10 @@ pub fn encode_public_key(key: &SuitePublicKey) -> String {
     let mut buffer = [0; MAX_KEY_PAYLOAD_BYTES.div_ceil(3) * 4];
     let buffer = &mut buffer[..payload.len().div_ceil(3) * 4];
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    for (chunk, output) in payload.chunks(3).zip(buffer.chunks_exact_mut(4)) {
+    for (chunk, output) in payload
+        .chunks(3)
+        .zip(buffer.as_chunks_mut::<4>().0.iter_mut())
+    {
         let mut block = [0; 3];
         block[..chunk.len()].copy_from_slice(chunk);
         let value = u32::from_be_bytes([0, block[0], block[1], block[2]]);
@@ -55,7 +58,9 @@ pub fn decode_public_key(encoded: &str) -> Option<SuitePublicKey> {
     let mut output = [0; MAX_KEY_PAYLOAD_BYTES];
     for (chunk, out) in encoded
         .as_bytes()
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .zip(output[..length].chunks_mut(3))
     {
         let mut accumulator = 0u32;

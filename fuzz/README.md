@@ -7,7 +7,7 @@ decision and the list of targets.
 
 The harnesses live in their own Cargo workspace on purpose: they are built
 only with a nightly toolchain by the fuzzing jobs, so the crates keep their
-MSRV of 1.97 and their default build on stable is unchanged.
+MSRV of 1.100 and their default build on stable is unchanged.
 
 ## Run locally
 

@@ -137,7 +137,7 @@ jobs:
         if: inputs.builder-release == '' && inputs.builder-sha256 == ''
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.97.0"
+          toolchain: "1.100.0"
       - name: "Build | Host package builder"
         if: inputs.builder-release == '' && inputs.builder-sha256 == ''
         run: cargo build --locked --release --manifest-path package-manager/Cargo.toml -p xila-package-builder
@@ -241,7 +241,7 @@ jobs:
         if: inputs.builder-release == '' && inputs.builder-sha256 == ''
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.97.0"
+          toolchain: "1.100.0"
       - name: "Build | Host package builder"
         if: inputs.builder-release == '' && inputs.builder-sha256 == ''
         run: cargo build --locked --release --manifest-path package-manager/Cargo.toml -p xila-package-builder

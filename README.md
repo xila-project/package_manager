@@ -132,9 +132,9 @@ mise run test
 mise run format:check
 ```
 
-**Rust version.** Development and CI pin Rust 1.97.0 and Cargo declares 1.97 as
+**Rust version.** Development and CI pin Rust 1.100.0 and Cargo declares 1.100 as
 the MSRV (`rust-version`), following the esp-rs Xtensa toolchain base. Use only
-language features and `std` or `core` APIs available in Rust 1.97. Raise the
+language features and `std` or `core` APIs available in Rust 1.100. Raise the
 version only when esp-rs publishes a new base, and update every Xila repository
 together. Rust native executables that use `build-std` use a separate nightly
 toolchain ([xila-project/core#687](https://github.com/xila-project/core/issues/687)).
@@ -151,7 +151,7 @@ The Cargo packages are **private to this Git workspace**: every crate sets `publ
 
 ### Reusable WebAssembly packaging workflow
 
-Caller repositories can invoke [`.github/workflows/package-wasm.yml`](.github/workflows/package-wasm.yml) pinned by commit hash. By default, each `package` and `sign` job installs Rust `1.97.0` and builds `xila-package-builder` from `builder-ref` (default `main`). To skip compiling from source and reuse a published Linux x86_64 release executable, pass both `builder-release` (for example `xila-package-builder-v0.4.0`) and `builder-sha256` (the lowercase hexadecimal SHA-256 digest of `xila-package-x86_64-unknown-linux-gnu.tar.gz`). Both inputs are required together; the workflow verifies the archive digest and `xila-package --version` output before staging or signing. See [reusable WebAssembly packaging workflow](documentation/reusable-wasm-package-workflow.md) for all inputs and signing guarantees.
+Caller repositories can invoke [`.github/workflows/package-wasm.yml`](.github/workflows/package-wasm.yml) pinned by commit hash. By default, each `package` and `sign` job installs Rust `1.100.0` and builds `xila-package-builder` from `builder-ref` (default `main`). To skip compiling from source and reuse a published Linux x86_64 release executable, pass both `builder-release` (for example `xila-package-builder-v0.4.0`) and `builder-sha256` (the lowercase hexadecimal SHA-256 digest of `xila-package-x86_64-unknown-linux-gnu.tar.gz`). Both inputs are required together; the workflow verifies the archive digest and `xila-package --version` output before staging or signing. See [reusable WebAssembly packaging workflow](documentation/reusable-wasm-package-workflow.md) for all inputs and signing guarantees.
 
 ### Release a version that has no release pull request
 
