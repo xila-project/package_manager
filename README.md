@@ -153,34 +153,32 @@ The Cargo packages are **private to this Git workspace**: every crate sets `publ
 
 Caller repositories can invoke [`.github/workflows/package-wasm.yml`](.github/workflows/package-wasm.yml) pinned by commit hash. By default, each `package` and `sign` job installs Rust `1.97.0` and builds `xila-package-builder` from `builder-ref` (default `main`). To skip compiling from source and reuse a published Linux x86_64 release executable, pass both `builder-release` (for example `xila-package-builder-v0.4.0`) and `builder-sha256` (the lowercase hexadecimal SHA-256 digest of `xila-package-x86_64-unknown-linux-gnu.tar.gz`). Both inputs are required together; the workflow verifies the archive digest and `xila-package --version` output before staging or signing. See [reusable WebAssembly packaging workflow](documentation/reusable-wasm-package-workflow.md) for all inputs and signing guarantees.
 
-### Bootstrap the first GitHub Release (one time)
+### Release a version that has no release pull request
 
-The initial `xila-package-builder` version is already `0.1.0`, so `release-plz release-pr` computes the same version and creates no version-bump PR. Its normal `release_always = false` policy then prevents `release-plz release` from releasing arbitrary commits.
+`release-plz release-pr` opens no version-bump pull request when `main` already holds a version that has no tag. This happens for the initial `0.1.0` and when a feature pull request changes the version in `Cargo.toml`. The normal `release_always = false` policy then prevents `release-plz release` from releasing that version.
 
-After reviewing and merging the bootstrap workflow PR, explicitly run the workflow **once on `main`**:
+Run the workflow manually **on `main`** to release it:
 
 ```sh
 gh workflow run release.yml \
   --repo Xila-Project/package_manager \
   --ref main \
-  -f bootstrap_initial_release=true
+  -f release_current_version=true
 ```
 
 You can also open **Actions → Native binary release → Run workflow**, select
-`main`, and enable **bootstrap_initial_release**. The workflow confirms that
-the builder is still `0.1.0` and the initial tag does not exist. Only for
-this manual run it creates a temporary `release-plz` configuration enabling
-`release_always`, allowing the first GitHub tag and release
-`xila-package-builder-v0.1.0` to be generated along with native binary assets.
-The repository's `release-plz.toml` is **not** changed; future releases
-continue to require release-plz release PRs. A second attempt with an existing
-tag fails rather than republishing it.
+`main`, and enable **release_current_version**. The workflow refuses to run
+when the tag `xila-package-builder-v<version>` of the current version already
+exists. Only for this manual run it creates a temporary `release-plz`
+configuration that enables `release_always`. This creates the tag, the GitHub
+release and the native binary assets. The repository's `release-plz.toml` is
+**not** changed; other releases continue to require release-plz release pull
+requests. Leave version changes to the release pull request when you can.
 
 This is a **Git-only release**, never a crates.io publication. Review the
 [GitHub Release](https://github.com/Xila-Project/package_manager/releases)
 and [workflow run](https://github.com/Xila-Project/package_manager/actions/workflows/release.yml)
-to verify its tag and uploaded Linux/macOS/Windows assets. The normal
-version-bump PR flow starts after the initial tag exists.
+to verify its tag and uploaded Linux/macOS/Windows assets. 
 
 GitHub Actions generates Rust coverage with `cargo-llvm-cov` and publishes the report to Codecov. Configure `CODECOV_TOKEN` as a repository secret for reliable uploads; coverage reports are also retained as GitHub Actions artifacts. See `.github/workflows/coverage.yml`.
 

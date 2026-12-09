@@ -12,7 +12,7 @@ The workspace holds the crates verification, manifest, bundle, reader, writer, b
 
 ## Decision
 
-Every crate is named `xila-package-*` and sets `publish = false`. No crate is sent to crates.io. release-plz runs in `git_only = true` mode and tracks only the native `xila-package-builder` binary. It creates the tag `xila-package-builder-v<version>` and a GitHub Release. The release holds archives of the `xila-package` executable for Linux x86_64 and ARM64, macOS ARM64 and Windows x86_64. It also holds SHA-256 checksums. Releases happen on `main` after the release-plz version bump pull request merges. The very first release needed one explicit manual workflow run with `bootstrap_initial_release=true`. The initial version already existed and `release_always` is false. Coverage uses `cargo-llvm-cov` pinned in `mise.toml`, uploaded to Codecov.
+Every crate is named `xila-package-*` and sets `publish = false`. No crate is sent to crates.io. release-plz runs in `git_only = true` mode and tracks only the native `xila-package-builder` binary. It creates the tag `xila-package-builder-v<version>` and a GitHub Release. The release holds archives of the `xila-package` executable for Linux x86_64 and ARM64, macOS ARM64 and Windows x86_64. It also holds SHA-256 checksums. Releases happen on `main` after the release-plz version bump pull request merges. A version that is already on `main` without a tag gets no release pull request, because `release_always` is false. This happened for the initial version and for 0.6.0, which a feature pull request set. A manual workflow run with `release_current_version=true` releases such a version once. Coverage uses `cargo-llvm-cov` pinned in `mise.toml`, uploaded to Codecov.
 
 ## Impact on the design priorities
 
