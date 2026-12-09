@@ -19,7 +19,7 @@ Every crate is named `xila-package-*` and sets `publish = false`. No crate is se
 - RAM: no runtime impact.
 - Flash memory: no runtime impact.
 - CPU time: no runtime impact.
-- Security and stability: a committed `Cargo.lock` makes continuous integration (CI) and the published binaries reproducible. The bootstrap flag refuses to run twice. The first tag is therefore never republished.
+- Security and stability: a committed `Cargo.lock` makes continuous integration (CI) and the published binaries reproducible. The `release_current_version` input refuses to run when the tag of the current version exists. A tag is therefore never republished.
 - Maintainability: one release flow covers the whole workspace. Per-crate tags are not needed before 1.0.
 
 ## Alternatives that were rejected

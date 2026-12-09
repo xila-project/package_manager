@@ -84,7 +84,7 @@ jobs:
               exit 1
             fi
             # Keep the checked-out repository and default policy unchanged.
-            config="$RUNNER_TEMP/release-plz-bootstrap.toml"
+            config="$RUNNER_TEMP/release-plz-release-current-version.toml"
             sed 's/^release_always = false$/release_always = true/' release-plz.toml > "$config"
             echo "path=$config" >> "$GITHUB_OUTPUT"
             echo "Releasing xila-package-builder v$version with a temporary configuration."

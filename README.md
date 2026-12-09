@@ -178,7 +178,7 @@ requests. Leave version changes to the release pull request when you can.
 This is a **Git-only release**, never a crates.io publication. Review the
 [GitHub Release](https://github.com/Xila-Project/package_manager/releases)
 and [workflow run](https://github.com/Xila-Project/package_manager/actions/workflows/release.yml)
-to verify its tag and uploaded Linux/macOS/Windows assets. 
+to verify its tag and uploaded Linux/macOS/Windows assets.
 
 GitHub Actions generates Rust coverage with `cargo-llvm-cov` and publishes the report to Codecov. Configure `CODECOV_TOKEN` as a repository secret for reliable uploads; coverage reports are also retained as GitHub Actions artifacts. See `.github/workflows/coverage.yml`.
 
