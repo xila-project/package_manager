@@ -5,8 +5,8 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
-      bootstrap_initial_release:
-        description: "One-time: publish xila-package-builder v0.1.0 without a release PR"
+      release_current_version:
+        description: "Publish the current xila-package-builder version without a release PR, if its tag does not exist"
         required: true
         type: boolean
         default: false
@@ -21,7 +21,7 @@ concurrency:
 jobs:
   prepare:
     name: Prepare version bump pull request
-    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || !inputs.bootstrap_initial_release)
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || !inputs.release_current_version)
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -66,19 +66,17 @@ jobs:
         id: release-config
         shell: bash
         env:
-          BOOTSTRAP_INITIAL_RELEASE: ${{ inputs.bootstrap_initial_release }}
+          RELEASE_CURRENT_VERSION: ${{ inputs.release_current_version }}
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$BOOTSTRAP_INITIAL_RELEASE" == "true" ]]; then
-            # A normal release requires merging a release-plz PR. The initial
-            # version is already 0.1.0, so release-plz has no bump PR to open.
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$RELEASE_CURRENT_VERSION" == "true" ]]; then
+            # A normal release requires merging a release-plz PR. When main
+            # already holds a version that has no tag (the initial 0.1.0, or a
+            # version changed in a feature pull request), release-plz opens no
+            # bump PR, so the version is never released without this run.
             version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "xila-package-builder") | .version')"
-            if [[ "$version" != "0.1.0" ]]; then
-              echo "::error::Bootstrap is only supported for xila-package-builder v0.1.0 (found $version)"
-              exit 1
-            fi
-            if git show-ref --verify --quiet "refs/tags/xila-package-builder-v0.1.0"; then
-              echo "::error::The initial tag already exists; use the normal release workflow"
+            if git show-ref --verify --quiet "refs/tags/xila-package-builder-v$version"; then
+              echo "::error::xila-package-builder-v$version already exists; use the normal release workflow"
               exit 1
             fi
             if ! grep -qx 'release_always = false' release-plz.toml; then
@@ -86,10 +84,10 @@ jobs:
               exit 1
             fi
             # Keep the checked-out repository and default policy unchanged.
-            config="$RUNNER_TEMP/release-plz-bootstrap.toml"
+            config="$RUNNER_TEMP/release-plz-release-current-version.toml"
             sed 's/^release_always = false$/release_always = true/' release-plz.toml > "$config"
             echo "path=$config" >> "$GITHUB_OUTPUT"
-            echo "Bootstrapping the initial git-only release with a temporary configuration."
+            echo "Releasing xila-package-builder v$version with a temporary configuration."
           else
             echo "path=release-plz.toml" >> "$GITHUB_OUTPUT"
           fi
