@@ -182,6 +182,78 @@ fn main() {
 }
 
 #[test]
+fn cargo_keeps_project_flags_and_removes_local_paths() {
+    let target = host_target();
+    for section in ["build".to_owned(), format!("target.{target}")] {
+        let directory = TempDir::new().unwrap();
+        let project = directory.path().join("project");
+        copy_fixture("cargo", &project);
+        fs::create_dir(project.join(".cargo")).unwrap();
+        fs::write(
+            project.join(".cargo/config.toml"),
+            format!("[{section}]\nrustflags = [\"--cfg=project_flag\"]\n"),
+        )
+        .unwrap();
+
+        // A path dependency outside the project has absolute source paths.
+        let library = directory.path().join("library");
+        fs::create_dir_all(library.join("src")).unwrap();
+        fs::write(
+            library.join("Cargo.toml"),
+            "[package]\nname = \"location\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        fs::write(
+            library.join("src/lib.rs"),
+            "pub fn location() -> &'static str { file!() }\n",
+        )
+        .unwrap();
+        let manifest = project.join("Cargo.toml");
+        let metadata = fs::read_to_string(&manifest).unwrap();
+        fs::write(
+            manifest,
+            format!("{metadata}\n[dependencies]\nlocation = {{ path = \"../library\" }}\n"),
+        )
+        .unwrap();
+        fs::write(
+            project.join("src/main.rs"),
+            r#"
+#[cfg(not(project_flag))]
+compile_error!("the project flags are required");
+
+fn main() {
+    println!("{} {}", location::location(), file!());
+}
+"#,
+        )
+        .unwrap();
+
+        success(
+            package_command(&project)
+                .env_remove("RUSTFLAGS")
+                .env_remove("CARGO_ENCODED_RUSTFLAGS")
+                .args(["build", ".", "--target", &target])
+                .output()
+                .unwrap(),
+        );
+        let executable =
+            fs::read(project.join(format!("target/{target}/release/greeting"))).unwrap();
+        let contains = |text: &str| {
+            executable
+                .windows(text.len())
+                .any(|window| window == text.as_bytes())
+        };
+        assert!(contains("location-0.1.0/src/lib.rs"), "{section}");
+        // The Linux linker adds no path of its own to a stripped release build.
+        let local = directory.path().canonicalize().unwrap();
+        assert!(
+            !contains(local.join("library").to_str().unwrap()),
+            "{section}"
+        );
+    }
+}
+
+#[test]
 fn rejects_a_staged_file_outside_the_project() {
     let directory = TempDir::new().unwrap();
     let project = directory.path().join("project");
