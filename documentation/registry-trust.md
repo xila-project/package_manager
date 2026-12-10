@@ -28,6 +28,11 @@ with directory separators. For example, the entry for
 | `packages/<identifier>/<version>.json` | 5 | `XILA-REGISTRY-ENTRY-V5\0` |
 | `rotations/<identifier>/<generation>.json` | 2 | `XILA-PACKAGE-KEY-ROTATION-V2\0` |
 
+The exact bytes that each signature covers (domain, tagged public key,
+little-endian length, canonical JSON), the suite tags and the key roles are
+specified in [signed-data.md](signed-data.md), with golden fixtures in
+`tests/fixtures/golden/`.
+
 Each detached signature starts with the suite byte. Both hybrid signatures
 cover `domain || suite byte || public key payload || u32_le(document length) ||
 canonical JSON`. The index lists each entry and rotation by path, SHA-256 and

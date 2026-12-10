@@ -8,6 +8,8 @@
 //! [`execute`] runs it and [`run`] parses and runs raw arguments.
 mod bundle;
 mod catalog;
+#[cfg(test)]
+mod golden;
 mod key;
 mod project;
 mod registry;

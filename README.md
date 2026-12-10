@@ -112,6 +112,7 @@ after namespace ownership verification. Use the same key for later releases
 or sign a rotation with the previous key. The installer saves the verified
 key with the package origin and checks continuity before activating an
 upgrade. See the [registry trust model](documentation/registry-trust.md).
+The exact bytes covered by every signature (domains, suite tags, key roles) are specified in [signed-data.md](documentation/signed-data.md), with golden fixtures in `tests/fixtures/golden/`.
 
 The unpacked `.app` directory is the **bundle**; `.xpk` is merely its
 deterministic distribution archive. The existing `pack` command is retained

@@ -32,7 +32,7 @@ pub struct SigningKey {
 }
 
 impl SigningKey {
-    fn from_seed(suite: Suite, seed: &[u8]) -> Result<Self> {
+    pub(crate) fn from_seed(suite: Suite, seed: &[u8]) -> Result<Self> {
         if seed.len() != seed_length(suite)? {
             return Err(invalid("invalid signing key seed length").into());
         }
