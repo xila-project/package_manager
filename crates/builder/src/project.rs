@@ -17,7 +17,7 @@ use xila_package_manifest::{
     EXECUTABLES_DIRECTORY, decode_developer, encode_developer, validate_path,
 };
 
-use crate::{Result, bundle, invalid, key, manifest_error};
+use crate::{Result, bundle, invalid, key, manifest_error, remap};
 
 #[derive(Clone, Copy)]
 enum BuildSystem {
@@ -163,10 +163,16 @@ fn cargo_build(root: &Path, target: &str, inputs: &BuildInputs, artifact: &str) 
     {
         cargo.args(["--features", &features.join(",")]);
     }
-    if let Some(configuration) = &inputs.cargo_configuration {
-        cargo
-            .arg("--config")
-            .arg(project_file(root, configuration)?);
+    let configuration = inputs
+        .cargo_configuration
+        .as_ref()
+        .map(|configuration| project_file(root, configuration))
+        .transpose()?;
+    if let Some(configuration) = &configuration {
+        cargo.arg("--config").arg(configuration);
+    }
+    if let Some(flags) = remap::rustflags(root, target, configuration.as_deref())? {
+        cargo.env("CARGO_ENCODED_RUSTFLAGS", flags);
     }
     let output = cargo
         .current_dir(root)

@@ -182,6 +182,106 @@ fn main() {
 }
 
 #[test]
+fn cargo_keeps_project_flags_and_removes_local_paths() {
+    let target = host_target();
+    let flag = "\"--cfg=project_flag\"";
+    // A project with its own remap flag keeps full control of the paths.
+    let remapped = format!("{flag}, \"--remap-path-prefix=/nowhere=/elsewhere\"");
+    for (section, flags, keeps_local_paths) in [
+        ("build".to_owned(), flag, false),
+        (format!("target.{target}"), flag, false),
+        ("build".to_owned(), remapped.as_str(), true),
+    ] {
+        let directory = TempDir::new().unwrap();
+        let project = directory.path().join("project");
+        copy_fixture("cargo", &project);
+        fs::create_dir(project.join(".cargo")).unwrap();
+        fs::write(
+            project.join(".cargo/config.toml"),
+            format!("[{section}]\nrustflags = [{flags}]\n"),
+        )
+        .unwrap();
+
+        // A path dependency outside the project has absolute source paths.
+        let library = directory.path().join("library");
+        fs::create_dir_all(library.join("src")).unwrap();
+        fs::write(
+            library.join("Cargo.toml"),
+            "[package]\nname = \"location\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        fs::write(
+            library.join("src/lib.rs"),
+            "pub fn location() -> &'static str { file!() }\n",
+        )
+        .unwrap();
+        let manifest = project.join("Cargo.toml");
+        let metadata = fs::read_to_string(&manifest).unwrap();
+        fs::write(
+            manifest,
+            format!("{metadata}\n[dependencies]\nlocation = {{ path = \"../library\" }}\n"),
+        )
+        .unwrap();
+        fs::write(
+            project.join("src/main.rs"),
+            r#"
+#[cfg(not(project_flag))]
+compile_error!("the project flags are required");
+
+fn main() {
+    println!("{} {}", location::location(), file!());
+}
+"#,
+        )
+        .unwrap();
+
+        success(
+            package_command(&project)
+                .env_remove("RUSTFLAGS")
+                .env_remove("CARGO_ENCODED_RUSTFLAGS")
+                .args(["build", ".", "--target", &target])
+                .output()
+                .unwrap(),
+        );
+        let executable =
+            fs::read(project.join(format!("target/{target}/release/greeting"))).unwrap();
+        let contains = |text: &str| {
+            executable
+                .windows(text.len())
+                .any(|window| window == text.as_bytes())
+        };
+        // The Linux linker adds no path of its own to a stripped release build.
+        let local = directory.path().canonicalize().unwrap().join("library");
+        assert_eq!(
+            contains(local.to_str().unwrap()),
+            keeps_local_paths,
+            "{section}"
+        );
+        assert_eq!(
+            contains("location-0.1.0/src/lib.rs"),
+            !keeps_local_paths,
+            "{section}"
+        );
+    }
+}
+
+#[test]
+fn cargo_reports_a_failing_compiler_flag_probe() {
+    let directory = TempDir::new().unwrap();
+    copy_fixture("cargo", directory.path());
+    let output = package(
+        directory.path(),
+        &["build", ".", "--target", "no-such-target"],
+    );
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("compiler flag probe failed"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn rejects_a_staged_file_outside_the_project() {
     let directory = TempDir::new().unwrap();
     let project = directory.path().join("project");
