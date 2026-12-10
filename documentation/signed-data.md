@@ -166,7 +166,7 @@ the registry entry's archive URL, SHA-256 and size.
 
 ## Golden fixtures
 
-[`tests/fixtures/golden/](../tests/fixtures/golden/README.md) holds a
+[`tests/fixtures/golden/`](../tests/fixtures/golden/README.md) holds a
 checked-in set of signed objects produced by the host signing code from fixed
 test keys: `root.json`, `index.json`, a registry entry, a rotation record, a
 package manifest with its signature and payload, and the complete `.xpk`.
