@@ -184,14 +184,21 @@ fn main() {
 #[test]
 fn cargo_keeps_project_flags_and_removes_local_paths() {
     let target = host_target();
-    for section in ["build".to_owned(), format!("target.{target}")] {
+    let flag = "\"--cfg=project_flag\"";
+    // A project with its own remap flag keeps full control of the paths.
+    let remapped = format!("{flag}, \"--remap-path-prefix=/nowhere=/elsewhere\"");
+    for (section, flags, keeps_local_paths) in [
+        ("build".to_owned(), flag, false),
+        (format!("target.{target}"), flag, false),
+        ("build".to_owned(), remapped.as_str(), true),
+    ] {
         let directory = TempDir::new().unwrap();
         let project = directory.path().join("project");
         copy_fixture("cargo", &project);
         fs::create_dir(project.join(".cargo")).unwrap();
         fs::write(
             project.join(".cargo/config.toml"),
-            format!("[{section}]\nrustflags = [\"--cfg=project_flag\"]\n"),
+            format!("[{section}]\nrustflags = [{flags}]\n"),
         )
         .unwrap();
 
@@ -243,14 +250,35 @@ fn main() {
                 .windows(text.len())
                 .any(|window| window == text.as_bytes())
         };
-        assert!(contains("location-0.1.0/src/lib.rs"), "{section}");
         // The Linux linker adds no path of its own to a stripped release build.
-        let local = directory.path().canonicalize().unwrap();
-        assert!(
-            !contains(local.join("library").to_str().unwrap()),
+        let local = directory.path().canonicalize().unwrap().join("library");
+        assert_eq!(
+            contains(local.to_str().unwrap()),
+            keeps_local_paths,
+            "{section}"
+        );
+        assert_eq!(
+            contains("location-0.1.0/src/lib.rs"),
+            !keeps_local_paths,
             "{section}"
         );
     }
+}
+
+#[test]
+fn cargo_reports_a_failing_compiler_flag_probe() {
+    let directory = TempDir::new().unwrap();
+    copy_fixture("cargo", directory.path());
+    let output = package(
+        directory.path(),
+        &["build", ".", "--target", "no-such-target"],
+    );
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("compiler flag probe failed"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]
