@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 description = "Write Xila application bundles"
 
+[lints]
+workspace = true
+
 [dependencies]
 xila-package-manifest = { version = "0.6.0", path = "../manifest" }
 xila-package-bundle = { version = "0.6.0", path = "../bundle" }
