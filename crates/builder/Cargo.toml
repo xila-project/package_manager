@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 description = "Build, sign and inspect Xila application packages"
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "xila-package"
 path = "src/main.rs"

@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 description = "Allocation-free SHA-256 and tagged signature verification primitives"
 
+[lints]
+workspace = true
+
 [features]
 default = ["sha256"]
 sha256 = ["dep:sha2", "dep:subtle"]

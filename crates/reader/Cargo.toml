@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 description = "Read Xila application bundles"
 
+[lints]
+workspace = true
+
 [features]
 slh-dsa-sha2-128s = ["xila-package-verification/slh-dsa-sha2-128s"]
 
