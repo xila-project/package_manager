@@ -66,6 +66,27 @@ Cargo writes to a custom target directory. The optional `features` list enables
 Cargo features. The optional `cargo_configuration` path passes a project file
 to Cargo with `--config`.
 
+### Source paths in Cargo builds
+
+Panic locations and `file!()` hold absolute source paths. The builder replaces
+them, so that the executable holds no local directory and the same sources give
+the same package on each machine.
+
+| Source directory | Replacement |
+| --- | --- |
+| Cargo workspace root | `.` |
+| Cargo target directory | `target` |
+| Cargo home | `/cargo` |
+| Standard library sources of the toolchain | `/rustc/<commit>` |
+| Path dependency outside the workspace | `<name>-<version>` |
+
+The builder adds `--remap-path-prefix` flags and `--remap-path-scope=macro` to
+the flags that Cargo uses for the project. Debug information and diagnostics keep
+the real paths. If the project sets a `--remap-path-*` flag, the builder adds
+nothing. This needs Rust 1.95 or later. To find the flags of the project, the
+builder first runs `cargo check` on a small package that it writes in
+`target/xila-package/probe`. Make and CMake builds do not remap paths.
+
 ### C projects
 
 Place `xila-package.json` next to the Makefile or CMakeLists.txt. Use the
@@ -347,3 +368,4 @@ Neither feature is part of this host-side build implementation.
 - [0012. Expose the xila-package command line as a library](../../documentation/decisions/0012-xila-package-command-line-as-library.md)
 - [0013. Declare the minimum Xila version in packages instead of an ABI number](../../documentation/decisions/0013-xila-version-instead-of-abi-number.md)
 - [0014. Use reverse-DNS identifiers with signed namespace files](../../documentation/decisions/0014-reverse-dns-identifiers-and-namespace-files.md)
+- [0023. Remap local source paths in Cargo package builds](../../documentation/decisions/0023-remap-source-paths.md)

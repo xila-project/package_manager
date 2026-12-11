@@ -13,6 +13,7 @@ mod golden;
 mod key;
 mod project;
 mod registry;
+mod remap;
 mod shortcut;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

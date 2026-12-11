@@ -5,6 +5,11 @@ members = ["crates/*"]
 exclude = ["fuzz"]
 resolver = "3"
 
+# Fail every build on a dependency that no target uses (xila-project/workspace#60).
+[workspace.lints.cargo]
+unused_dependencies = "deny"
+unused_workspace_dependencies = "deny"
+
 [workspace.package]
 version = "0.6.0"
 edition = "2024"

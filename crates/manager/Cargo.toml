@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 description = "Trusted package and registry verification and installation planning for Xila"
 
+[lints]
+workspace = true
+
 [lib]
 name = "xila_package_manager"
 

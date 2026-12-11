@@ -20,6 +20,9 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    # Same age as Cargo's dependency cooldown (xila-project/workspace#61).
+    cooldown:
+      default-days: 7
 
   - package-ecosystem: "github-actions"
     directory: "/"
