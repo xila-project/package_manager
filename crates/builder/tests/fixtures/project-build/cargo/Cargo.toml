@@ -15,3 +15,10 @@ features = ["greeting"]
 
 [features]
 greeting = []
+
+# The tests prove that a build keeps the project's flags with these settings.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = [
+  "cfg(package_guest)",
+  "cfg(project_flag)",
+] }
