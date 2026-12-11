@@ -52,6 +52,11 @@ the document domain, the tagged public key, the 32-bit little-endian
 document length and the exact document bytes. Both hybrid components use
 the same message. SLH-DSA uses the pure FIPS 205 interface with an empty context.
 
+The per-document domains, key roles and golden fixtures that pin the exact
+signed bytes for every Xila object are specified in
+[documentation/signed-data.md](../../documentation/signed-data.md) of this
+repository.
+
 | Byte | Suite | Public key bytes | Signature bytes |
 | --- | --- | ---: | ---: |
 | `0x01` | `ed25519` | 33 | 65 |
