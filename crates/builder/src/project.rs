@@ -177,6 +177,9 @@ fn cargo_build(root: &Path, target: &str, inputs: &BuildInputs, artifact: &str) 
     let output = cargo
         .current_dir(root)
         .env("XILA_PACKAGE_TARGET", target)
+        // The project is supplied by the package author. Keep the package
+        // manager's warning policy scoped to its own workspace.
+        .env("CARGO_BUILD_WARNINGS", "warn")
         .stderr(Stdio::inherit())
         .output()
         .map_err(|error| invalid(&format!("could not start cargo build: {error}")))?;
