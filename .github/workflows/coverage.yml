@@ -13,6 +13,9 @@ concurrency:
   group: rust-coverage-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  CARGO_BUILD_WARNINGS: deny
+
 jobs:
   coverage:
     name: Rust unit and integration coverage
