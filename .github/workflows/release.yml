@@ -18,6 +18,9 @@ concurrency:
   group: package-release
   cancel-in-progress: false
 
+env:
+  CARGO_BUILD_WARNINGS: deny
+
 jobs:
   prepare:
     name: Prepare version bump pull request

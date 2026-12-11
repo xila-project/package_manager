@@ -81,6 +81,9 @@ on:
         description: "Name of the Actions artifact containing the package (when upload is enabled)"
         value: ${{ jobs.package.outputs.artifact_name }}
 
+env:
+  CARGO_BUILD_WARNINGS: deny
+
 jobs:
   package:
     name: Build and validate Xila package
