@@ -50,9 +50,8 @@ the caller drops the result of `finish()`. Both modes, with or without a
 trusted key, require the manifest to be canonical JSON.
 `IndexedManifest::to_manifest()` builds the complete `Manifest` when a caller
 needs it and has the heap for it. `file`, `files` and `to_manifest` return an
-error when the stored bytes do not decode. `IndexedManifest::decode` has
-already decoded every entry, so this error shows corrupt memory and never
-an absent entry.
+error when the stored bytes do not decode. `file` also returns this error for
+an index past the end.
 
 The caller **must** submit all TAR blocks and call `finish()` after EOF:
 until then, even verified individual files cannot be considered an accepted

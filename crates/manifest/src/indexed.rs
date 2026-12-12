@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// Longest accepted JSON text of one inventory entry. A canonical entry holds
-/// a path of at most 200 characters (400 bytes when every character needs an
+/// a path of at most 200 bytes (400 bytes when every byte needs an
 /// escape), a 20-digit size and a 64-digit hexadecimal digest.
 const MAX_ENTRY_BYTES: usize = 640;
 /// Bytes before the path of a canonical entry: `{"path":"`.
