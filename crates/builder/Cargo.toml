@@ -20,11 +20,11 @@ path = "src/main.rs"
 # from_args borrows its inputs, so the native binary does not need the std feature.
 getargs-derive = { version = "=0.1.0", default-features = false }
 getargs = { version = "0.5", default-features = false }
-xila-package-manifest = { version = "0.6.0", path = "../manifest" }
-xila-package-manager = { version = "0.6.0", path = "../manager" }
-xila-package-bundle = { version = "0.6.0", path = "../bundle" }
-xila-package-writer = { version = "0.6.0", path = "../writer" }
-xila-package-reader = { version = "0.6.0", path = "../reader" }
+xila-package-manifest = { version = "0.6.1", path = "../manifest" }
+xila-package-manager = { version = "0.6.1", path = "../manager" }
+xila-package-bundle = { version = "0.6.1", path = "../bundle" }
+xila-package-writer = { version = "0.6.1", path = "../writer" }
+xila-package-reader = { version = "0.6.1", path = "../reader" }
 xila-package-verification = { version = "0.1.1", path = "../verification", default-features = false, features = ["sha256", "ed25519", "slh-dsa-sha2-128s"] }
 ed25519-dalek = { version = "3.0", default-features = false, features = ["zeroize"] }
 slh-dsa = { version = "=0.2.0", default-features = false, features = ["zeroize"] }

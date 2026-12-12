@@ -14,11 +14,11 @@ workspace = true
 slh-dsa-sha2-128s = ["xila-package-verification/slh-dsa-sha2-128s"]
 
 [dependencies]
-xila-package-manifest = { version = "0.6.0", path = "../manifest" }
-xila-package-bundle = { version = "0.6.0", path = "../bundle" }
+xila-package-manifest = { version = "0.6.1", path = "../manifest" }
+xila-package-bundle = { version = "0.6.1", path = "../bundle" }
 xila-package-verification = { version = "0.1.1", path = "../verification", default-features = false, features = ["sha256", "ed25519"] }
 tar-no-std = { version = "0.6.0", default-features = false }
 
 [dev-dependencies]
-xila-package-writer = { version = "0.6.0", path = "../writer" }
+xila-package-writer = { version = "0.6.1", path = "../writer" }
 ed25519-dalek = { version = "3.0", default-features = false }
