@@ -41,6 +41,16 @@ dependencies. An installed manifest is only as trustworthy as the
 installation that verified its signature and the file system permissions
 that protect it afterwards.
 
+`decode` builds a complete `Manifest`, which holds a `String` for each path and
+each digest beside the JSON it came from. A device that keeps the JSON anyway
+uses `IndexedManifest::decode(Vec<u8>)` instead. It applies the checks of
+`decode`, requires canonical JSON and keeps the bytes, the fields other than
+the inventory and six bytes for each file. `file(index)` decodes one inventory
+entry on demand, and `to_manifest()` builds the complete `Manifest`. Both
+return a `Result`: an error means that the stored bytes are corrupt.
+`RegistryEntry::check_indexed_manifest` compares the registry fields with an
+`IndexedManifest` without decoding the inventory.
+
 ## Example
 
 ```rust
@@ -96,6 +106,7 @@ See [the format discussion](https://github.com/xila-project/core/issues/402).
 - [0014. Use reverse-DNS identifiers with signed namespace files](../../documentation/decisions/0014-reverse-dns-identifiers-and-namespace-files.md)
 - [0015. Check native target compatibility by architecture rules](../../documentation/decisions/0015-native-target-compatibility.md)
 - [0017. Keep version 1 packages uncompressed and defer per-file LZ4](../../documentation/decisions/0017-uncompressed-v1-and-deferred-lz4.md)
+- [0024. Index the manifest over its bytes instead of decoding a copy](../../documentation/decisions/0024-index-the-manifest-over-its-bytes.md)
 
 Registry entries pin a package signing key and generation. Rotation records
 bind the next generation and both keys to the package identifier. The

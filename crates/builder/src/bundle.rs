@@ -466,7 +466,7 @@ mod tests {
         for block in bytes.as_chunks::<512>().0 {
             reader.push(block).unwrap();
         }
-        assert_eq!(reader.finish().unwrap(), manifest);
+        assert_eq!(reader.finish().unwrap().to_manifest().unwrap(), manifest);
 
         fs::write(bundle.join("resources/translations/en.json"), b"evil").unwrap();
         assert!(verify(&bundle, Some(&public_path)).is_err());

@@ -2,7 +2,7 @@
 //! verifier (the exact code the on-device installer runs) must accept the
 //! host-signed archive under the pinned package key and reject any change.
 
-use xila_package_manifest::{FORMAT_VERSION, MANIFEST_PATH, Manifest, SIGNATURE_PATH};
+use xila_package_manifest::{FORMAT_VERSION, IndexedManifest, MANIFEST_PATH, SIGNATURE_PATH};
 use xila_package_reader::{Error, StreamingVerifier};
 use xila_package_verification::SuitePublicKey;
 
@@ -16,7 +16,7 @@ fn key() -> SuitePublicKey {
     key
 }
 
-fn verify(archive: &[u8]) -> Result<Manifest, Error> {
+fn verify(archive: &[u8]) -> Result<IndexedManifest, Error> {
     assert_eq!(archive.len() % 512, 0);
     let key = key();
     let mut verifier = StreamingVerifier::new(Some(&key));
@@ -40,11 +40,12 @@ fn rejected(archive: &[u8]) -> bool {
 #[test]
 fn golden_archive_verifies_in_512_byte_blocks() {
     let manifest = verify(ARCHIVE).unwrap();
-    assert_eq!(manifest.format_version, FORMAT_VERSION);
-    assert_eq!(manifest.name, "dev.xila.clock");
-    assert_eq!(manifest.files.len(), 1);
-    assert_eq!(manifest.files[0].path, "executables/clock.wasm");
+    assert_eq!(manifest.format_version(), FORMAT_VERSION);
+    assert_eq!(manifest.name(), "dev.xila.clock");
+    assert_eq!(manifest.file_count(), 1);
+    assert_eq!(manifest.file(0).unwrap().path, "executables/clock.wasm");
     // The manifest entry of the archive is the checked-in signed manifest.
+    assert_eq!(manifest.bytes(), MANIFEST);
     assert!(ARCHIVE.windows(MANIFEST.len()).any(|w| w == MANIFEST));
     assert!(
         ARCHIVE

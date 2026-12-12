@@ -109,9 +109,11 @@ fn inspect_internal(bytes: &[u8], trusted: Option<&SuitePublicKey>) -> Result<Ma
     if let Some(key) = trusted {
         let signature = signature.ok_or(Error::MissingSignature)?;
         verify_signature(raw_manifest, signature, key).map_err(bundle_signature_error)?;
-        xila_package_manifest::require_canonical(&manifest, raw_manifest)
-            .map_err(Error::from_manifest)?;
     }
+    // The streaming reader requires canonical JSON with and without a key.
+    // The host must refuse the same unsigned packages as the device.
+    xila_package_manifest::require_canonical(&manifest, raw_manifest)
+        .map_err(Error::from_manifest)?;
 
     for declared in &manifest.files {
         let present = entry.ok_or(Error::UnexpectedEntry)?;
