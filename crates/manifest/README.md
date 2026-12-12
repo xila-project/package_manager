@@ -46,7 +46,10 @@ each digest beside the JSON it came from. A device that keeps the JSON anyway
 uses `IndexedManifest::decode(Vec<u8>)` instead. It applies the checks of
 `decode`, requires canonical JSON and keeps the bytes, the fields other than
 the inventory and six bytes for each file. `file(index)` decodes one inventory
-entry on demand, and `to_manifest()` builds the complete `Manifest`.
+entry on demand, and `to_manifest()` builds the complete `Manifest`. Both
+return a `Result`: an error means that the stored bytes are corrupt.
+`RegistryEntry::check_indexed_manifest` compares the registry fields with an
+`IndexedManifest` without decoding the inventory.
 
 ## Example
 

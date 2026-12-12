@@ -223,9 +223,12 @@ impl<'a> StreamingVerifier<'a> {
             State::AfterManifest | State::Files => {
                 self.authenticate_header()?;
                 let manifest = self.manifest.as_ref().ok_or(Error::InvalidManifest)?;
+                if self.file_index >= manifest.file_count() {
+                    return Err(Error::UnexpectedEntry);
+                }
                 let declared = manifest
                     .file(self.file_index)
-                    .ok_or(Error::UnexpectedEntry)?;
+                    .map_err(Error::from_manifest)?;
                 if declared.path != path || declared.size != size as u64 {
                     return Err(Error::UnexpectedEntry);
                 }
@@ -631,7 +634,7 @@ mod tests {
                 chunks.push((chunk.index, chunk.bytes.to_vec(), chunk.first, chunk.last));
             }
         }
-        assert_eq!(verifier.finish().unwrap().to_manifest(), manifest);
+        assert_eq!(verifier.finish().unwrap().to_manifest().unwrap(), manifest);
         assert_eq!(
             chunks,
             vec![
@@ -727,7 +730,7 @@ mod tests {
         assert_eq!(actual.file(0).unwrap().size, 8 * 1024 + 17);
         assert_eq!(
             crate::verify_signed(&archive, &public).unwrap(),
-            actual.to_manifest()
+            actual.to_manifest().unwrap()
         );
     }
 
@@ -747,6 +750,27 @@ mod tests {
         assert_eq!(
             from_bytes::<core::convert::Infallible>(&archive, None),
             Err(StreamError::Package(Error::UnsupportedManifestVersion))
+        );
+    }
+
+    #[test]
+    fn both_readers_reject_a_noncanonical_manifest_without_a_key() {
+        let (mut archive, _, _) = fixture(false);
+        // The renamed member is unknown, so the document still decodes, but it
+        // is no longer the canonical encoding of the decoded fields.
+        let member = br#""$schema""#;
+        let offset = archive
+            .windows(member.len())
+            .position(|bytes| bytes == member)
+            .unwrap();
+        archive[offset + member.len() - 2] = b'o';
+        assert_eq!(
+            crate::inspect_unsigned(&archive),
+            Err(Error::InvalidManifest)
+        );
+        assert_eq!(
+            from_bytes::<core::convert::Infallible>(&archive, None),
+            Err(StreamError::Package(Error::InvalidManifest))
         );
     }
 

@@ -196,25 +196,30 @@ impl IndexedManifest {
     }
 
     /// Decode the inventory entry at `index`, in manifest order.
-    pub fn file(&self, index: usize) -> Option<ManifestFile> {
-        let span = self.spans.get(index)?;
+    ///
+    /// [`decode`](Self::decode) already decoded every entry, so an error other
+    /// than an index past the end means that the stored bytes are corrupt.
+    /// The error makes that visible. The caller must not treat it as an
+    /// absent entry.
+    pub fn file(&self, index: usize) -> Result<ManifestFile, Error> {
+        let span = self.spans.get(index).ok_or(Error::InvalidFileList)?;
         let start = usize::from(span.start);
-        decode_entry(&self.bytes[start..start + usize::from(span.length)]).ok()
+        decode_entry(&self.bytes[start..start + usize::from(span.length)])
     }
 
     /// Decode every inventory entry in manifest order.
-    pub fn files(&self) -> impl Iterator<Item = ManifestFile> + '_ {
-        (0..self.spans.len()).filter_map(|index| self.file(index))
+    pub fn files(&self) -> impl Iterator<Item = Result<ManifestFile, Error>> + '_ {
+        (0..self.spans.len()).map(|index| self.file(index))
     }
 
     /// Build the complete manifest. It needs as much heap as the decoded
     /// inventory, in addition to this value.
-    pub fn to_manifest(&self) -> Manifest {
-        Manifest {
+    pub fn to_manifest(&self) -> Result<Manifest, Error> {
+        Ok(Manifest {
             schema: self.schema().map(String::from),
-            files: self.files().collect(),
+            files: self.files().collect::<Result<_, _>>()?,
             ..self.head.clone()
-        }
+        })
     }
 }
 
@@ -223,9 +228,13 @@ fn decode_entry(bytes: &[u8]) -> Result<ManifestFile, Error> {
     miniserde::json::from_str(source).map_err(|_| Error::InvalidJson)
 }
 
-/// Length of `value` as a JSON string, without the quotes.
-fn escaped_length(value: &str) -> usize {
-    miniserde::json::to_string(value).len() - 2
+/// Length of a path as a JSON string, without the quotes.
+///
+/// `validate_path` has already rejected `\` and control characters, and the
+/// writer does not escape any other character except `"`. Each `"` therefore
+/// takes one more byte (`\"`). The index compares the paths on these bytes.
+fn escaped_length(path: &str) -> usize {
+    path.len() + path.matches('"').count()
 }
 
 /// Index after the object that starts at `start`. Strings and their escapes
@@ -309,14 +318,19 @@ mod tests {
     fn matches_the_complete_decoder() {
         let manifest = example();
         let indexed = IndexedManifest::decode(encoded(&manifest)).unwrap();
-        assert_eq!(indexed.to_manifest(), manifest);
+        assert_eq!(indexed.to_manifest().unwrap(), manifest);
         assert_eq!(indexed.bytes(), encoded(&manifest));
         assert_eq!(indexed.file_count(), 3);
         assert_eq!(indexed.name(), "dev.xila.calculator");
         assert_eq!(indexed.capabilities(), ["network"]);
-        assert_eq!(indexed.file(1), Some(manifest.files[1].clone()));
-        assert_eq!(indexed.file(3), None);
-        assert!(indexed.files().eq(manifest.files.iter().cloned()));
+        assert_eq!(indexed.file(1), Ok(manifest.files[1].clone()));
+        assert_eq!(indexed.file(3), Err(Error::InvalidFileList));
+        assert!(
+            indexed
+                .files()
+                .map(Result::unwrap)
+                .eq(manifest.files.iter().cloned())
+        );
     }
 
     #[test]
@@ -327,7 +341,7 @@ mod tests {
             .collect();
         let indexed = IndexedManifest::decode(encoded(&manifest)).unwrap();
         assert_eq!(indexed.file_count(), MAX_FILES);
-        assert_eq!(indexed.to_manifest(), manifest);
+        assert_eq!(indexed.to_manifest().unwrap(), manifest);
 
         manifest.files.push(file("resources/extra", 1, 'd'));
         assert_eq!(
@@ -396,7 +410,7 @@ mod tests {
             let indexed = IndexedManifest::decode(candidate.clone());
             match crate::decode(&candidate) {
                 Ok(parsed) if require_canonical(&parsed, &candidate).is_ok() => {
-                    assert_eq!(indexed.unwrap().to_manifest(), parsed);
+                    assert_eq!(indexed.unwrap().to_manifest().unwrap(), parsed);
                 }
                 _ => assert!(indexed.is_err(), "{:?}", core::str::from_utf8(&candidate)),
             }
@@ -421,6 +435,23 @@ mod tests {
             assert!(
                 IndexedManifest::decode(changed.clone().into_bytes()).is_err(),
                 "{changed}"
+            );
+        }
+    }
+
+    #[test]
+    fn escaped_length_matches_the_writer() {
+        for path in [
+            "resources/plain",
+            "resources/a \"quoted\" name",
+            "resources/\"\"",
+            "resources/caf\u{e9} \u{4e2d}\u{6587} \u{1f600}",
+            "resources// ' < > & ~ {}",
+        ] {
+            assert_eq!(
+                escaped_length(path),
+                miniserde::json::to_string(path).len() - 2,
+                "{path}"
             );
         }
     }

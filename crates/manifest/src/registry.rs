@@ -10,8 +10,8 @@ use alloc::{string::String, vec::Vec};
 use miniserde::{Deserialize, Serialize};
 
 use crate::{
-    Error, MAX_MANIFEST_BYTES, Manifest, Metadata, PackageKey, XilaVersion, decode_versioned,
-    metadata::is_https_url,
+    Error, IndexedManifest, MAX_MANIFEST_BYTES, Manifest, Metadata, PackageKey, XilaVersion,
+    decode_versioned, metadata::is_https_url,
 };
 
 /// Editor-facing JSON Schema; a tooling hint, never a trust anchor.
@@ -115,12 +115,44 @@ impl RegistryEntry {
 
     /// Require every field copied from the archive to equal its signed manifest.
     pub fn check_manifest(&self, manifest: &Manifest) -> Result<(), Error> {
-        if self.name != manifest.name
-            || self.version != manifest.version
-            || self.target != manifest.target
-            || self.xila_version != manifest.xila_version
-            || self.capabilities != manifest.capabilities
-            || self.metadata != manifest.metadata
+        self.check_fields(
+            &manifest.name,
+            &manifest.version,
+            &manifest.target,
+            manifest.xila_version,
+            &manifest.capabilities,
+            manifest.metadata.as_ref(),
+        )
+    }
+
+    /// Same check as [`check_manifest`](Self::check_manifest) for a manifest
+    /// that keeps its inventory as bytes. It does not decode the inventory.
+    pub fn check_indexed_manifest(&self, manifest: &IndexedManifest) -> Result<(), Error> {
+        self.check_fields(
+            manifest.name(),
+            manifest.version(),
+            manifest.target(),
+            manifest.xila_version(),
+            manifest.capabilities(),
+            manifest.metadata(),
+        )
+    }
+
+    fn check_fields(
+        &self,
+        name: &str,
+        version: &str,
+        target: &str,
+        xila_version: XilaVersion,
+        capabilities: &[String],
+        metadata: Option<&Metadata>,
+    ) -> Result<(), Error> {
+        if self.name != name
+            || self.version != version
+            || self.target != target
+            || self.xila_version != xila_version
+            || self.capabilities != capabilities
+            || self.metadata.as_ref() != metadata
         {
             return Err(Error::RegistryMismatch);
         }
@@ -193,6 +225,33 @@ mod tests {
         let decoded = decode_registry_entry(encoded.as_bytes()).unwrap();
         assert_eq!(decoded, entry);
         assert!(decoded.check_manifest(&manifest).is_ok());
+    }
+
+    #[test]
+    fn indexed_manifest_is_checked_like_the_complete_manifest() {
+        let entry = RegistryEntry::from_manifest(&manifest(), package_key(), archive()).unwrap();
+        let indexed = |manifest: &Manifest| {
+            IndexedManifest::decode(crate::encode(manifest).unwrap().into_bytes()).unwrap()
+        };
+        assert!(entry.check_indexed_manifest(&indexed(&manifest())).is_ok());
+        let mut other = manifest();
+        other.version = "0.2.0".into();
+        assert_eq!(
+            entry.check_indexed_manifest(&indexed(&other)),
+            Err(Error::RegistryMismatch)
+        );
+        let mut other = manifest();
+        other.capabilities = alloc::vec!["network".into()];
+        assert_eq!(
+            entry.check_indexed_manifest(&indexed(&other)),
+            Err(Error::RegistryMismatch)
+        );
+        let mut other = manifest();
+        other.metadata = None;
+        assert_eq!(
+            entry.check_indexed_manifest(&indexed(&other)),
+            Err(Error::RegistryMismatch)
+        );
     }
 
     #[test]

@@ -11,7 +11,7 @@ fuzz_target!(|data: &[u8]| {
     match manifest::decode(data) {
         Ok(parsed) if manifest::require_canonical(&parsed, data).is_ok() => {
             let indexed = indexed.expect("indexed manifest rejects a canonical manifest");
-            assert_eq!(indexed.to_manifest(), parsed);
+            assert_eq!(indexed.to_manifest(), Ok(parsed));
             assert_eq!(indexed.bytes(), data);
         }
         _ => assert!(indexed.is_err(), "indexed manifest accepts a rejected manifest"),

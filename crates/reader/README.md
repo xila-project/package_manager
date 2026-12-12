@@ -49,7 +49,10 @@ the signature before streaming the payload and keeps the manifest bytes until
 the caller drops the result of `finish()`. Both modes, with or without a
 trusted key, require the manifest to be canonical JSON.
 `IndexedManifest::to_manifest()` builds the complete `Manifest` when a caller
-needs it and has the heap for it.
+needs it and has the heap for it. `file`, `files` and `to_manifest` return an
+error when the stored bytes do not decode. `IndexedManifest::decode` has
+already decoded every entry, so this error shows corrupt memory and never
+an absent entry.
 
 The caller **must** submit all TAR blocks and call `finish()` after EOF:
 until then, even verified individual files cannot be considered an accepted
@@ -64,14 +67,14 @@ rejected.
 ## Extracting while verifying
 
 `StreamingVerifier::extract(&block)` returns `Some(FileChunk)` for blocks that
-belong to a declared file: `index` in the manifest inventory, `first` (create the
-file; no bytes), the payload `bytes` borrowed from the block, and `last` (size
-and SHA-256 now verified). Files and their chunks arrive in manifest order, and
-nothing is returned before the header signature is verified.
+belong to a declared file: `index` in the manifest inventory, `first` (create
+the file; no bytes), the payload `bytes` borrowed from the block, and `last`
+(size and SHA-256 now verified). Files and their chunks arrive in manifest
+order, and nothing is returned before the header signature is verified.
 `StreamingVerifier::declared_file` returns the inventory entry of the file of
 the last chunk. `extract_streaming` wraps this with a block source and a
-`write(file, chunk)` callback. Write chunks to non-executable staging only, and discard everything
-if any call or `finish()` fails.
+`write(file, chunk)` callback. Write chunks to non-executable staging only,
+and discard everything if any call or `finish()` fails.
 
 ```rust,no_run
 use core::convert::Infallible;
