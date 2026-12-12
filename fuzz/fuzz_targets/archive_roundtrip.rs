@@ -92,7 +92,7 @@ fuzz_target!(|data: &[u8]| {
         verifier.push(block).unwrap();
     }
     assert_eq!(
-        verifier.finish().as_ref(),
+        verifier.finish().map(|manifest| manifest.to_manifest()).as_ref(),
         Ok(&rebuilt),
         "streaming round-trip mismatch"
     );

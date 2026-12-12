@@ -1,9 +1,10 @@
 //! Bounded-memory verification of signed Xila packages from TAR blocks.
 //!
-//! The TAR and each executable/resource are never buffered in full. Only
-//! bounded signed metadata is buffered until header authentication succeeds,
-//! after which only the parsed manifest is retained in memory.
-//! File contents are authenticated incrementally with ContentVerifier.
+//! The TAR and each executable/resource are never buffered in full. Only the
+//! bounded manifest is buffered. It stays in memory as its exact JSON bytes
+//! beside a small index, and each file entry is decoded when its TAR entry
+//! arrives. File contents are authenticated incrementally with
+//! ContentVerifier.
 //!
 //! [`StreamingVerifier::extract`] also hands each payload's bytes to the
 //! caller in the same pass, so an installer can write them to staging without
@@ -13,7 +14,7 @@ use alloc::vec::Vec;
 use tar_no_std::{BLOCKSIZE, StreamEvent, TarStreamParser};
 use xila_package_bundle::{decode_sha256, verify_signature};
 use xila_package_manifest::{
-    MANIFEST_PATH, MAX_MANIFEST_BYTES, Manifest, ManifestFile, SIGNATURE_PATH,
+    IndexedManifest, MANIFEST_PATH, MAX_MANIFEST_BYTES, ManifestFile, SIGNATURE_PATH,
 };
 use xila_package_verification::{ContentVerifier, Suite, SuitePublicKey};
 
@@ -36,7 +37,7 @@ pub enum StreamError<E> {
 /// [`StreamingVerifier::finish`] succeeds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileChunk<'b> {
-    /// Index of the file in [`Manifest::files`].
+    /// Index of the file in the manifest inventory.
     pub index: usize,
     /// The next payload bytes; empty for the chunk that starts the file.
     pub bytes: &'b [u8],
@@ -59,16 +60,19 @@ enum State {
 
 /// Consume a package, one exactly 512-byte TAR block at a time.
 ///
-/// - A maximum of 64 KiB of raw manifest bytes is buffered until header
-///   authentication succeeds (or until manifest
-///   decoding succeeds when no trusted key is supplied), then released before
-///   payload verification begins. The parsed manifest also allocates a bounded
-///   inventory. The signature check itself feeds the domain separator, the
-///   tagged public key, length and buffered bytes to the verifier in parts.
+/// - A maximum of 64 KiB of manifest bytes is buffered. The buffer becomes the
+///   [`IndexedManifest`], which keeps the exact JSON and six bytes for each
+///   file, not a decoded copy of the inventory. The heap use of the manifest
+///   is therefore about its size, not twice its size. The signature check
+///   feeds the domain separator, the tagged public key, length and the
+///   buffered bytes to the verifier in parts. The signed bytes and the
+///   decoded fields are the same bytes, so no gap exists between the check
+///   and the use.
 /// - Each payload is hashed with a constant-size SHA-256 state, independently
 ///   of its size; the caller owns the 512-byte I/O buffer.
 /// - When a trusted key is supplied, hold only one bounded detached signature.
 ///   Release it after verifying the header, before processing the first payload.
+/// - The manifest must be canonical JSON, with or without a trusted key.
 /// - Every TAR entry must be a regular file. Because the upstream streaming
 ///   parser silently skips special entries, a skipped nonzero block is rejected
 ///   here (including directory, PAX, link, and extension headers).
@@ -82,7 +86,9 @@ pub struct StreamingVerifier<'a> {
     trusted: Option<&'a SuitePublicKey>,
     state: State,
     raw_manifest: Vec<u8>,
-    manifest: Option<Manifest>,
+    manifest: Option<IndexedManifest>,
+    /// The inventory entry of the file in progress, or of the last file.
+    declared: Option<ManifestFile>,
     signature: Vec<u8>,
     has_signature: bool,
     signature_verified: bool,
@@ -99,6 +105,7 @@ impl<'a> StreamingVerifier<'a> {
             state: State::ManifestHeader,
             raw_manifest: Vec::new(),
             manifest: None,
+            declared: None,
             signature: Vec::new(),
             has_signature: false,
             signature_verified: false,
@@ -129,15 +136,23 @@ impl<'a> StreamingVerifier<'a> {
         if result.is_err() {
             self.failed = true;
             self.raw_manifest = Vec::new();
+            self.manifest = None;
+            self.declared = None;
             self.signature = Vec::new();
         }
         result
     }
 
-    /// The decoded manifest, once its TAR entry has been read. Its header
+    /// The manifest, once its TAR entry has been read. Its header
     /// signature is verified only when the first file chunk is returned.
-    pub fn manifest(&self) -> Option<&Manifest> {
+    pub fn manifest(&self) -> Option<&IndexedManifest> {
         self.manifest.as_ref()
+    }
+
+    /// The inventory entry of the file that the last returned [`FileChunk`]
+    /// belongs to.
+    pub fn declared_file(&self) -> Option<&ManifestFile> {
+        self.declared.as_ref()
     }
 
     fn consume<'b>(&mut self, block: &'b [u8; BLOCKSIZE]) -> Result<Option<FileChunk<'b>>, Error> {
@@ -179,9 +194,10 @@ impl<'a> StreamingVerifier<'a> {
                 if path != MANIFEST_PATH || size == 0 || size > MAX_MANIFEST_BYTES {
                     return Err(Error::InvalidManifest);
                 }
-                // Keep only the exact manifest bytes. The signature arrives
-                // after them and Ed25519 hashes it first, so they are needed
-                // until it is checked.
+                // Keep the exact manifest bytes. The signature arrives after
+                // them and Ed25519 hashes it first, so they are needed until
+                // it is checked. They stay afterwards, because the file
+                // entries are decoded from them one at a time.
                 self.raw_manifest = Vec::with_capacity(size);
                 self.state = State::Manifest { size, received: 0 };
                 Ok(None)
@@ -208,8 +224,7 @@ impl<'a> StreamingVerifier<'a> {
                 self.authenticate_header()?;
                 let manifest = self.manifest.as_ref().ok_or(Error::InvalidManifest)?;
                 let declared = manifest
-                    .files
-                    .get(self.file_index)
+                    .file(self.file_index)
                     .ok_or(Error::UnexpectedEntry)?;
                 if declared.path != path || declared.size != size as u64 {
                     return Err(Error::UnexpectedEntry);
@@ -219,6 +234,7 @@ impl<'a> StreamingVerifier<'a> {
                     ContentVerifier::new(declared.size, digest)
                         .map_err(|_| Error::InvalidDigest)?,
                 );
+                self.declared = Some(declared);
                 let index = self.file_index;
                 if size == 0 {
                     self.end_file()?;
@@ -249,12 +265,9 @@ impl<'a> StreamingVerifier<'a> {
                     .ok_or(Error::InvalidManifest)?;
                 self.raw_manifest.extend_from_slice(bytes);
                 if next == size {
-                    let decoded = xila_package_manifest::decode(&self.raw_manifest)
+                    let decoded = IndexedManifest::decode(core::mem::take(&mut self.raw_manifest))
                         .map_err(Error::from_manifest)?;
                     self.manifest = Some(decoded);
-                    if self.trusted.is_none() {
-                        self.raw_manifest = Vec::new();
-                    }
                     self.state = State::AfterManifest;
                 } else {
                     self.state = State::Manifest {
@@ -342,14 +355,11 @@ impl<'a> StreamingVerifier<'a> {
             if !self.has_signature {
                 return Err(Error::MissingSignature);
             }
-            verify_signature(&self.raw_manifest, &self.signature, trusted)
+            let manifest = self.manifest.as_ref().ok_or(Error::InvalidManifest)?;
+            verify_signature(manifest.bytes(), &self.signature, trusted)
                 .map_err(crate::bundle_signature_error)?;
             self.signature = Vec::new();
-            let manifest = self.manifest.as_ref().ok_or(Error::InvalidManifest)?;
-            xila_package_manifest::require_canonical(manifest, &self.raw_manifest)
-                .map_err(Error::from_manifest)?;
         }
-        self.raw_manifest = Vec::new();
         self.signature_verified = true;
         Ok(())
     }
@@ -360,9 +370,10 @@ impl<'a> StreamingVerifier<'a> {
         }
         self.authenticate_header()?;
         let manifest = self.manifest.as_ref().ok_or(Error::InvalidManifest)?;
-        if self.file_index != manifest.files.len() {
+        if self.file_index != manifest.file_count() {
             return Err(Error::UnexpectedEntry);
         }
+        self.declared = None;
         self.state = State::End;
         Ok(())
     }
@@ -372,7 +383,7 @@ impl<'a> StreamingVerifier<'a> {
     /// A missing TAR terminator, incomplete file, absent declared file or
     /// missing/wrong signature is a terminal error. Successful hashing without
     /// a trusted key establishes integrity only, not publisher identity.
-    pub fn finish(self) -> Result<Manifest, Error> {
+    pub fn finish(self) -> Result<IndexedManifest, Error> {
         if self.failed || !matches!(self.state, State::End) {
             return Err(Error::InvalidArchive);
         }
@@ -390,7 +401,7 @@ impl<'a> StreamingVerifier<'a> {
 pub fn inspect_streaming<S, E>(
     mut read_block: S,
     trusted: Option<&SuitePublicKey>,
-) -> Result<Manifest, StreamError<E>>
+) -> Result<IndexedManifest, StreamError<E>>
 where
     S: FnMut(&mut [u8; BLOCKSIZE]) -> Result<bool, E>,
 {
@@ -415,7 +426,7 @@ pub fn extract_streaming<S, W, E>(
     mut read_block: S,
     trusted: Option<&SuitePublicKey>,
     mut write: W,
-) -> Result<Manifest, StreamError<E>>
+) -> Result<IndexedManifest, StreamError<E>>
 where
     S: FnMut(&mut [u8; BLOCKSIZE]) -> Result<bool, E>,
     W: FnMut(&ManifestFile, FileChunk<'_>) -> Result<(), E>,
@@ -428,8 +439,7 @@ where
         }
         if let Some(chunk) = verifier.extract(&block).map_err(StreamError::Package)? {
             let file = verifier
-                .manifest()
-                .and_then(|manifest| manifest.files.get(chunk.index))
+                .declared_file()
                 .ok_or(StreamError::Package(Error::InvalidManifest))?;
             write(file, chunk).map_err(StreamError::Source)?;
         }
@@ -446,7 +456,7 @@ mod tests {
     };
     use ed25519_dalek::{Signer, SigningKey};
     use xila_package_bundle::{FileHasher, signing_message};
-    use xila_package_manifest::{FORMAT_VERSION, ManifestFile, SCHEMA_URL, XilaVersion};
+    use xila_package_manifest::{FORMAT_VERSION, Manifest, ManifestFile, SCHEMA_URL, XilaVersion};
     use xila_package_writer::{SourceFile, write_package};
 
     fn hashed_file(path: &str, contents: &[u8]) -> ManifestFile {
@@ -509,7 +519,7 @@ mod tests {
     fn from_bytes<E>(
         bytes: &[u8],
         trusted: Option<&SuitePublicKey>,
-    ) -> Result<Manifest, StreamError<E>> {
+    ) -> Result<IndexedManifest, StreamError<E>> {
         assert_eq!(bytes.len() % 512, 0);
         let mut blocks = bytes.as_chunks::<512>().0.iter();
         inspect_streaming(
@@ -533,7 +543,7 @@ mod tests {
     fn extract_all(
         bytes: &[u8],
         trusted: Option<&SuitePublicKey>,
-    ) -> Result<(Manifest, Extracted), StreamError<()>> {
+    ) -> Result<(IndexedManifest, Extracted), StreamError<()>> {
         let mut blocks = bytes.as_chunks::<512>().0.iter();
         let mut files: Extracted = Vec::new();
         let manifest = extract_streaming(
@@ -567,7 +577,7 @@ mod tests {
     fn extracts_every_file_in_the_verification_pass() {
         let (archive, public, icon) = fixture(true);
         let (manifest, files) = extract_all(&archive, Some(&public)).unwrap();
-        assert_eq!(manifest.files.len(), 2);
+        assert_eq!(manifest.file_count(), 2);
         assert_eq!(
             files,
             vec![
@@ -621,7 +631,7 @@ mod tests {
                 chunks.push((chunk.index, chunk.bytes.to_vec(), chunk.first, chunk.last));
             }
         }
-        assert_eq!(verifier.finish().unwrap(), manifest);
+        assert_eq!(verifier.finish().unwrap().to_manifest(), manifest);
         assert_eq!(
             chunks,
             vec![
@@ -713,9 +723,12 @@ mod tests {
     fn verifies_complete_signed_archive_in_512_byte_chunks() {
         let (archive, public, _) = fixture(true);
         let actual = from_bytes::<core::convert::Infallible>(&archive, Some(&public)).unwrap();
-        assert_eq!(actual.files.len(), 2);
-        assert_eq!(actual.files[0].size, 8 * 1024 + 17);
-        assert_eq!(crate::verify_signed(&archive, &public).unwrap(), actual);
+        assert_eq!(actual.file_count(), 2);
+        assert_eq!(actual.file(0).unwrap().size, 8 * 1024 + 17);
+        assert_eq!(
+            crate::verify_signed(&archive, &public).unwrap(),
+            actual.to_manifest()
+        );
     }
 
     #[test]
@@ -741,7 +754,7 @@ mod tests {
     fn unsigned_development_and_missing_signature_rejected_for_release() {
         let (archive, public, _) = fixture(false);
         let manifest = from_bytes::<core::convert::Infallible>(&archive, None).unwrap();
-        assert_eq!(manifest.files.len(), 2);
+        assert_eq!(manifest.file_count(), 2);
         assert_eq!(
             from_bytes::<core::convert::Infallible>(&archive, Some(&public)),
             Err(StreamError::Package(Error::MissingSignature))
@@ -921,7 +934,7 @@ mod tests {
     }
 
     #[test]
-    fn releases_signed_manifest_buffer_after_header_authentication() {
+    fn holds_one_copy_of_the_signed_manifest_after_header_authentication() {
         let (archive, public, _) = fixture(true);
         let manifest_len =
             xila_package_manifest::encode(&crate::verify_signed(&archive, &public).unwrap())
@@ -933,22 +946,26 @@ mod tests {
         let mut verifier = StreamingVerifier::new(Some(&public));
         for (index, chunk) in archive.as_chunks::<BLOCKSIZE>().0.iter().enumerate() {
             if index == first_payload_block {
-                assert!(verifier.raw_manifest.capacity() >= manifest_len);
                 assert!(!verifier.signature_verified);
+                assert_eq!(verifier.manifest().unwrap().bytes().len(), manifest_len);
             }
             verifier.push(chunk).unwrap();
             if index >= first_payload_block {
                 assert!(verifier.signature_verified);
-                assert!(verifier.raw_manifest.is_empty());
+                assert!(verifier.signature.is_empty());
+                assert_eq!(verifier.signature.capacity(), 0);
+            }
+            // The buffer moves into the manifest. No second copy remains.
+            if index >= manifest_blocks {
                 assert_eq!(verifier.raw_manifest.capacity(), 0);
             }
         }
         let manifest = verifier.finish().unwrap();
-        assert_eq!(manifest.files.len(), 2);
+        assert_eq!(manifest.file_count(), 2);
     }
 
     #[test]
-    fn releases_manifest_buffer_immediately_for_unsigned_inspection() {
+    fn holds_one_copy_of_the_manifest_for_unsigned_inspection() {
         let (archive, _, _) = fixture(false);
         let manifest_len =
             xila_package_manifest::encode(&crate::inspect_unsigned(&archive).unwrap())
@@ -960,22 +977,22 @@ mod tests {
         for (index, chunk) in archive.as_chunks::<BLOCKSIZE>().0.iter().enumerate() {
             verifier.push(chunk).unwrap();
             if index >= manifest_end_block {
-                assert!(verifier.raw_manifest.is_empty());
                 assert_eq!(verifier.raw_manifest.capacity(), 0);
+                assert_eq!(verifier.manifest().unwrap().bytes().len(), manifest_len);
             }
         }
-        assert_eq!(verifier.finish().unwrap().files.len(), 2);
+        assert_eq!(verifier.finish().unwrap().file_count(), 2);
     }
 
     #[test]
-    fn releases_signed_manifest_buffer_on_signature_failure() {
+    fn releases_the_manifest_on_signature_failure() {
         let (mut archive, public, _) = fixture(true);
         let manifest_length =
             xila_package_manifest::encode(&crate::verify_signed(&archive, &public).unwrap())
                 .unwrap()
                 .len();
-        // Corrupt the signature and confirm the buffer is released on failure
-        // and the verifier stays permanently poisoned.
+        // Corrupt the signature and confirm the buffers are released on
+        // failure and the verifier stays permanently poisoned.
         let signature_data_block = 1 + manifest_length.div_ceil(BLOCKSIZE) + 1;
         archive[signature_data_block * BLOCKSIZE + 1] ^= 0xff;
         let mut failing = StreamingVerifier::new(Some(&public));
@@ -988,6 +1005,8 @@ mod tests {
         }
         assert_eq!(observed, Some(Error::InvalidSignature));
         assert_eq!(failing.raw_manifest.capacity(), 0);
+        assert!(failing.manifest().is_none());
+        assert_eq!(failing.signature.capacity(), 0);
         assert_eq!(failing.push(&[0; BLOCKSIZE]), Err(Error::InvalidArchive));
         assert_eq!(failing.finish(), Err(Error::InvalidArchive));
     }

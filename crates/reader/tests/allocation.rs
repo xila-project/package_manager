@@ -5,7 +5,9 @@ use std::{
 
 use ed25519_dalek::{Signer, SigningKey};
 use xila_package_bundle::{FileHasher, signing_message};
-use xila_package_manifest::{FORMAT_VERSION, MAX_FILES, Manifest, SCHEMA_URL, XilaVersion};
+use xila_package_manifest::{
+    FORMAT_VERSION, IndexedManifest, MAX_FILES, Manifest, SCHEMA_URL, XilaVersion,
+};
 use xila_package_reader::{Error, StreamingVerifier};
 use xila_package_verification::SuitePublicKey;
 use xila_package_writer::{SourceFile, write_package};
@@ -165,7 +167,7 @@ fn measure_streaming(
     archive: &[u8],
     trusted: Option<&SuitePublicKey>,
     first_payload_block: usize,
-) -> (HeapMeasurement, Manifest) {
+) -> (HeapMeasurement, IndexedManifest) {
     LIVE_BYTES.with(|live| live.set(0));
     PEAK_BYTES.with(|peak| peak.set(0));
     TRACKING.with(|active| active.set(true));
@@ -201,39 +203,52 @@ fn measure_streaming(
     )
 }
 
+/// Heap that the verifier may hold beyond the manifest bytes: the fields
+/// other than the inventory, one decoded inventory entry and six bytes for
+/// each file. Measured: 1297 bytes for 128 files on `i686-unknown-linux-gnu`.
+const OVERHEAD_BYTES: usize = 1024 + 8 * MAX_FILES;
+
+/// Before the manifest was indexed over its bytes, the verifier held the
+/// manifest bytes and a decoded copy of the inventory. For the 128-file
+/// fixture (25312 bytes of manifest) the peak was 50299 bytes and the payload
+/// phase held 24667 bytes (`i686-unknown-linux-gnu`).
 #[test]
-fn streaming_verifier_releases_signed_manifest_buffer_during_payload_phase() {
+fn streaming_verifier_holds_one_copy_of_the_signed_manifest() {
     let (archive, public, manifest_length, first_payload_block) = large_manifest_archive(true);
     let (measurement, manifest) = measure_streaming(&archive, Some(&public), first_payload_block);
 
-    assert_eq!(manifest.files.len(), MAX_FILES);
+    assert_eq!(manifest.file_count(), MAX_FILES);
+    assert_eq!(manifest.bytes().len(), manifest_length);
 
+    let limit = manifest_length + OVERHEAD_BYTES;
     assert!(
-        measurement.before_authentication_bytes - measurement.payload_phase_bytes
-            >= manifest_length,
-        "expected payload-phase live heap ({}) to drop by at least {} bytes from pre-authentication ({})",
-        measurement.payload_phase_bytes,
-        manifest_length,
-        measurement.before_authentication_bytes,
+        measurement.peak_bytes <= limit,
+        "peak heap {} exceeds the manifest ({manifest_length}) plus {OVERHEAD_BYTES} bytes",
+        measurement.peak_bytes,
     );
-    assert_eq!(measurement.payload_phase_bytes, measurement.end_bytes);
+    assert!(measurement.before_authentication_bytes <= limit);
+    assert!(measurement.payload_phase_bytes <= limit);
+    assert!(measurement.end_bytes <= limit);
+}
 
-    // Unsigned inspection releases the raw manifest buffer before payload verification as well.
-    let (unsigned_archive, _, unsigned_manifest_length, unsigned_first_payload_block) =
-        large_manifest_archive(false);
-    let (unsigned_measurement, unsigned_manifest) =
-        measure_streaming(&unsigned_archive, None, unsigned_first_payload_block);
-    assert_eq!(unsigned_manifest.files.len(), MAX_FILES);
+#[test]
+fn streaming_verifier_holds_one_copy_of_the_unsigned_manifest() {
+    let (archive, _, manifest_length, first_payload_block) = large_manifest_archive(false);
+    let (measurement, manifest) = measure_streaming(&archive, None, first_payload_block);
+
+    assert_eq!(manifest.file_count(), MAX_FILES);
+    assert_eq!(manifest.bytes().len(), manifest_length);
     assert!(
-        unsigned_measurement.peak_bytes - unsigned_measurement.payload_phase_bytes
-            >= unsigned_manifest_length,
-        "expected unsigned payload-phase live heap ({}) to drop by at least {} bytes from peak ({})",
-        unsigned_measurement.payload_phase_bytes,
-        unsigned_manifest_length,
-        unsigned_measurement.peak_bytes,
+        measurement.peak_bytes <= manifest_length + OVERHEAD_BYTES,
+        "peak heap {} exceeds the manifest ({manifest_length}) plus {OVERHEAD_BYTES} bytes",
+        measurement.peak_bytes,
     );
+    assert!(measurement.payload_phase_bytes <= manifest_length + OVERHEAD_BYTES);
+}
 
-    // Confirm invalid signature fails and poisons the verifier.
+#[test]
+fn an_invalid_signature_poisons_the_verifier() {
+    let (archive, public, _, first_payload_block) = large_manifest_archive(true);
     let mut tampered = archive.clone();
     // Flip a byte in the signature block (immediately before first_payload_block).
     tampered[(first_payload_block - 1) * 512 + 1] ^= 1;

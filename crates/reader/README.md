@@ -25,7 +25,7 @@ fn verify_from_blocks(
     trusted: &SuitePublicKey,
 ) {
     let manifest = inspect_streaming(&mut next, Some(trusted)).unwrap();
-    assert!(!manifest.files.is_empty());
+    assert!(manifest.file_count() > 0);
 }
 ```
 
@@ -38,10 +38,18 @@ Every declared payload is then checked with
 state and an exact byte counter. Files do not have to fit in RAM, and content
 bytes do not enter an aggregate `Vec`.
 
-The streaming reader keeps the raw manifest (up to 64 KiB), the decoded
-manifest (up to 128 files) and the caller's 512-byte block. It uses a temporary
+The streaming reader keeps the manifest as one `IndexedManifest`: its exact
+JSON bytes (up to 64 KiB), the fields other than the file inventory and six
+bytes for each of at most 128 files. It decodes the inventory entry of a file
+when the TAR entry of that file arrives, so it never holds a decoded copy of
+the whole inventory next to the JSON. The heap use of the manifest is about
+its size. The reader also keeps the caller's 512-byte block and a temporary
 buffer for the detached signature, bounded by the expected suite. It releases
-the raw manifest and signature before streaming the payload.
+the signature before streaming the payload and keeps the manifest bytes until
+the caller drops the result of `finish()`. Both modes, with or without a
+trusted key, require the manifest to be canonical JSON.
+`IndexedManifest::to_manifest()` builds the complete `Manifest` when a caller
+needs it and has the heap for it.
 
 The caller **must** submit all TAR blocks and call `finish()` after EOF:
 until then, even verified individual files cannot be considered an accepted
@@ -56,12 +64,13 @@ rejected.
 ## Extracting while verifying
 
 `StreamingVerifier::extract(&block)` returns `Some(FileChunk)` for blocks that
-belong to a declared file: `index` in `Manifest::files`, `first` (create the
+belong to a declared file: `index` in the manifest inventory, `first` (create the
 file; no bytes), the payload `bytes` borrowed from the block, and `last` (size
 and SHA-256 now verified). Files and their chunks arrive in manifest order, and
 nothing is returned before the header signature is verified.
-`extract_streaming` wraps this with a block source and a `write(file, chunk)`
-callback. Write chunks to non-executable staging only, and discard everything
+`StreamingVerifier::declared_file` returns the inventory entry of the file of
+the last chunk. `extract_streaming` wraps this with a block source and a
+`write(file, chunk)` callback. Write chunks to non-executable staging only, and discard everything
 if any call or `finish()` fails.
 
 ```rust,no_run
@@ -80,7 +89,7 @@ fn install_from_blocks(
         Ok(())
     })
     .unwrap();
-    assert!(!manifest.files.is_empty());
+    assert!(manifest.file_count() > 0);
 }
 ```
 
@@ -100,3 +109,4 @@ atomic activation. Successful unsigned verification is only an integrity check.
 - [0010. Sign packages in CI with a secret-backed Ed25519 key](../../documentation/decisions/0010-ci-signing-with-secret-backed-key.md)
 - [0017. Keep version 1 packages uncompressed and defer per-file LZ4](../../documentation/decisions/0017-uncompressed-v1-and-deferred-lz4.md)
 - [0021. Verify signatures in parts and expand trusted keys on demand](../../documentation/decisions/0021-verify-signatures-in-parts-and-expand-keys-on-demand.md)
+- [0024. Index the manifest over its bytes instead of decoding a copy](../../documentation/decisions/0024-index-the-manifest-over-its-bytes.md)

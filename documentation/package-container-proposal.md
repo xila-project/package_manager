@@ -6,7 +6,7 @@
 
 `.xpk` stays **restricted, uncompressed USTAR**. It can be verified and extracted in one forward pass with bounded RAM:
 
-- `StreamingVerifier` consumes one caller-owned 512-byte block at a time. The raw manifest (at most 64 KiB plus the signing domain) is buffered only until the header signature is verified, then released. After that, memory is the parsed manifest (at most 128 files), one SHA-256 state and the Ed25519 verifier, independent of archive and file size.
+- `StreamingVerifier` consumes one caller-owned 512-byte block at a time. The manifest (at most 64 KiB) stays in memory as its exact canonical JSON bytes with a six-byte index for each of at most 128 files, so the heap holds one copy of the manifest and no decoded copy of the inventory (record 0024). The reader decodes the entry of a file when the TAR entry of that file arrives. The rest of the memory is one SHA-256 state and the signature verifier, independent of archive and file size.
 - `StreamingVerifier::extract` and `extract_streaming` return each declared file's bytes from the block that carries them, in manifest order. No file byte is returned before the header signature is verified. A file is proven when its `last` chunk is returned, and the package only when `finish` succeeds. The installer (xila-project/core#491) writes chunks to non-executable staging and discards them on any error. It does not parse TAR itself or read the archive twice.
 
 **Per-file LZ4 is not adopted for now**, and version 1 remains uncompressed. Measured on the six published `wasm32-wasip1` packages (xila.calculator, clock, pixel-painter, synth, text-editor and weather; 610,304 archive bytes, 580,301 payload bytes, Wasm already stripped of custom sections):

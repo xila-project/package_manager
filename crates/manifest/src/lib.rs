@@ -5,6 +5,7 @@
 extern crate alloc;
 
 pub mod developer;
+mod indexed;
 pub mod metadata;
 pub mod namespace;
 mod public_key;
@@ -20,6 +21,7 @@ pub use developer::{
     DEVELOPER_FORMAT_VERSION, DEVELOPER_MANIFEST_FILENAME, DEVELOPER_SCHEMA_URL, DeveloperManifest,
     decode_developer, encode_developer,
 };
+pub use indexed::IndexedManifest;
 pub use metadata::Metadata;
 use miniserde::{Deserialize, Serialize};
 pub use namespace::{
@@ -260,8 +262,8 @@ pub(crate) fn validate_capabilities(capabilities: &[String]) -> Result<(), Error
     Ok(())
 }
 
-/// Validate structural constraints; this does not authenticate publishers.
-pub fn validate(manifest: &Manifest) -> Result<(), Error> {
+/// Validate the fields of a manifest other than its file inventory.
+pub(crate) fn validate_head(manifest: &Manifest) -> Result<(), Error> {
     if manifest
         .schema
         .as_deref()
@@ -280,41 +282,69 @@ pub fn validate(manifest: &Manifest) -> Result<(), Error> {
     if let Some(metadata) = &manifest.metadata {
         metadata.validate()?;
     }
+    Ok(())
+}
+
+/// Validate the path and the size of one inventory entry. Return whether the
+/// entry is a shortcut descriptor.
+pub(crate) fn validate_entry_path(entry: &ManifestFile) -> Result<bool, Error> {
+    validate_path(&entry.path)?;
+    let shortcut = entry
+        .path
+        .split_once('/')
+        .is_some_and(|(directory, _)| directory == SHORTCUTS_DIRECTORY);
+    if matches!(entry.path.as_str(), SHORTCUTS_DIRECTORY | "shortcut.json")
+        || (shortcut && !is_bundle_shortcut(&entry.path))
+    {
+        return Err(Error::InvalidPath);
+    }
+    if shortcut && entry.size > MAX_SHORTCUT_BYTES {
+        return Err(Error::InvalidSize);
+    }
+    Ok(shortcut)
+}
+
+/// Whether `path` collides with the earlier entry `previous`. Shortcut paths
+/// also collide when they differ only in ASCII case.
+pub(crate) fn paths_collide(previous: &[u8], path: &[u8], shortcut: bool) -> bool {
+    previous == path
+        || (shortcut && previous.starts_with(b"shortcuts/") && previous.eq_ignore_ascii_case(path))
+}
+
+pub(crate) fn validate_entry_digest(entry: &ManifestFile) -> Result<(), Error> {
+    if entry.sha256.len() != 64
+        || !entry
+            .sha256
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(Error::InvalidDigest);
+    }
+    Ok(())
+}
+
+/// Add the size of one entry to the running total of the inventory.
+pub(crate) fn add_entry_size(total: u64, entry: &ManifestFile) -> Result<u64, Error> {
+    let total = total.checked_add(entry.size).ok_or(Error::InvalidSize)?;
+    if total > 256 * 1024 * 1024 {
+        return Err(Error::InvalidSize);
+    }
+    Ok(total)
+}
+
+/// Validate structural constraints; this does not authenticate publishers.
+pub fn validate(manifest: &Manifest) -> Result<(), Error> {
+    validate_head(manifest)?;
     let mut total = 0_u64;
     for (i, entry) in manifest.files.iter().enumerate() {
-        validate_path(&entry.path)?;
-        let shortcut = entry
-            .path
-            .split_once('/')
-            .is_some_and(|(directory, _)| directory == SHORTCUTS_DIRECTORY);
-        if matches!(entry.path.as_str(), SHORTCUTS_DIRECTORY | "shortcut.json")
-            || (shortcut && !is_bundle_shortcut(&entry.path))
-        {
-            return Err(Error::InvalidPath);
-        }
-        if shortcut && entry.size > MAX_SHORTCUT_BYTES {
-            return Err(Error::InvalidSize);
-        }
+        let shortcut = validate_entry_path(entry)?;
         if manifest.files[..i].iter().any(|previous| {
-            previous.path == entry.path
-                || (shortcut
-                    && previous.path.starts_with("shortcuts/")
-                    && previous.path.eq_ignore_ascii_case(&entry.path))
+            paths_collide(previous.path.as_bytes(), entry.path.as_bytes(), shortcut)
         }) {
             return Err(Error::DuplicatePath);
         }
-        if entry.sha256.len() != 64
-            || !entry
-                .sha256
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            return Err(Error::InvalidDigest);
-        }
-        total = total.checked_add(entry.size).ok_or(Error::InvalidSize)?;
-        if total > 256 * 1024 * 1024 {
-            return Err(Error::InvalidSize);
-        }
+        validate_entry_digest(entry)?;
+        total = add_entry_size(total, entry)?;
     }
     if manifest.files.is_empty() {
         return Err(Error::InvalidFileList);
@@ -322,47 +352,83 @@ pub fn validate(manifest: &Manifest) -> Result<(), Error> {
     Ok(())
 }
 
+/// Reads the inventory of a manifest from the bytes that follow `"files":[`
+/// and stops before the closing `]`.
+pub(crate) type InventoryReader<'a, 'b> = &'a mut dyn FnMut(&mut &'b [u8]) -> Result<(), Error>;
+
+fn consume(bytes: &mut &[u8], expected: &[u8]) -> Result<(), Error> {
+    *bytes = bytes
+        .strip_prefix(expected)
+        .ok_or(Error::NoncanonicalDocument)?;
+    Ok(())
+}
+
+/// Compare `value` with the bytes at the start of `bytes` and advance `bytes`.
+/// The top-level `files` member is read by `inventory` instead, if present.
+fn compare<'b>(
+    value: &dyn Serialize,
+    bytes: &mut &'b [u8],
+    mut inventory: Option<InventoryReader<'_, 'b>>,
+) -> Result<(), Error> {
+    use miniserde::ser::Fragment;
+
+    match value.begin() {
+        Fragment::Map(mut map) => {
+            consume(bytes, b"{")?;
+            let mut separator: &[u8] = b"";
+            while let Some((key, value)) = map.next() {
+                consume(bytes, separator)?;
+                consume(bytes, miniserde::json::to_string(key.as_ref()).as_bytes())?;
+                consume(bytes, b":")?;
+                match inventory.take() {
+                    Some(read) if key == "files" => {
+                        consume(bytes, b"[")?;
+                        read(bytes)?;
+                        consume(bytes, b"]")?;
+                    }
+                    other => {
+                        inventory = other;
+                        compare(value, bytes, None)?;
+                    }
+                }
+                separator = b",";
+            }
+            consume(bytes, b"}")
+        }
+        Fragment::Seq(mut sequence) => {
+            consume(bytes, b"[")?;
+            let mut separator: &[u8] = b"";
+            while let Some(value) = sequence.next() {
+                consume(bytes, separator)?;
+                compare(value, bytes, None)?;
+                separator = b",";
+            }
+            consume(bytes, b"]")
+        }
+        _ => consume(bytes, miniserde::json::to_string(value).as_bytes()),
+    }
+}
+
 /// Compare canonical JSON a field at a time to avoid a second document buffer.
 pub fn require_canonical(value: &impl Serialize, bytes: &[u8]) -> Result<(), Error> {
-    fn consume(bytes: &mut &[u8], expected: &[u8]) -> Result<(), Error> {
-        *bytes = bytes
-            .strip_prefix(expected)
-            .ok_or(Error::NoncanonicalDocument)?;
-        Ok(())
-    }
-
-    fn compare(value: &dyn Serialize, bytes: &mut &[u8]) -> Result<(), Error> {
-        use miniserde::ser::Fragment;
-
-        match value.begin() {
-            Fragment::Map(mut map) => {
-                consume(bytes, b"{")?;
-                let mut separator: &[u8] = b"";
-                while let Some((key, value)) = map.next() {
-                    consume(bytes, separator)?;
-                    consume(bytes, miniserde::json::to_string(key.as_ref()).as_bytes())?;
-                    consume(bytes, b":")?;
-                    compare(value, bytes)?;
-                    separator = b",";
-                }
-                consume(bytes, b"}")
-            }
-            Fragment::Seq(mut sequence) => {
-                consume(bytes, b"[")?;
-                let mut separator: &[u8] = b"";
-                while let Some(value) = sequence.next() {
-                    consume(bytes, separator)?;
-                    compare(value, bytes)?;
-                    separator = b",";
-                }
-                consume(bytes, b"]")
-            }
-            _ => consume(bytes, miniserde::json::to_string(value).as_bytes()),
-        }
-    }
-
     let mut remaining = bytes;
-    compare(value, &mut remaining)?;
+    compare(value, &mut remaining, None)?;
+    if remaining.is_empty() {
+        Ok(())
+    } else {
+        Err(Error::NoncanonicalDocument)
+    }
+}
+
+/// Like [`require_canonical`], but `inventory` consumes the elements of the
+/// top-level `files` array instead of the comparison.
+pub(crate) fn require_canonical_with_inventory<'b>(
+    value: &impl Serialize,
+    bytes: &'b [u8],
+    inventory: InventoryReader<'_, 'b>,
+) -> Result<(), Error> {
+    let mut remaining = bytes;
+    compare(value, &mut remaining, Some(inventory))?;
     if remaining.is_empty() {
         Ok(())
     } else {
