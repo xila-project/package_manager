@@ -31,6 +31,13 @@ inputs:
     description: Directory for the checkout of the branch, relative to the workspace.
     required: false
     default: .xila-pages
+  serve-timeout:
+    description: >-
+      Seconds to wait until GitHub Pages serves each archive with the right
+      SHA-256 after the push. Pages deploys the branch asynchronously. 0 skips
+      the check.
+    required: false
+    default: "600"
 
 outputs:
   url:
@@ -74,6 +81,7 @@ runs:
         BRANCH: ${{ inputs.branch }}
         CHECKOUT: ${{ inputs.path }}
         SITE_URL: ${{ steps.site.outputs.url }}
+        SERVE_TIMEOUT: ${{ inputs.serve-timeout }}
       run: |
         set -euo pipefail
         git -C "$CHECKOUT" config user.name "github-actions[bot]"
@@ -95,4 +103,5 @@ runs:
           --directory "$CHECKOUT" \
           --branch "$BRANCH" \
           --base-url "$SITE_URL" \
+          --serve-timeout "$SERVE_TIMEOUT" \
           "${arguments[@]}"

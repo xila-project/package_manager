@@ -8,12 +8,18 @@ so a workflow can run again. Different bytes at that path are an error.
 
 The directory must be a Git checkout of the branch with push access. The
 script fetches the branch before each attempt, so several releases can push
-at about the same time: a rejected push is retried on the new branch tip.
+at about the same time: a failed fetch or a rejected push is retried on the
+new branch tip, with a jittered exponential backoff.
+
+GitHub Pages deploys the branch after the push, asynchronously. The script
+then downloads each URL until it returns the archive bytes, and fails after
+--serve-timeout seconds.
 """
 from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+import hashlib
 import os
 from pathlib import Path
 import random
@@ -22,8 +28,14 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
+import uuid
 
-IDENTIFIER_PATTERN = re.compile(r"^[a-z0-9]+(?:[.-][a-z0-9]+)*$")
+# The identifier rule of `valid_identifier` in crates/manifest/src/namespace.rs.
+IDENTIFIER_COMPONENT_PATTERN = re.compile(r"^[a-z0-9](?:[a-z0-9_-]{0,61}[a-z0-9])?$")
+MINIMUM_IDENTIFIER_COMPONENTS = 3
+MAXIMUM_IDENTIFIER_LENGTH = 96
 VERSION_PATTERN = re.compile(
     r"^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
     r"(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$"
@@ -32,7 +44,10 @@ FILE_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*\.xpk$")
 BRANCH_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 # Releases are a few hundred kilobytes. A Pages site holds at most 1 GB.
 MAXIMUM_ARCHIVE_BYTES = 16 * 1024 * 1024
-DEFAULT_ATTEMPTS = 5
+DEFAULT_ATTEMPTS = 8
+MAXIMUM_PAUSE_SECONDS = 60.0
+DEFAULT_SERVE_TIMEOUT_SECONDS = 600
+SERVE_INTERVAL_SECONDS = 10.0
 
 
 class PublicationError(Exception):
@@ -50,9 +65,19 @@ class Package:
         return f"packages/{self.identifier}/{self.version}/{self.archive.name}"
 
 
+def valid_identifier(identifier: str) -> bool:
+    """Apply the reverse-DNS identifier rule of the manifest crate."""
+    components = identifier.split(".")
+    return (
+        len(identifier) <= MAXIMUM_IDENTIFIER_LENGTH
+        and len(components) >= MINIMUM_IDENTIFIER_COMPONENTS
+        and all(IDENTIFIER_COMPONENT_PATTERN.fullmatch(component) for component in components)
+    )
+
+
 def parse_package(identifier: str, version: str, archive: str) -> Package:
     """Validate one `--package` triplet."""
-    if not IDENTIFIER_PATTERN.fullmatch(identifier):
+    if not valid_identifier(identifier):
         raise PublicationError(f"invalid package identifier {identifier!r}")
     if not VERSION_PATTERN.fullmatch(version):
         raise PublicationError(f"invalid package version {version!r}")
@@ -122,6 +147,11 @@ def commit_message(packages: list[Package]) -> str:
     return f"Publish {len(packages)} package archives\n\n{lines}"
 
 
+def backoff(attempt: int, pause: float) -> float:
+    """Exponential pause with full jitter, so concurrent jobs spread out."""
+    return random.uniform(0, min(MAXIMUM_PAUSE_SECONDS, pause * 2 ** attempt))
+
+
 def publish(
     directory: Path,
     branch: str,
@@ -130,26 +160,73 @@ def publish(
     attempts: int,
     pause: float = 2.0,
 ) -> None:
-    """Commit and push the archives, and retry when another push wins."""
+    """Commit and push the archives, and retry when a fetch fails or another push wins."""
+    tracking = f"refs/remotes/{remote}/{branch}"
     for attempt in range(1, attempts + 1):
-        git(directory, "fetch", "--depth=1", remote, f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}")
-        git(directory, "checkout", "--quiet", "-B", branch, f"refs/remotes/{remote}/{branch}")
-        git(directory, "reset", "--quiet", "--hard", f"refs/remotes/{remote}/{branch}")
-        git(directory, "clean", "--quiet", "-d", "--force")
-        added = stage(directory, packages)
-        if not added:
-            print("No new archive to publish")
-            return
-        git(directory, "commit", "--quiet", "-m", commit_message(added))
-        result = git(directory, "push", "--quiet", remote, f"HEAD:refs/heads/{branch}", check=False)
-        if result.returncode == 0:
-            for package in added:
-                print(f"Published: {package.relative_path}")
-            return
-        print(f"Push attempt {attempt} of {attempts} failed:\n{result.stdout.strip()}", file=sys.stderr)
+        fetch = git(directory, "fetch", "--depth=1", remote, f"+refs/heads/{branch}:{tracking}", check=False)
+        if fetch.returncode != 0:
+            step, details = "Fetch", fetch.stdout
+        else:
+            git(directory, "checkout", "--quiet", "-B", branch, tracking)
+            git(directory, "reset", "--quiet", "--hard", tracking)
+            git(directory, "clean", "--quiet", "-d", "--force")
+            added = stage(directory, packages)
+            if not added:
+                print("No new archive to publish")
+                return
+            git(directory, "commit", "--quiet", "-m", commit_message(added))
+            push = git(directory, "push", "--quiet", remote, f"HEAD:refs/heads/{branch}", check=False)
+            if push.returncode == 0:
+                for package in added:
+                    print(f"Published: {package.relative_path}")
+                return
+            step, details = "Push", push.stdout
+        print(f"{step} attempt {attempt} of {attempts} failed:\n{details.strip()}", file=sys.stderr)
         if attempt < attempts:
-            time.sleep(pause * attempt + random.uniform(0, pause))
-    raise RuntimeError(f"could not push to {branch} after {attempts} attempts")
+            time.sleep(backoff(attempt, pause))
+    raise RuntimeError(f"could not publish to {branch} after {attempts} attempts")
+
+
+def download(url: str) -> bytes | None:
+    """Return the body of a 200 response, or None for an error status."""
+    # A unique query skips cached responses, such as a 404 before deployment.
+    request = urllib.request.Request(f"{url}?check={uuid.uuid4().hex}", headers={"Cache-Control": "no-cache"})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.read(MAXIMUM_ARCHIVE_BYTES + 1)
+    except (urllib.error.URLError, TimeoutError):
+        return None
+
+
+def wait_until_served(
+    base_url: str,
+    packages: list[Package],
+    timeout: float,
+    interval: float = SERVE_INTERVAL_SECONDS,
+    fetch=download,
+) -> None:
+    """Wait until GitHub Pages serves the bytes of each archive."""
+    expected = {
+        base_url + package.relative_path: hashlib.sha256(package.archive.read_bytes()).hexdigest()
+        for package in packages
+    }
+    deadline = time.monotonic() + timeout
+    while True:
+        for url, digest in list(expected.items()):
+            body = fetch(url)
+            if body is not None and hashlib.sha256(body).hexdigest() == digest:
+                print(f"Served: {url}")
+                del expected[url]
+        if not expected:
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError(
+                f"GitHub Pages does not serve {len(expected)} archive(s) after {timeout:.0f} seconds: "
+                + ", ".join(expected)
+                + ". Check the Pages build of the branch, or request one with "
+                "`gh api --method POST repos/<owner>/<repository>/pages/builds`"
+            )
+        time.sleep(interval)
 
 
 def write_outputs(base_url: str, packages: list[Package], output: Path | None, summary: Path | None) -> None:
@@ -176,6 +253,12 @@ def main(arguments: list[str] | None = None) -> int:
     parser.add_argument("--remote", default="origin")
     parser.add_argument("--attempts", type=int, default=DEFAULT_ATTEMPTS)
     parser.add_argument(
+        "--serve-timeout",
+        type=float,
+        default=DEFAULT_SERVE_TIMEOUT_SECONDS,
+        help="seconds to wait until Pages serves each archive (0 skips the check)",
+    )
+    parser.add_argument(
         "--package",
         nargs=3,
         action="append",
@@ -196,6 +279,8 @@ def main(arguments: list[str] | None = None) -> int:
         if len(set(paths)) != len(paths):
             raise PublicationError("two archives use the same path")
         publish(options.directory, options.branch, options.remote, packages, options.attempts)
+        if options.serve_timeout > 0:
+            wait_until_served(base_url, packages, options.serve_timeout)
         write_outputs(base_url, packages, options.github_output, options.summary)
     except (PublicationError, RuntimeError) as error:
         print(f"error: {error}", file=sys.stderr)

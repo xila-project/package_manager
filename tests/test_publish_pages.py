@@ -58,6 +58,7 @@ class PublishPagesTests(unittest.TestCase):
             "--directory", str(directory or self.checkout),
             "--base-url", "https://example.github.io/applications",
             "--attempts", str(attempts),
+            "--serve-timeout", "0",
             "--github-output", str(self.output),
         ]
         for package in packages:
@@ -138,6 +139,105 @@ class PublishPagesTests(unittest.TestCase):
         ]:
             with self.subTest(package=package):
                 self.assertEqual(self.run_script(package)[0], 1)
+
+    def remote_head(self):
+        return subprocess.run(
+            ["git", "-C", str(self.remote), "rev-parse", "gh-pages"],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+    def test_accepts_identifiers_of_the_manifest_rule(self):
+        for identifier in ["io.github.alice.my_app", "dev.xila.a--b", "dev.xila.home-assistant", "a.b.c"]:
+            with self.subTest(identifier=identifier):
+                self.assertTrue(publish_pages.valid_identifier(identifier))
+        archive = self.root / "io.github.alice.my_app-1.0.0-wasm32-wasip1.xpk"
+        archive.write_bytes(b"underscore")
+        status, errors = self.run_script(("io.github.alice.my_app", "1.0.0", str(archive)))
+        self.assertEqual(status, 0, errors)
+
+    def test_rejects_identifiers_outside_the_manifest_rule(self):
+        for identifier in [
+            "dev.xila", "dev.xila.Clock", "dev.xila.-clock", "dev.xila.clock_", "dev..xila.clock",
+            "dev.xila." + "a" * 64, "dev.xila." + ".".join(["abcdefghij"] * 9),
+        ]:
+            with self.subTest(identifier=identifier):
+                self.assertFalse(publish_pages.valid_identifier(identifier))
+
+    def test_publishes_from_a_shallow_clone(self):
+        self.assertEqual(self.run_script(("dev.xila.clock", "1.0.0", str(self.archive)))[0], 0)
+        shallow = self.root / "shallow"
+        git("clone", "--quiet", "--depth", "1", "--branch", "gh-pages", f"file://{self.remote}", str(shallow))
+        git("config", "user.name", "Test", directory=shallow)
+        git("config", "user.email", "test@example.com", directory=shallow)
+        other = self.root / "dev.xila.weather-2.0.0-wasm32-wasip1.xpk"
+        other.write_bytes(b"weather")
+        status, errors = self.run_script(("dev.xila.weather", "2.0.0", str(other)), directory=shallow)
+        self.assertEqual(status, 0, errors)
+        self.assertEqual(
+            self.remote_file("packages/dev.xila.weather/2.0.0/dev.xila.weather-2.0.0-wasm32-wasip1.xpk"),
+            b"weather",
+        )
+
+    def test_refuses_a_link_in_the_path(self):
+        writer = self.clone("writer")
+        (writer / "packages").mkdir()
+        (writer / "packages" / "dev.xila.clock").symlink_to(self.root)
+        git("add", "packages", directory=writer)
+        git("commit", "--quiet", "-m", "Add a link", directory=writer)
+        git("push", "--quiet", "origin", "gh-pages", directory=writer)
+        head = self.remote_head()
+        status, errors = self.run_script(("dev.xila.clock", "1.0.0", str(self.archive)))
+        self.assertEqual(status, 1)
+        self.assertIn("is a link", errors)
+        self.assertEqual(self.remote_head(), head)
+
+    def test_batch_with_one_changed_archive_pushes_nothing(self):
+        self.assertEqual(self.run_script(("dev.xila.clock", "1.0.0", str(self.archive)))[0], 0)
+        head = self.remote_head()
+        changed = self.root / "changed" / self.archive.name
+        changed.parent.mkdir()
+        changed.write_bytes(b"archive two")
+        other = self.root / "dev.xila.weather-2.0.0-wasm32-wasip1.xpk"
+        other.write_bytes(b"weather")
+        status, errors = self.run_script(
+            ("dev.xila.weather", "2.0.0", str(other)),
+            ("dev.xila.clock", "1.0.0", str(changed)),
+            directory=self.clone("second"),
+        )
+        self.assertEqual(status, 1)
+        self.assertIn("different bytes", errors)
+        self.assertEqual(self.remote_head(), head)
+
+    def test_retries_after_failed_fetch(self):
+        moved = self.root / "moved.git"
+        self.remote.rename(moved)
+
+        def restore(seconds):
+            if moved.exists():
+                moved.rename(self.remote)
+
+        with mock.patch.object(publish_pages.time, "sleep", side_effect=restore):
+            status, errors = self.run_script(("dev.xila.clock", "1.0.0", str(self.archive)))
+        self.assertEqual(status, 0, errors)
+        self.assertIn("Fetch attempt 1 of 2 failed", errors)
+
+    def test_waits_until_pages_serves_the_archive(self):
+        package = publish_pages.parse_package("dev.xila.clock", "1.0.0", str(self.archive))
+        answers = [None, b"stale", b"archive one"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            publish_pages.wait_until_served(
+                "https://example.github.io/applications/", [package], timeout=60, interval=0,
+                fetch=lambda url: answers.pop(0),
+            )
+        self.assertEqual(answers, [])
+
+    def test_fails_when_pages_does_not_serve_the_archive(self):
+        package = publish_pages.parse_package("dev.xila.clock", "1.0.0", str(self.archive))
+        with self.assertRaises(RuntimeError):
+            publish_pages.wait_until_served(
+                "https://example.github.io/applications/", [package], timeout=0, interval=0,
+                fetch=lambda url: b"other bytes",
+            )
 
     def test_rejects_plain_http_site(self):
         with self.assertRaises(publish_pages.PublicationError):

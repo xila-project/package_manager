@@ -167,8 +167,19 @@ artifact deployment replaces the whole site and would remove the older
 versions. A published archive is never replaced. If the path already holds the
 same bytes, the job succeeds without a commit, so a failed run can start
 again. If the path holds different bytes, the job fails: a registry entry pins
-the SHA-256 and size of the archive. When several releases push at the same
-time, the job fetches the new branch tip and tries again, up to five times.
+the SHA-256 and size of the archive. If one archive of a batch holds different
+bytes, the job pushes nothing. When several releases push at the same time, or
+a fetch fails, the job fetches the new branch tip and tries again, up to eight
+times, with a jittered exponential backoff.
+
+GitHub Pages deploys the branch asynchronously after the push. A push with
+`GITHUB_TOKEN` usually starts the Pages build of the branch, but the job does
+not rely on it: it downloads each URL until the response holds the archive
+bytes (same SHA-256), and fails after 10 minutes (`serve-timeout` input of the
+action). If the job fails there, read the Pages build of the repository, or
+start one with `gh api --method POST repos/<owner>/<repository>/pages/builds`,
+then run the job again. The archives that are already on the branch do not
+change.
 
 A Pages site holds at most 1 GB and has a soft limit of 100 GB of transfer per
 month. Any other HTTPS host also works for installation on the device, but a
