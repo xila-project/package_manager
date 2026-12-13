@@ -66,6 +66,11 @@ on:
         required: false
         type: string
         default: ""
+      publish-pages:
+        description: "With publish-release, also commit the signed .xpk to the caller's gh-pages branch at packages/<identifier>/<version>/ (the branch must exist and GitHub Pages must publish it); use the pages-url output in the registry entry"
+        required: false
+        type: boolean
+        default: false
     secrets:
       XILA_DEV_SIGNING_SEED_B64:
         description: "Base64-encoded tagged seed file for signed packages"
@@ -80,6 +85,9 @@ on:
       artifact-name:
         description: "Name of the Actions artifact containing the package (when upload is enabled)"
         value: ${{ jobs.package.outputs.artifact_name }}
+      pages-url:
+        description: "GitHub Pages URL of the signed archive (when publish-pages is enabled)"
+        value: ${{ jobs.publish-pages.outputs.url }}
 
 jobs:
   package:
@@ -91,12 +99,15 @@ jobs:
     outputs:
       filename: ${{ steps.pack.outputs.filename }}
       sha256: ${{ steps.pack.outputs.sha256 }}
+      identifier: ${{ steps.identity.outputs.identifier }}
+      version: ${{ steps.identity.outputs.version }}
       artifact_name: ${{ inputs.artifact-name }}
     steps:
       - name: "Validate | Signing request context"
         env:
           SIGN_ARTIFACT: ${{ inputs.sign-artifact }}
           PUBLISH_RELEASE: ${{ inputs.publish-release }}
+          PUBLISH_PAGES: ${{ inputs.publish-pages }}
         shell: bash
         run: |
           set -euo pipefail
@@ -108,6 +119,10 @@ jobs:
           # tags trigger no workflow), so both main and tag pushes may publish.
           if [[ "$PUBLISH_RELEASE" == true && ( "$GITHUB_EVENT_NAME" != push || ( "$GITHUB_REF" != refs/heads/main && "$GITHUB_REF" != refs/tags/* ) ) ]]; then
             echo "::error::publish-release requires a push to main or a tag"
+            exit 1
+          fi
+          if [[ "$PUBLISH_PAGES" == true && "$PUBLISH_RELEASE" != true ]]; then
+            echo "::error::publish-pages requires publish-release"
             exit 1
           fi
       - name: "Setup | Checkout caller manifest"
@@ -179,6 +194,13 @@ jobs:
             --output "$RUNNER_TEMP/xila-package-dist" \
             --builder "$BUILDER_BINARY" \
             --github-output "$GITHUB_OUTPUT"
+      - name: "Report | Package identifier and version"
+        id: identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          manifest="$RUNNER_TEMP/xila-package-manifest.json"
+          printf 'identifier=%s\nversion=%s\n' "$(jq -er .name "$manifest")" "$(jq -er .version "$manifest")" >> "$GITHUB_OUTPUT"
       - name: "Prepare | Save verified package inputs for signing"
         if: inputs.publish-release || inputs.sign-artifact
         shell: bash
@@ -355,3 +377,31 @@ jobs:
             "$RUNNER_TEMP/xila-package-dist/$PACKAGE_FILENAME.sha256" \
             "$RUNNER_TEMP/xila-package-dist/$PACKAGE_FILENAME.pub" \
             --repo "$GITHUB_REPOSITORY"
+  publish-pages:
+    name: Publish Xila archive on GitHub Pages
+    needs: [package, publish-release]
+    if: inputs.publish-pages && inputs.publish-release && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Several releases of one repository can push to gh-pages at the same time:
+    # the action retries a rejected push on the new branch tip.
+    outputs:
+      url: ${{ steps.publish.outputs.url }}
+    steps:
+      - name: "Setup | Checkout pinned package builder"
+        uses: actions/checkout@v7
+        with:
+          repository: xila-project/package_manager
+          ref: ${{ inputs.builder-ref }}
+          path: package-manager
+          persist-credentials: false
+      - name: "Setup | Download package archive"
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ runner.temp }}/xila-package-dist
+      - name: "Publish | Archive on the gh-pages branch"
+        id: publish
+        uses: ./package-manager/.github/actions/publish-pages
+        with:
+          packages: ${{ needs.package.outputs.identifier }} ${{ needs.package.outputs.version }} ${{ runner.temp }}/xila-package-dist/${{ needs.package.outputs.filename }}

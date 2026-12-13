@@ -28,7 +28,8 @@ jobs:
   package:
     needs: build-wasm
     permissions:
-      contents: write # only needed for publish-release
+      contents: write # only needed for publish-release and publish-pages
+      pages: read # only needed for publish-pages
     uses: Xila-Project/package_manager/.github/workflows/package-wasm.yml@main
     with:
       wasm-artifact: weather-wasm
@@ -37,6 +38,7 @@ jobs:
       artifact-name: weather-package
       upload-artifact: true
       publish-release: true
+      publish-pages: true
       release-tag: ${{ github.ref_name }}
 ```
 
@@ -113,7 +115,7 @@ does not create tags or overwrite release assets. The calling
 job must explicitly grant `contents: write`; the package-building job
 itself only has read access.
 
-The output values `filename`, `sha256`, and `artifact-name` are
+The output values `filename`, `sha256`, `artifact-name` and `pages-url` are
 available as `needs.package.outputs.filename`, etc. This packaging
 workflow is independent from release-plz. With release-plz, a simpler option
 is to package with `sign-artifact: true` on `main`, run release-plz after the
@@ -138,3 +140,52 @@ in the repository that calls the workflow. Forward the secret explicitly.
 Pull request artifacts remain unsigned. Devices obtain the package public key
 from the signed registry entry and check it against their installed key on an
 upgrade. See the [registry trust model](registry-trust.md).
+
+## Archives on GitHub Pages
+
+GitHub release downloads send no CORS headers, so a web page cannot download
+an archive from a release. GitHub Pages sends
+`Access-Control-Allow-Origin: *`. Set `publish-pages: true` together with
+`publish-release: true` to also commit the signed `.xpk` to the `gh-pages`
+branch of the calling repository at
+`packages/<name>/<version>/<name>-<version>-<target>.xpk`. Use the
+`pages-url` output as the archive URL of the registry entry. The release
+keeps its copy of the archive as the record.
+
+Requirements:
+
+- The `gh-pages` branch exists. Start it as an orphan branch with an empty
+  `.nojekyll` file, so that GitHub Pages serves the files without a Jekyll
+  build.
+- GitHub Pages publishes that branch: in the repository settings, or with
+  `gh api --method POST repos/<owner>/<repository>/pages -f 'source[branch]=gh-pages' -f 'source[path]=/'`.
+- The calling job grants `contents: write` to push and `pages: read` to read
+  the site URL.
+
+The workflow commits the archive, it does not deploy a Pages artifact: an
+artifact deployment replaces the whole site and would remove the older
+versions. A published archive is never replaced. If the path already holds the
+same bytes, the job succeeds without a commit, so a failed run can start
+again. If the path holds different bytes, the job fails: a registry entry pins
+the SHA-256 and size of the archive. When several releases push at the same
+time, the job fetches the new branch tip and tries again, up to five times.
+
+A Pages site holds at most 1 GB and has a soft limit of 100 GB of transfer per
+month. Any other HTTPS host also works for installation on the device, but a
+web page can download the archive only when the host sends CORS headers.
+
+Other workflows can call the composite action directly, for example after a
+release-plz release:
+
+```yaml
+    permissions:
+      contents: write
+      pages: read
+    steps:
+      - uses: xila-project/package_manager/.github/actions/publish-pages@<pinned-commit>
+        id: pages
+        with:
+          packages: |
+            example.xila.weather 1.0.0 dist/example.xila.weather-1.0.0-wasm32-wasip1.xpk
+      - run: echo "${{ steps.pages.outputs.urls }}"
+```

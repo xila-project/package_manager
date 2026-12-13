@@ -17,6 +17,9 @@ on:
       - "crates/builder/tests/fixtures/package-workflow-developer.json"
       - "crates/builder/tests/fixtures/package-workflow-shortcuts/**"
       - "tests/test_package_wasm.py"
+      - ".github/actions/publish-pages/**"
+      - "tools/publish_pages.py"
+      - "tests/test_publish_pages.py"
 
 permissions:
   contents: read
@@ -34,6 +37,8 @@ jobs:
         run: python3 -m unittest discover -s tests -p 'test_package_wasm.py' -v
       - name: "Test | Signing client and input safety"
         run: python3 -m unittest discover -s tests -p 'test_*sign*.py' -v
+      - name: "Test | Pages publication of archives"
+        run: python3 -m unittest discover -s tests -p 'test_publish_pages.py' -v
       - name: "Test | Published builder download validation"
         run: python3 -m unittest discover -s tests -p 'test_download_builder.py' -v
       - name: "Test | Published builder release download"
