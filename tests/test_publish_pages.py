@@ -231,6 +231,11 @@ class PublishPagesTests(unittest.TestCase):
             )
         self.assertEqual(answers, [])
 
+    def test_download_returns_none_on_a_dropped_connection(self):
+        for error in (ConnectionResetError(), publish_pages.http.client.RemoteDisconnected("closed")):
+            with mock.patch.object(publish_pages.urllib.request, "urlopen", side_effect=error):
+                self.assertIsNone(publish_pages.download("https://example.github.io/applications/a.xpk"))
+
     def test_fails_when_pages_does_not_serve_the_archive(self):
         package = publish_pages.parse_package("dev.xila.clock", "1.0.0", str(self.archive))
         with self.assertRaises(RuntimeError):

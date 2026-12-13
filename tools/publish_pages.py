@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 import hashlib
+import http.client
 import os
 from pathlib import Path
 import random
@@ -194,7 +195,9 @@ def download(url: str) -> bytes | None:
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             return response.read(MAXIMUM_ARCHIVE_BYTES + 1)
-    except (urllib.error.URLError, TimeoutError):
+    except (OSError, http.client.HTTPException):
+        # A dropped or reset connection is retried like an error status.
+        # OSError includes urllib.error.URLError and TimeoutError.
         return None
 
 
