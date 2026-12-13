@@ -8,12 +8,13 @@ import unittest
 WORKFLOW = Path(__file__).resolve().parents[1] / '.github/workflows/package-wasm.yml'
 
 class SigningRequestContextTests(unittest.TestCase):
-    def check_context(self, *, event, ref, sign, publish):
+    def check_context(self, *, event, ref, sign, publish, pages=False):
         workflow = WORKFLOW.read_text()
         step = workflow.split('- name: "Validate | Signing request context"', 1)[1]
         block = step.split('        run: |\n', 1)[1].split('      - name:', 1)[0]
         env = dict(os.environ, GITHUB_EVENT_NAME=event, GITHUB_REF=ref,
-                   SIGN_ARTIFACT=str(sign).lower(), PUBLISH_RELEASE=str(publish).lower())
+                   SIGN_ARTIFACT=str(sign).lower(), PUBLISH_RELEASE=str(publish).lower(),
+                   PUBLISH_PAGES=str(pages).lower())
         return subprocess.run(['bash', '-c', textwrap.dedent(block)], env=env, capture_output=True).returncode
 
     def test_main_and_tag_pushes_are_allowed(self):
@@ -24,6 +25,10 @@ class SigningRequestContextTests(unittest.TestCase):
         # release-plz tags from the main push itself; GITHUB_TOKEN tags start no workflow.
         self.assertEqual(self.check_context(event='push', ref='refs/heads/main', sign=False, publish=True), 0)
         self.assertEqual(self.check_context(event='push', ref='refs/heads/main', sign=True, publish=True), 0)
+
+    def test_pages_publication_requires_release_publication(self):
+        self.assertEqual(self.check_context(event='push', ref='refs/heads/main', sign=False, publish=True, pages=True), 0)
+        self.assertNotEqual(self.check_context(event='push', ref='refs/heads/main', sign=True, publish=False, pages=True), 0)
 
     def test_single_secret_signer_without_external_vault(self):
         workflow = WORKFLOW.read_text()

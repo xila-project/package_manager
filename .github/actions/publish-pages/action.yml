@@ -1,0 +1,107 @@
+name: Publish Xila package archives on GitHub Pages
+description: >-
+  Commit signed .xpk archives to the gh-pages branch of the current repository
+  at packages/<identifier>/<version>/<file name> and return their Pages URLs.
+  GitHub Pages sends Access-Control-Allow-Origin, so a web page can download
+  the archives. A published archive is never replaced.
+
+inputs:
+  packages:
+    description: >-
+      One archive per line: `<identifier> <version> <archive path>`, for
+      example `dev.xila.clock 0.3.0 dist/dev.xila.clock-0.3.0-wasm32-wasip1.xpk`.
+    required: true
+  token:
+    description: >-
+      Token that can push to the branch (contents: write) and read the Pages
+      site settings (pages: read) when base-url is empty.
+    required: false
+    default: ${{ github.token }}
+  branch:
+    description: Branch that GitHub Pages publishes. It must exist.
+    required: false
+    default: gh-pages
+  base-url:
+    description: >-
+      URL of the Pages site. When empty, the action reads it from the GitHub
+      API, which also checks that Pages is enabled.
+    required: false
+    default: ""
+  path:
+    description: Directory for the checkout of the branch, relative to the workspace.
+    required: false
+    default: .xila-pages
+  serve-timeout:
+    description: >-
+      Seconds to wait until GitHub Pages serves each archive with the right
+      SHA-256 after the push. Pages deploys the branch asynchronously. 0 skips
+      the check.
+    required: false
+    default: "600"
+
+outputs:
+  url:
+    description: Pages URL of the first archive.
+    value: ${{ steps.publish.outputs.url }}
+  urls:
+    description: Pages URLs of all archives, one per line, in input order.
+    value: ${{ steps.publish.outputs.urls }}
+
+runs:
+  using: composite
+  steps:
+    - name: "Setup | Pages site URL"
+      id: site
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        BASE_URL: ${{ inputs.base-url }}
+      run: |
+        set -euo pipefail
+        if [[ -z "$BASE_URL" ]]; then
+          if ! BASE_URL="$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .html_url)"; then
+            echo "::error::Enable GitHub Pages from the publication branch, grant pages: read to the token, or set base-url"
+            exit 1
+          fi
+        fi
+        printf 'url=%s\n' "$BASE_URL" >> "$GITHUB_OUTPUT"
+    - name: "Setup | Checkout Pages branch"
+      uses: actions/checkout@v7
+      with:
+        ref: ${{ inputs.branch }}
+        path: ${{ inputs.path }}
+        token: ${{ inputs.token }}
+        fetch-depth: 1
+        persist-credentials: true
+    - name: "Publish | Commit archives to the Pages branch"
+      id: publish
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+        BRANCH: ${{ inputs.branch }}
+        CHECKOUT: ${{ inputs.path }}
+        SITE_URL: ${{ steps.site.outputs.url }}
+        SERVE_TIMEOUT: ${{ inputs.serve-timeout }}
+      run: |
+        set -euo pipefail
+        git -C "$CHECKOUT" config user.name "github-actions[bot]"
+        git -C "$CHECKOUT" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        arguments=()
+        while read -r identifier version archive extra; do
+          [[ -z "$identifier" ]] && continue
+          if [[ -z "$archive" || -n "$extra" ]]; then
+            echo "::error::each packages line must be '<identifier> <version> <archive path>'"
+            exit 1
+          fi
+          arguments+=(--package "$identifier" "$version" "$archive")
+        done <<< "$PACKAGES"
+        if [[ ${#arguments[@]} -eq 0 ]]; then
+          echo "::error::packages is empty"
+          exit 1
+        fi
+        python3 "$GITHUB_ACTION_PATH/../../../tools/publish_pages.py" \
+          --directory "$CHECKOUT" \
+          --branch "$BRANCH" \
+          --base-url "$SITE_URL" \
+          --serve-timeout "$SERVE_TIMEOUT" \
+          "${arguments[@]}"
