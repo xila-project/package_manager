@@ -3,10 +3,12 @@
 
 use core::fmt;
 
-use xila_package_verification::{ContentVerifier, PublicKey};
+use xila_package_verification::{ContentVerifier, PublicKey, Suite};
 
 /// Length of the manifest body, the part that the signature covers.
 pub const BODY_LENGTH: usize = 128;
+/// The signed format identifier selects Ed25519 and SHA-256 for version 1.
+pub const SIGNATURE_SUITE: Suite = Suite::Ed25519;
 /// Length of the raw Ed25519 signature that follows the body.
 pub const SIGNATURE_LENGTH: usize = 64;
 /// Length of the signed manifest at the start of an update file.
@@ -140,7 +142,7 @@ impl Manifest {
         image_size: u64,
         image_sha256: [u8; 32],
     ) -> Result<Self, Error> {
-        if board.len() > MAXIMUM_BOARD_LENGTH {
+        if board.len() > MAXIMUM_BOARD_LENGTH || board.as_bytes().contains(&0) {
             return Err(Error::InvalidBoard);
         }
         let mut identifier = [0; MAXIMUM_BOARD_LENGTH];
@@ -278,9 +280,10 @@ pub fn verify(
     if firmware_keys.is_empty() || firmware_keys.len() > MAXIMUM_FIRMWARE_KEYS {
         return Err(Error::KeyCount);
     }
-    let message = signed_message(body);
+    let length = (BODY_LENGTH as u32).to_le_bytes();
+    let parts: [&[u8]; 3] = [&SIGNATURE_DOMAIN, &length, body];
     let signed = firmware_keys.iter().any(|key| {
-        PublicKey::from_bytes(key).is_ok_and(|key| key.verify(&message, signature).is_ok())
+        PublicKey::from_bytes(key).is_ok_and(|key| key.verify_parts(&parts, signature).is_ok())
     });
     if !signed {
         return Err(Error::Signature);

@@ -13,6 +13,7 @@ cargo-fuzz = true
 [workspace]
 
 [dependencies]
+xila-firmware-manifest = { path = "../crates/firmware" }
 libfuzzer-sys = "0.4"
 miniserde = { version = "0.1.46", default-features = false }
 ed25519-dalek = { version = "3.0", default-features = false }
@@ -82,3 +83,7 @@ path = "fuzz_targets/version.rs"
 [[bin]]
 name = "trust_chain"
 path = "fuzz_targets/trust_chain.rs"
+
+[[bin]]
+name = "firmware_manifest"
+path = "fuzz_targets/firmware_manifest.rs"

@@ -170,6 +170,19 @@ fn main() {
     let corpus_root = std::env::args()
         .nth(1)
         .expect("usage: make_seeds <corpus-root>");
+    let version = xila_firmware_manifest::Version {
+        major: 1,
+        minor: 2,
+        patch: 3,
+    };
+    let firmware =
+        xila_firmware_manifest::Manifest::new("wt32-sc01-plus", 2, 1, version, 4096, [0; 32])
+            .unwrap();
+    write(
+        &Path::new(&corpus_root).join("firmware_manifest"),
+        "body",
+        &firmware.encode(),
+    );
     let manifest = manifest();
     let signing = SigningKey::from_bytes(&[7_u8; 32]);
     let public = SuitePublicKey::from_ed25519(&signing.verifying_key().to_bytes());

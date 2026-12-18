@@ -257,7 +257,15 @@ fn accepts_a_board_identifier_of_the_maximum_length() {
 #[test]
 fn new_refuses_invalid_fields() {
     let version = manifest().version;
-    for board in ["", "WT32", "wt32_sc01", "wt32 sc01", &"a".repeat(33)] {
+    for board in [
+        "",
+        "WT32",
+        "wt32_sc01",
+        "wt32 sc01",
+        "wt32\0",
+        "wt32\0sc01",
+        &"a".repeat(33),
+    ] {
         assert_eq!(
             Manifest::new(board, 1, 0, version, 1, [0; 32]),
             Err(Error::InvalidBoard)
@@ -288,4 +296,29 @@ fn image_verifier_checks_the_image() {
     let mut verifier = manifest.image_verifier().unwrap();
     verifier.update(&IMAGE[..IMAGE.len() - 1]).unwrap();
     assert!(verifier.verify().is_err());
+}
+
+#[test]
+fn refusals_have_distinct_diagnostics() {
+    use Error::*;
+    let messages = [
+        Length,
+        Magic,
+        UnsupportedFormat,
+        UnsupportedImageKind,
+        Reserved,
+        InvalidBoard,
+        EmptyImage,
+        KeyCount,
+        Signature,
+        Board,
+        LayoutRevision,
+        SecurityVersion,
+        ImageTooLarge,
+    ]
+    .map(|error| error.to_string());
+    for (index, message) in messages.iter().enumerate() {
+        assert!(!message.is_empty());
+        assert!(!messages[..index].contains(message));
+    }
 }

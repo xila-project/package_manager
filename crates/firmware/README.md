@@ -5,7 +5,7 @@ update file. The crate is `no_std`, has no allocator dependency and exposes no
 signing operation. A device uses it before it writes a firmware slot. The host
 tools use it to create and check update files.
 
-The [firmware update specification](https://github.com/xila-project/workspace/blob/main/documentation/specifications/firmware-update.md)
+The [firmware update specification](https://github.com/xila-project/workspace/blob/cda903b32b6e6d6b98bb1512057d1a711d15ab1a/documentation/specifications/firmware-update.md)
 defines the format and the update procedure. This crate implements sections 4
 and 5 of it. It does not read `root.json`, write flash or select a firmware
 slot.
@@ -37,8 +37,12 @@ Manifest body. All integers are little-endian. Reserved bytes are zero.
 
 The firmware key signs this 158-byte message with ordinary strict Ed25519:
 `XILA-FIRMWARE-MANIFEST-V1\0`, the body length 128 as a 32-bit little-endian
-integer, then the 128 bytes of the body. The form is the same as for the
-registry documents, with its own domain separator.
+integer, then the 128 bytes of the body. The signed `XILAFWUP` version 1 identifier selects Ed25519
+and SHA-256. The root must delegate a tagged Ed25519 key to the firmware role.
+Never extract a single component from a hybrid key. A new suite needs a new
+manifest identifier and a verifier that accepts it before keys can migrate.
+Registry documents use a different signature domain and also bind the signer
+key (record 0022).
 
 ## Use
 
@@ -53,7 +57,7 @@ fn check(update_file_start: &[u8], firmware_keys: &[[u8; 32]]) -> Result<u64, Er
         maximum_image_size: 0x60_0000,
     };
     let manifest = verify(
-        &update_file_start[..MANIFEST_LENGTH],
+        update_file_start.get(..MANIFEST_LENGTH).ok_or(Error::Length)?,
         firmware_keys,
         &requirements,
     )?;
@@ -76,7 +80,7 @@ implementation.
 
 ## Limits
 
-- The crate has no fuzz target yet.
+- Run the parser fuzz target with `FUZZ_TARGET=firmware_manifest mise run fuzz:run`.
 - Flash size and peak stack on a 32-bit target are not measured.
 - `root.json` has no firmware key role yet. Until it has one, a caller cannot
   obtain the firmware keys from the trust chain.
@@ -85,6 +89,6 @@ See [package_manager#115](https://github.com/xila-project/package_manager/issues
 
 ## Design decisions
 
-- [Workspace record 0019. Firmware updates with two slots, rollback and a signed update manifest](https://github.com/xila-project/workspace/blob/main/documentation/decisions/0019-firmware-updates-with-two-slots-and-rollback.md)
+- [Workspace record 0019. Firmware updates with two slots, rollback and a signed update manifest](https://github.com/xila-project/workspace/blob/cda903b32b6e6d6b98bb1512057d1a711d15ab1a/documentation/decisions/0019-firmware-updates-with-two-slots-and-rollback.md)
 - [0001. Share one no_std verification library](../../documentation/decisions/0001-share-one-no-std-verification-library.md)
 - [0011. Use one signature domain per registry document kind](../../documentation/decisions/0011-one-signature-domain-per-registry-kind.md)
