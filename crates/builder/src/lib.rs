@@ -8,6 +8,8 @@
 //! [`execute`] runs it and [`run`] parses and runs raw arguments.
 mod bundle;
 mod catalog;
+#[cfg(feature = "firmware-update")]
+pub mod firmware;
 #[cfg(test)]
 mod golden;
 mod key;
@@ -330,6 +332,9 @@ pub enum Command<'a> {
     Bundle(BundleCommand<'a>),
     /// Generate or inspect tagged signing keys (stateless, explicit paths).
     Key(KeyCommand<'a>),
+    /// Create, sign, verify and inspect signed firmware update files.
+    #[cfg(feature = "firmware-update")]
+    Firmware(firmware::FirmwareCommand<'a>),
     /// Generate or check registry entries for released, signed archives.
     Registry(RegistryCommand<'a>),
     /// Check which device targets can run a package target.
@@ -827,6 +832,8 @@ pub fn execute(command_line: CommandLine<'_>) -> Result<()> {
                 key::public(Path::new(seed), Path::new(public_key))
             }
         },
+        #[cfg(feature = "firmware-update")]
+        Command::Firmware(command) => firmware::execute(command),
         Command::Registry(RegistryCommand { command }) => match command {
             RegistryOperation::Entry {
                 archive,

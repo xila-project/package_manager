@@ -83,6 +83,25 @@ impl SigningKey {
         }
         Ok(signature)
     }
+
+    /// Sign a firmware manifest body with an Ed25519 firmware signing key.
+    #[cfg(feature = "firmware-update")]
+    pub fn sign_firmware(
+        &self,
+        body: &[u8; xila_firmware_manifest::BODY_LENGTH],
+    ) -> Result<[u8; xila_firmware_manifest::SIGNATURE_LENGTH]> {
+        if self.suite != xila_firmware_manifest::SIGNATURE_SUITE {
+            return Err(
+                invalid("firmware manifest version 1 requires an Ed25519 signing key").into(),
+            );
+        }
+        let key = self
+            .ed25519
+            .as_ref()
+            .ok_or_else(|| invalid("missing Ed25519 signing key"))?;
+        let message = xila_firmware_manifest::signed_message(body);
+        Ok(key.try_multipart_sign(&[message.as_slice()])?.to_bytes())
+    }
 }
 
 fn invalid(message: &str) -> io::Error {
