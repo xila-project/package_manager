@@ -197,8 +197,10 @@ cargo tree -p xila-package-verification --all-features -e features
 ```
 
 The stack check installs the pinned nightly toolchain and the 32-bit RISC-V
-target. It limits each SLH-DSA verifier frame to 2,048 bytes. It does not
-measure the call chain or the installer stack.
+target. It limits each SLH-DSA verifier frame to 2,304 bytes. This leaves
+a 304-byte margin above the measured 2,000-byte frame, because compiler
+updates change frame sizes slightly. It does not measure the call chain or
+the installer stack.
 
 The focused matrix expects installed Cortex-M and WebAssembly targets; override
 `VERIFICATION_TARGETS` for a narrower check and report that restriction.

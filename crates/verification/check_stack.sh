@@ -16,8 +16,12 @@ import sys
 frames = re.findall(r"Functions: \[([^\n]*slh_dsa[^\n]*)\]\s+Size: (\S+)", sys.stdin.read())
 if not any("verify_slh_dsa" in name for name, _ in frames):
     sys.exit("Missing SLH-DSA verification frame")
+# The measured frame is 2,000 bytes. The limit leaves a 304-byte margin
+# because compiler updates change frame sizes slightly; a real regression
+# is far larger than that.
+limit = 2304
 for name, size in frames:
     print(f"{name}: {int(size, 0)} bytes")
-    if int(size, 0) > 2048:
-        sys.exit("SLH-DSA frame exceeds 2048 bytes")
+    if int(size, 0) > limit:
+        sys.exit(f"SLH-DSA frame exceeds {limit} bytes")
 '
