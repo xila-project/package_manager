@@ -293,6 +293,7 @@ mod tests {
         let mut root = Root {
             schema: None,
             format_version: TRUST_FORMAT_VERSION,
+            firmware_keys: vec![],
             version: 1,
             root_keys: vec![named("root", &root_signer.public_key())],
             root_policy: SuitePolicy::HybridRequired,
@@ -380,6 +381,7 @@ mod tests {
         let root = Root {
             schema: None,
             format_version: TRUST_FORMAT_VERSION,
+            firmware_keys: vec![],
             version: 1,
             root_keys: vec![named("root", &hybrid_pin)],
             root_policy: SuitePolicy::HybridRequired,

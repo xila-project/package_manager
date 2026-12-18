@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/registry-root.schema.json",
-  "title": "Xila registry root (experimental v1)",
-  "description": "root.json in xila-project/registry, signed offline (root.json.sig) by a root key: the pinned key for the first version, then a root key of the previous version. Names the keys allowed to sign the next root and the repository keys that sign the index and entries. A key may not hold both roles.",
+  "title": "Xila registry root (experimental v3)",
+  "description": "root.json in xila-project/registry, signed offline (root.json.sig) by a root key: the pinned key for the first version, then a root key of the previous version. Names the keys allowed to sign the next root and the repository keys that sign the index and entries. The firmware role signs update manifests. Roles must use separate keys.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -12,7 +12,8 @@
     "repository_keys",
     "root_policy",
     "repository_policy",
-    "package_policy"
+    "package_policy",
+    "firmware_keys"
   ],
   "properties": {
     "$schema": {
@@ -27,7 +28,7 @@
       ]
     },
     "format_version": {
-      "const": 2
+      "const": 3
     },
     "version": {
       "type": "integer",
@@ -42,6 +43,17 @@
     },
     "package_policy": {
       "enum": ["ed25519", "ed25519-or-hybrid", "hybrid-required"]
+    },
+    "firmware_keys": {
+      "type": "array",
+      "maxItems": 4,
+      "description": "Ed25519 keys for firmware manifest version 1. An empty list disables firmware updates.",
+      "items": {
+        "allOf": [
+          { "$ref": "#/properties/root_keys/items" },
+          { "properties": { "public_key": { "pattern": "^ed25519:" } } }
+        ]
+      }
     },
     "root_keys": {
       "type": "array",

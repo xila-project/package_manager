@@ -1,0 +1,47 @@
+# 0026. Delegate firmware signing to a separate role
+
+- Status: Proposed
+- Date: 2026-12-18
+- Source: [Issue 115](https://github.com/xila-project/package_manager/issues/115)
+- Review trigger: a second firmware signature suite or a new firmware manifest format
+
+## Context
+
+A repository signing key runs online. If this key could also sign firmware,
+a compromised registry could replace the operating system. A second pin
+for firmware would make key revocation depend on the compromised key.
+
+## Decision
+
+Root format 3 signs the list of firmware keys under the root domain for
+version 3. An empty list authorizes no firmware. Each of up to four entries
+has a distinct identifier and a tagged Ed25519 public key. An authenticated
+root can replace or revoke the keys. Reject a key that shares an algorithm
+component with another role. Check the registry history before publication.
+
+The signed firmware manifest identifier and version 1 select Ed25519 and
+SHA-256. A hybrid key cannot authorize an Ed25519 firmware signature, even
+if the component matches. Root and repository policy continue to apply to
+their own signatures. Deploy a verifier for the next firmware suite before
+a root delegates that suite. Retire the earlier suite only after the devices
+can authorize its replacement.
+
+## Consequences
+
+The offline root signer must sign a format 3 document. Publish the matching
+readers and signed root together. Format 2 signatures cannot authorize the
+new role. The registry and private keys stay outside this change.
+
+The optional `firmware-update` feature retains up to four encoded keys for
+the device verifier. It can release the decoded root after key selection.
+Even with the feature off, package verification checks for key reuse.
+
+## Measurement
+
+On 18 December 2026 a `thumbv7em-none-eabi` probe built with Rust 1.100.0,
+size optimization `z`, link-time optimization and one code generation unit
+used 43,354 flash bytes for a root version query and an Ed25519 document
+check. Selecting the firmware keys and verifying a manifest increased this
+to 45,836 bytes. Both probes used zero static RAM. The caller supplies the
+authenticated root and input buffers. The verifier occupies 132 bytes on
+this target. The measurement excludes root decoding and image readback.

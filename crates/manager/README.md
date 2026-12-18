@@ -2,6 +2,14 @@
 
 Trusted package and registry verification and installation planning for Xila
 
+## Firmware update verification
+
+The optional `firmware-update` Cargo feature adds
+`TrustedRoot::firmware_keys`. Use a root verified against the device pin.
+An empty firmware role refuses all updates. Obtain a new verifier when the
+trusted root changes. With this feature off, package checks still enforce
+key separation but the firmware manifest verifier is absent.
+
 ## Design decisions
 
 - [0002. Use miniserde for JSON, with one owner for the canonical encodings](../../documentation/decisions/0002-miniserde-json-and-canonical-encodings.md)

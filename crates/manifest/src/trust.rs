@@ -12,7 +12,7 @@ use crate::{
 pub const ROOT_SCHEMA_URL: &str = "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/registry-root.schema.json";
 pub const INDEX_SCHEMA_URL: &str = "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/registry-index.schema.json";
 /// Current experimental format version of `root.json`.
-pub const TRUST_FORMAT_VERSION: u32 = 2;
+pub const TRUST_FORMAT_VERSION: u32 = 3;
 pub const INDEX_FORMAT_VERSION: u32 = 3;
 
 /// Registry file names, relative to the registry root.
@@ -22,7 +22,7 @@ pub const INDEX_PATH: &str = "index.json";
 pub const SIGNATURE_SUFFIX: &str = ".sig";
 
 /// Domain separators: a signature for one document kind never verifies as another.
-pub const ROOT_DOMAIN: &[u8] = b"XILA-REGISTRY-ROOT-V2\0";
+pub const ROOT_DOMAIN: &[u8] = b"XILA-REGISTRY-ROOT-V3\0";
 pub const INDEX_DOMAIN: &[u8] = b"XILA-REGISTRY-INDEX-V3\0";
 pub const ENTRY_DOMAIN: &[u8] = b"XILA-REGISTRY-ENTRY-V5\0";
 
@@ -89,6 +89,9 @@ pub struct Root {
     pub repository_keys: Vec<NamedKey>,
     pub repository_policy: SuitePolicy,
     pub package_policy: SuitePolicy,
+    /// Firmware manifest version 1 permits only tagged Ed25519 keys.
+    /// An empty list disables firmware updates.
+    pub firmware_keys: Vec<NamedKey>,
 }
 
 fn valid_keys(keys: &[NamedKey], policy: SuitePolicy) -> bool {
@@ -120,10 +123,20 @@ impl Root {
         if self.version == 0
             || !valid_keys(&self.root_keys, self.root_policy)
             || !valid_keys(&self.repository_keys, self.repository_policy)
+            || (!self.firmware_keys.is_empty()
+                && !valid_keys(&self.firmware_keys, SuitePolicy::Ed25519))
         {
             return Err(Error::InvalidRoot);
         }
-        // The online repository key cannot also authorize a new root.
+        // A hybrid key shares a role if either component is reused.
+        for firmware in &self.firmware_keys {
+            let firmware = firmware.public_key_bytes()?;
+            for other in self.root_keys.iter().chain(&self.repository_keys) {
+                if firmware.shares_component(&other.public_key_bytes()?) {
+                    return Err(Error::InvalidRoot);
+                }
+            }
+        }
         for root in &self.root_keys {
             let root = root.public_key_bytes()?;
             for repository in &self.repository_keys {
@@ -271,6 +284,7 @@ mod tests {
         Root {
             schema: Some(ROOT_SCHEMA_URL.into()),
             format_version: TRUST_FORMAT_VERSION,
+            firmware_keys: vec![],
             root_policy: crate::SuitePolicy::Ed25519,
             repository_policy: crate::SuitePolicy::Ed25519,
             package_policy: crate::SuitePolicy::Ed25519,
