@@ -1,6 +1,6 @@
 # 0025. Borrow SLH-DSA signatures during verification
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-18
 - Source: Recorded (https://github.com/xila-project/package_manager/issues/145)
 - Crates: verification

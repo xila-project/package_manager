@@ -28,4 +28,4 @@ This folder holds the decision records of this repository. Each record is one Ma
 | 0022   | Tag signature suites and introduce the Ed25519 and SLH-DSA hybrid                 | Accepted | 2026-12-08 |
 | 0023   | Remap local source paths in Cargo package builds                                  | Accepted | 2026-12-10 |
 | 0024   | Index the manifest over its bytes instead of decoding a copy                      | Accepted | 2026-12-12 |
-| 0025   | Borrow SLH-DSA signatures during verification | Proposed | 2026-12-18 |
+| 0025   | Borrow SLH-DSA signatures during verification | Accepted | 2026-12-18 |
