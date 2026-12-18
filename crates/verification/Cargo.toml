@@ -3,7 +3,7 @@ name = "xila-package-verification"
 version = "0.1.1"
 edition = "2024"
 rust-version.workspace = true
-license.workspace = true
+license = "Apache-2.0 AND MIT"
 repository.workspace = true
 description = "Allocation-free SHA-256 and tagged signature verification primitives"
 
