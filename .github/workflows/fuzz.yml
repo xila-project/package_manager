@@ -37,6 +37,7 @@ jobs:
       matrix:
         target:
           - manifest
+          - firmware_manifest
           - developer_manifest
           - archive
           - archive_roundtrip
