@@ -334,6 +334,41 @@ of up to 500 packages each and writes the page paths in `catalog.json`.
 `catalog.json` and `catalog/<page>.json` are not signed and are not trusted.
 Devices never read them.
 
+### 6. Create, sign, verify and inspect firmware update files
+
+The `firmware-update` Cargo feature (enabled by default in `xila-package-builder`)
+adds `xila-package firmware` commands and exports the `firmware` library module
+for `xila firmware` in `xila-project/tools`. All four commands run offline so
+the firmware signing seed stays off network-connected machines.
+
+`--partition-table` takes the binary partition table of the board, as
+`nanoflash layout write` creates it. The manifest holds the SHA-256 of the whole
+file. For an Espressif board, the file holds the 3,072 bytes that the device
+reads at the partition table offset, so a device compares the digest of that
+flash range.
+
+```sh
+# Wrap a raw application image in an unsigned 192-byte update manifest.
+xila-package firmware create ./application.bin ./unsigned.xfu \
+  --board wt32-sc01-plus --partition-table ./partition-table.bin \
+  --xila-version 0.1.3 --security-version 1
+
+# Offline, with a tagged Ed25519 firmware seed listed in root.json:
+xila-package firmware sign ./unsigned.xfu ./signed.xfu --signing-key ./firmware.seed
+
+# Inspect unauthenticated manifest fields (prints whether a signature is present):
+xila-package firmware inspect ./signed.xfu
+
+# Verify signature, root chain, board, partition table, security floor, slot size and SHA-256:
+xila-package firmware verify ./signed.xfu \
+  --root ./root.json --root-public-key ./root.pub --minimum-root-version 1 \
+  --board wt32-sc01-plus --partition-table ./partition-table.bin --minimum-security-version 1 \
+  --slot-size 6291456 --output ./verified-application.bin
+```
+
+With `--no-default-features`, the `firmware` subcommand and module are omitted
+and `xila-firmware-manifest` is not compiled.
+
 ## Compatibility and scope
 
 The legacy `xila-package manifest generate/update` and
