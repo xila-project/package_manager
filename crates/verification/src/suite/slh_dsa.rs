@@ -272,6 +272,22 @@ mod tests {
         let (message, context) = vector.split_at(762);
         let parts: &[&[u8]] = &[&message[..63], b"", &message[63..]];
         assert!(verify_slh_dsa(key, signature, parts, context));
+        // Upstream negative cases: a changed message and a changed public key
+        // must both fail verification.
+        let mut changed_message = [0u8; 762];
+        changed_message.copy_from_slice(message);
+        changed_message[0] ^= 1;
+        assert!(!verify_slh_dsa(
+            key,
+            signature,
+            &[&changed_message],
+            context
+        ));
+
+        let mut changed_key = *key;
+        changed_key[PUBLIC_KEY_BYTES - 1] ^= 1;
+        assert!(!verify_slh_dsa(&changed_key, signature, parts, context));
+
         assert!(!verify_slh_dsa(key, signature, parts, b""));
         // Truncating the context length to one byte would preserve the signed bytes.
         let mut long_context = [0; 216 + 256];
