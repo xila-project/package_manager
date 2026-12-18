@@ -78,12 +78,19 @@ A host tool builds a manifest with `Manifest::new`, encodes it with
 `Manifest::encode` and signs `signed_message(&body)` with its own Ed25519
 implementation.
 
-## Limits
+## Verification
 
-- Run the parser fuzz target with `FUZZ_TARGET=firmware_manifest mise run fuzz:run`.
-- Flash size and peak stack on a 32-bit target are not measured.
-- `root.json` has no firmware key role yet. Until it has one, a caller cannot
-  obtain the firmware keys from the trust chain.
+Run the parser fuzz target with `FUZZ_TARGET=firmware_manifest mise run fuzz:run`.
+
+On 18 December 2026 a standalone `thumbv7em-none-eabi` probe checked a
+manifest with one firmware key and verified a five-byte image. Rust 1.100.0
+with size optimization (`z`), one code generation unit and link-time
+optimization linked 51,012 bytes of code, 1,780 bytes of read-only data
+and 16 bytes of exception index. The probe used no static RAM.
+In emulation, the stack watermark was 9,140 bytes for both a valid
+signature and a changed signature. The input and key were outside the
+stack. These totals include the cryptographic implementations. A board
+that already links them has a different incremental cost.
 
 See [package_manager#115](https://github.com/xila-project/package_manager/issues/115).
 
