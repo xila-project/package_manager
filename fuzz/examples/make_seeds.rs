@@ -175,9 +175,15 @@ fn main() {
         minor: 2,
         patch: 3,
     };
-    let firmware =
-        xila_firmware_manifest::Manifest::new("wt32-sc01-plus", 2, 1, version, 4096, [0; 32])
-            .unwrap();
+    let firmware = xila_firmware_manifest::Manifest::new(
+        "wt32-sc01-plus",
+        [0x33; 32],
+        1,
+        version,
+        4096,
+        [0; 32],
+    )
+    .unwrap();
     write(
         &Path::new(&corpus_root).join("firmware_manifest"),
         "body",

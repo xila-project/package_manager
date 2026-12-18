@@ -26,14 +26,13 @@ Manifest body. All integers are little-endian. Reserved bytes are zero.
 | 8 | 2 | Format version, 1 |
 | 10 | 1 | Image kind, 0 for an application firmware image |
 | 11 | 1 | Reserved |
-| 12 | 4 | Layout revision of the board |
+| 12 | 4 | Security version |
 | 16 | 32 | Board identifier: 1 to 32 bytes of `a`-`z`, `0`-`9` and `-`, then zero bytes |
-| 48 | 4 | Security version |
-| 52 | 6 | Xila version: major, minor and patch, 2 bytes each |
-| 58 | 6 | Reserved |
-| 64 | 8 | Image size in bytes, not zero |
-| 72 | 32 | SHA-256 of the firmware image |
-| 104 | 24 | Reserved |
+| 48 | 6 | Xila version: major, minor and patch, 2 bytes each |
+| 54 | 2 | Reserved |
+| 56 | 8 | Image size in bytes, not zero |
+| 64 | 32 | SHA-256 of the firmware image |
+| 96 | 32 | SHA-256 of the generated partition table of the board |
 
 The firmware key signs this 158-byte message with ordinary strict Ed25519:
 `XILA-FIRMWARE-MANIFEST-V1\0`, the body length 128 as a 32-bit little-endian
@@ -49,10 +48,14 @@ key (record 0022).
 ```rust
 use xila_firmware_manifest::{Error, MANIFEST_LENGTH, Requirements, verify};
 
-fn check(update_file_start: &[u8], firmware_keys: &[[u8; 32]]) -> Result<u64, Error> {
+fn check(
+    update_file_start: &[u8],
+    firmware_keys: &[[u8; 32]],
+    layout_sha256: [u8; 32],
+) -> Result<u64, Error> {
     let requirements = Requirements {
         board: "wt32-sc01-plus",
-        layout_revision: 2,
+        layout_sha256,
         minimum_security_version: 1,
         maximum_image_size: 0x60_0000,
     };
@@ -66,7 +69,7 @@ fn check(update_file_start: &[u8], firmware_keys: &[[u8; 32]]) -> Result<u64, Er
 ```
 
 `verify` checks the structure, then the signature against each firmware key,
-then the requirements of the device: board, layout revision, security version
+then the requirements of the device: board, partition table digest, security version
 and slot capacity. The caller gives the firmware keys of a `root.json` that it
 already verified against the pinned root key. A manifest from `Manifest::parse`
 is not authenticated and must not drive an update.

@@ -7,6 +7,7 @@ use xila_firmware_manifest::{
 
 const BOARD: &str = "wt32-sc01-plus";
 const IMAGE: &[u8] = b"synthetic firmware image for the manifest tests";
+const LAYOUT_SHA256: [u8; 32] = [0x33; 32];
 const SLOT: u64 = 0x60_0000;
 
 // Test-only seeds. No production key exists in this repository.
@@ -21,7 +22,7 @@ fn public(key: &SigningKey) -> [u8; 32] {
 fn manifest() -> Manifest {
     Manifest::new(
         BOARD,
-        2,
+        LAYOUT_SHA256,
         7,
         Version {
             major: 0,
@@ -44,7 +45,7 @@ fn sign(body: &[u8; BODY_LENGTH], key: &SigningKey) -> [u8; MANIFEST_LENGTH] {
 fn requirements() -> Requirements<'static> {
     Requirements {
         board: BOARD,
-        layout_revision: 2,
+        layout_sha256: LAYOUT_SHA256,
         minimum_security_version: 7,
         maximum_image_size: SLOT,
     }
@@ -66,15 +67,14 @@ fn body_layout_is_fixed() {
     let body = manifest().encode();
     assert_eq!(&body[..8], b"XILAFWUP");
     assert_eq!(body[8..12], [1, 0, 0, 0]);
-    assert_eq!(body[12..16], 2u32.to_le_bytes());
+    assert_eq!(body[12..16], 7u32.to_le_bytes());
     assert_eq!(&body[16..30], BOARD.as_bytes());
     assert!(body[30..48].iter().all(|byte| *byte == 0));
-    assert_eq!(body[48..52], 7u32.to_le_bytes());
-    assert_eq!(body[52..58], [0, 0, 1, 0, 3, 0]);
-    assert!(body[58..64].iter().all(|byte| *byte == 0));
-    assert_eq!(body[64..72], (IMAGE.len() as u64).to_le_bytes());
-    assert_eq!(body[72..104], Sha256::digest(IMAGE)[..]);
-    assert!(body[104..].iter().all(|byte| *byte == 0));
+    assert_eq!(body[48..54], [0, 0, 1, 0, 3, 0]);
+    assert_eq!(body[54..56], [0, 0]);
+    assert_eq!(body[56..64], (IMAGE.len() as u64).to_le_bytes());
+    assert_eq!(body[64..96], Sha256::digest(IMAGE)[..]);
+    assert_eq!(body[96..128], LAYOUT_SHA256);
     assert_eq!(Manifest::parse(&body), Ok(manifest()));
 }
 
@@ -184,10 +184,10 @@ fn refuses_a_malformed_body_even_when_signed() {
     refused(|body| body[0] = b'x', Error::Magic);
     refused(|body| body[8] = 2, Error::UnsupportedFormat);
     refused(|body| body[10] = 1, Error::UnsupportedImageKind);
-    for reserved in [11, 58, 63, 104, 127] {
+    for reserved in [11, 54, 55] {
         refused(|body| body[reserved] = 1, Error::Reserved);
     }
-    refused(|body| body[64..72].fill(0), Error::EmptyImage);
+    refused(|body| body[56..64].fill(0), Error::EmptyImage);
     // Empty, upper case, a byte after the padding, and a non-ASCII byte.
     refused(|body| body[16..48].fill(0), Error::InvalidBoard);
     refused(|body| body[16] = b'W', Error::InvalidBoard);
@@ -210,10 +210,10 @@ fn refuses_a_manifest_that_does_not_meet_the_requirements() {
     );
     assert_eq!(
         check(Requirements {
-            layout_revision: 1,
+            layout_sha256: [0x44; 32],
             ..requirements()
         }),
-        Err(Error::LayoutRevision)
+        Err(Error::Layout)
     );
     assert_eq!(
         check(Requirements {
@@ -249,7 +249,7 @@ fn refuses_a_manifest_that_does_not_meet_the_requirements() {
 #[test]
 fn accepts_a_board_identifier_of_the_maximum_length() {
     let board = "a".repeat(32);
-    let manifest = Manifest::new(&board, 1, 0, manifest().version, 1, [0; 32]).unwrap();
+    let manifest = Manifest::new(&board, LAYOUT_SHA256, 0, manifest().version, 1, [0; 32]).unwrap();
     assert_eq!(manifest.board(), board);
     assert_eq!(Manifest::parse(&manifest.encode()), Ok(manifest));
 }
@@ -267,12 +267,12 @@ fn new_refuses_invalid_fields() {
         &"a".repeat(33),
     ] {
         assert_eq!(
-            Manifest::new(board, 1, 0, version, 1, [0; 32]),
+            Manifest::new(board, LAYOUT_SHA256, 0, version, 1, [0; 32]),
             Err(Error::InvalidBoard)
         );
     }
     assert_eq!(
-        Manifest::new(BOARD, 1, 0, version, 0, [0; 32]),
+        Manifest::new(BOARD, LAYOUT_SHA256, 0, version, 0, [0; 32]),
         Err(Error::EmptyImage)
     );
 }
@@ -312,7 +312,7 @@ fn refusals_have_distinct_diagnostics() {
         KeyCount,
         Signature,
         Board,
-        LayoutRevision,
+        Layout,
         SecurityVersion,
         ImageTooLarge,
     ]

@@ -11,7 +11,7 @@ fuzz_target!(|bytes: &[u8]| {
         assert_eq!(&manifest.encode(), body);
         let rebuilt = Manifest::new(
             manifest.board(),
-            manifest.layout_revision,
+            manifest.layout_sha256,
             manifest.security_version,
             manifest.version,
             manifest.image_size,

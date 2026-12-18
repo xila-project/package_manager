@@ -29,13 +29,13 @@ pub const SIGNATURE_DOMAIN: [u8; 26] = *b"XILA-FIRMWARE-MANIFEST-V1\0";
 /// Length of the message that the firmware key signs.
 pub const SIGNED_MESSAGE_LENGTH: usize = SIGNATURE_DOMAIN.len() + 4 + BODY_LENGTH;
 
-const LAYOUT_REVISION: usize = 12;
+const SECURITY_VERSION: usize = 12;
 const BOARD: usize = 16;
-const SECURITY_VERSION: usize = 48;
-const VERSION: usize = 52;
-const IMAGE_SIZE: usize = 64;
-const IMAGE_SHA256: usize = 72;
-const RESERVED: [core::ops::Range<usize>; 3] = [11..12, 58..64, 104..128];
+const VERSION: usize = 48;
+const IMAGE_SIZE: usize = 56;
+const IMAGE_SHA256: usize = 64;
+const LAYOUT_SHA256: usize = 96;
+const RESERVED: [core::ops::Range<usize>; 2] = [11..12, 54..56];
 
 /// A refused manifest never authorizes a write to a firmware slot.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -61,8 +61,8 @@ pub enum Error {
     Signature,
     /// The manifest names another board.
     Board,
-    /// The manifest names another layout revision.
-    LayoutRevision,
+    /// The manifest names another flash layout digest.
+    Layout,
     /// The security version is lower than the floor of the device.
     SecurityVersion,
     /// The image does not fit the firmware slot.
@@ -82,7 +82,7 @@ impl fmt::Display for Error {
             Self::KeyCount => "invalid number of firmware keys",
             Self::Signature => "invalid firmware manifest signature",
             Self::Board => "firmware image for another board",
-            Self::LayoutRevision => "firmware image for another layout revision",
+            Self::Layout => "firmware image for another flash layout",
             Self::SecurityVersion => "firmware security version below the device floor",
             Self::ImageTooLarge => "firmware image larger than the firmware slot",
         })
@@ -106,7 +106,7 @@ pub struct Version {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Manifest {
     board: [u8; MAXIMUM_BOARD_LENGTH],
-    pub layout_revision: u32,
+    pub layout_sha256: [u8; 32],
     pub security_version: u32,
     pub version: Version,
     pub image_size: u64,
@@ -136,7 +136,7 @@ impl Manifest {
     /// Describe a firmware image. The host tools use this before they sign.
     pub fn new(
         board: &str,
-        layout_revision: u32,
+        layout_sha256: [u8; 32],
         security_version: u32,
         version: Version,
         image_size: u64,
@@ -153,7 +153,7 @@ impl Manifest {
         }
         Ok(Self {
             board: identifier,
-            layout_revision,
+            layout_sha256,
             security_version,
             version,
             image_size,
@@ -174,16 +174,15 @@ impl Manifest {
         body[..8].copy_from_slice(&MAGIC);
         body[8..10].copy_from_slice(&FORMAT_VERSION.to_le_bytes());
         body[10] = IMAGE_KIND_APPLICATION;
-        body[LAYOUT_REVISION..LAYOUT_REVISION + 4]
-            .copy_from_slice(&self.layout_revision.to_le_bytes());
-        body[BOARD..BOARD + MAXIMUM_BOARD_LENGTH].copy_from_slice(&self.board);
         body[SECURITY_VERSION..SECURITY_VERSION + 4]
             .copy_from_slice(&self.security_version.to_le_bytes());
+        body[BOARD..BOARD + MAXIMUM_BOARD_LENGTH].copy_from_slice(&self.board);
         body[VERSION..VERSION + 2].copy_from_slice(&self.version.major.to_le_bytes());
         body[VERSION + 2..VERSION + 4].copy_from_slice(&self.version.minor.to_le_bytes());
         body[VERSION + 4..VERSION + 6].copy_from_slice(&self.version.patch.to_le_bytes());
         body[IMAGE_SIZE..IMAGE_SIZE + 8].copy_from_slice(&self.image_size.to_le_bytes());
         body[IMAGE_SHA256..IMAGE_SHA256 + 32].copy_from_slice(&self.image_sha256);
+        body[LAYOUT_SHA256..LAYOUT_SHA256 + 32].copy_from_slice(&self.layout_sha256);
         body
     }
 
@@ -214,7 +213,7 @@ impl Manifest {
         }
         Ok(Self {
             board,
-            layout_revision: u32::from_le_bytes(read(body, LAYOUT_REVISION)),
+            layout_sha256: read(body, LAYOUT_SHA256),
             security_version: u32::from_le_bytes(read(body, SECURITY_VERSION)),
             version: Version {
                 major: u16::from_le_bytes(read(body, VERSION)),
@@ -251,8 +250,8 @@ pub fn signed_message(body: &[u8; BODY_LENGTH]) -> [u8; SIGNED_MESSAGE_LENGTH] {
 pub struct Requirements<'a> {
     /// Board identifier of the running firmware.
     pub board: &'a str,
-    /// Layout revision of the running firmware.
-    pub layout_revision: u32,
+    /// SHA-256 of the partition table read from the board flash.
+    pub layout_sha256: [u8; 32],
     /// Security version of the running firmware. A lower value is refused.
     pub minimum_security_version: u32,
     /// Capacity of the firmware slot that receives the image.
@@ -292,8 +291,8 @@ pub fn verify(
     if manifest.board() != requirements.board {
         return Err(Error::Board);
     }
-    if manifest.layout_revision != requirements.layout_revision {
-        return Err(Error::LayoutRevision);
+    if manifest.layout_sha256 != requirements.layout_sha256 {
+        return Err(Error::Layout);
     }
     if manifest.security_version < requirements.minimum_security_version {
         return Err(Error::SecurityVersion);
