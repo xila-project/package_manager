@@ -9,7 +9,8 @@ The optional `firmware-update` Cargo feature adds
 that `TrustedRoot::bootstrap` verified against the root key compiled into the
 firmware, never a root accepted on first use or the root of a third-party
 repository. An empty firmware role refuses all updates. Keys of a suite that
-manifest version 1 cannot use are skipped and counted
+this build does not know, does not implement or does not enable, or that
+manifest version 1 cannot use, are skipped and counted
 (`FirmwareKeys::skipped`). Obtain a new verifier when the
 trusted root changes. With this feature off, package checks still enforce
 key separation but the firmware manifest verifier is absent.

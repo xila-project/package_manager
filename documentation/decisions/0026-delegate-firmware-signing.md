@@ -27,12 +27,20 @@ their own signatures. Deploy a verifier for the next firmware suite before
 a root delegates that suite. Retire the earlier suite only after the devices
 can authorize its replacement.
 
-A reader skips a firmware key whose suite name it does not know, or whose
-suite firmware manifest version 1 cannot use, and counts it
-(`FirmwareKeys::skipped`) so that the device can log it. It does not refuse
-the root, so a root that delegates a new firmware suite beside Ed25519 does
-not stop package installation on older devices (workspace decision 0020). A
-key with a known suite and a damaged payload still makes the root invalid.
+A reader skips a firmware key and counts it (`FirmwareKeys::skipped`), so
+that the device can log it, when the reader:
+
+- does not know the suite name;
+- knows the name but has no implementation of the suite (`ml-dsa-44` and
+  `ed25519+ml-dsa-44`);
+- was built without the Cargo feature of the suite (`slh-dsa-sha2-128s`);
+- has the suite, but firmware manifest version 1 cannot use it.
+
+It does not refuse the root, so a root that delegates a new firmware suite
+beside Ed25519 does not stop package installation on older devices (workspace
+decision 0020). A usable key with a damaged payload still makes the root
+invalid. The firmware role has no threshold: one usable key is enough, and a
+role without a usable key disables firmware updates.
 
 A device takes firmware keys only from the root that it verified against the
 root key compiled into the firmware for the official repository. A root

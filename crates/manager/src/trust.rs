@@ -173,21 +173,27 @@ pub struct TrustedRoot {
 
 impl TrustedRoot {
     fn from_root(root: Root) -> Result<Self> {
-        let firmware = root
-            .firmware_keys
-            .iter()
-            .filter_map(|key| key.known_public_key().transpose());
         for key in root
             .root_keys
             .iter()
             .map(named_key)
             .chain(root.repository_keys.iter().map(named_key))
-            .chain(firmware.map(|key| Ok(key?)))
         {
             key?.validate().map_err(|error| match error {
                 xila_package_verification::Error::UnsupportedSuite => Error::UnsupportedSuite,
                 _ => Error::Metadata(manifest::Error::InvalidRoot),
             })?;
+        }
+        // A firmware key of a suite that this build does not enable is skipped
+        // like a key of an unknown suite: it never authorizes an image here,
+        // and the root stays usable for packages. A damaged key is an error.
+        for key in &root.firmware_keys {
+            if let Some(key) = key.known_public_key()? {
+                match key.validate() {
+                    Ok(()) | Err(xila_package_verification::Error::UnsupportedSuite) => {}
+                    Err(_) => return Err(Error::Metadata(manifest::Error::InvalidRoot)),
+                }
+            }
         }
         Ok(Self {
             root,
@@ -300,7 +306,7 @@ impl TrustedRoot {
 
     /// Copy the delegated keys so the device can release the decoded root.
     ///
-    /// Keys of another or unknown suite are skipped and counted
+    /// Keys of another, unknown, unimplemented or disabled suite are skipped and counted
     /// ([`FirmwareKeys::skipped`]). Without a usable key, the result is
     /// [`Error::Unauthorized`].
     ///
@@ -893,6 +899,26 @@ mod tests {
 
         // Only unknown keys: the root is accepted, firmware updates are off.
         let next = change(vec![unknown]).unwrap();
+        assert_eq!(next.firmware_keys().err(), Some(Error::Unauthorized));
+
+        // A known suite name without an implementation is skipped too.
+        let not_implemented = NamedKey {
+            id: "lattice".into(),
+            public_key: "ml-dsa-44:AAAA".into(),
+        };
+        let next = change(vec![not_implemented, named("release", &key(4))]).unwrap();
+        assert_eq!(next.firmware_keys().unwrap().skipped(), 1);
+
+        // A suite that this build may not enable is skipped in every build.
+        let slh_dsa = SuitePublicKey::from_payload(Suite::SlhDsaSha2_128s, &[1; 32]).unwrap();
+        let slh_dsa = NamedKey {
+            id: "hash-based".into(),
+            public_key: encode_public_key(&slh_dsa),
+        };
+        let next = change(vec![slh_dsa.clone(), named("release", &key(4))]).unwrap();
+        assert_eq!(next.repository_keys().count(), 1);
+        assert_eq!(next.firmware_keys().unwrap().skipped(), 1);
+        let next = change(vec![slh_dsa]).unwrap();
         assert_eq!(next.firmware_keys().err(), Some(Error::Unauthorized));
 
         // A known suite with a bad payload is still an error.

@@ -47,7 +47,7 @@
     "firmware_keys": {
       "type": "array",
       "maxItems": 4,
-      "description": "Keys that sign firmware manifests. Version 1 manifests use the Ed25519 keys; readers skip a key of a suite that they do not know. A list without a usable key disables firmware updates.",
+      "description": "Keys that sign firmware manifests. Version 1 manifests use the Ed25519 keys; readers skip a key of a suite that they do not know, do not implement or do not enable. A list without a usable key disables firmware updates.",
       "items": {
         "allOf": [
           { "$ref": "#/properties/root_keys/items" },

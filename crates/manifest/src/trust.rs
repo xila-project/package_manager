@@ -72,17 +72,18 @@ impl NamedKey {
         decode_public_key(&self.public_key).ok_or(Error::InvalidRoot)
     }
 
-    /// The key, or `None` when this reader does not know its suite name.
+    /// The key, or `None` when this reader does not know its suite name or
+    /// has no encoding for the suite (`ml-dsa-44` and its hybrid have none).
     ///
-    /// A key with a known suite and a bad payload is an error. Firmware keys
-    /// use this function: a reader skips a firmware key of an unknown suite
+    /// A key with a usable suite and a bad payload is an error. Firmware keys
+    /// use this function: a reader skips a firmware key of an unusable suite
     /// instead of refusing the whole root (workspace decision 0020).
     pub fn known_public_key(&self) -> Result<Option<SuitePublicKey>, Error> {
         let name = self.public_key.split_once(':').map_or("", |(name, _)| name);
-        if Suite::from_name(name).is_err() {
-            return Ok(None);
+        match Suite::from_name(name) {
+            Ok(suite) if suite.public_key_bytes().is_ok() => self.public_key_bytes().map(Some),
+            _ => Ok(None),
         }
-        self.public_key_bytes().map(Some)
     }
 }
 
@@ -123,7 +124,7 @@ fn valid_keys(keys: &[NamedKey], policy: SuitePolicy) -> bool {
         })
 }
 
-/// Like [`valid_keys`], but a key of an unknown suite is allowed and not
+/// Like [`valid_keys`], but a key of an unusable suite is allowed and not
 /// compared, and the list may be empty.
 fn valid_firmware_keys(keys: &[NamedKey]) -> Result<bool, Error> {
     if keys.len() > MAX_ROLE_KEYS {
