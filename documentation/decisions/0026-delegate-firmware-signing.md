@@ -38,9 +38,17 @@ that the device can log it, when the reader:
 
 It does not refuse the root, so a root that delegates a new firmware suite
 beside Ed25519 does not stop package installation on older devices (workspace
-decision 0020). A usable key with a damaged payload still makes the root
-invalid. The firmware role has no threshold: one usable key is enough, and a
-role without a usable key disables firmware updates.
+decision 0020). A malformed key value still makes the root invalid: the value
+must be `<suite>:<payload>`, with a suite name of `a`-`z`, `0`-`9`, `+` and
+`-` and a payload that is not empty. A usable key with a damaged payload also
+makes the root invalid. The firmware role has no threshold: one usable key is
+enough, and a role without a usable key disables firmware updates.
+
+Role separation cannot be checked for a key that the reader cannot decode,
+and such a key authorizes nothing on that reader.
+
+`xila-package registry root --firmware-keys` accepts only Ed25519 keys until
+a firmware manifest format can use another suite.
 
 A device takes firmware keys only from the root that it verified against the
 root key compiled into the firmware for the official repository. A root
@@ -64,5 +72,11 @@ size optimization `z`, link-time optimization and one code generation unit
 used 43,354 flash bytes for a root version query and an Ed25519 document
 check. Selecting the firmware keys and verifying a manifest increased this
 to 45,836 bytes. Both probes used zero static RAM. The caller supplies the
-authenticated root and input buffers. The verifier occupies 132 bytes on
-this target. The measurement excludes root decoding and image readback.
+authenticated root and input buffers. The measurement excludes root decoding
+and image readback.
+
+On 20 December 2026, with the same target and profile, a probe that selects
+the firmware keys and verifies a manifest used 44,446 bytes of code. The
+verifier (`FirmwareKeys`) occupies 136 bytes on this target: four keys and two
+`usize` counters. With `u8` counters it occupies 130 bytes, but the code grows
+by 86 bytes, so the counters stay `usize`.
