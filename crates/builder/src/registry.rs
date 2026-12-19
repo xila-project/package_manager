@@ -556,9 +556,15 @@ pub fn root(
             if !fs::symlink_metadata(&file)?.is_file() {
                 return Err(invalid("expected a regular firmware public key file").into());
             }
+            // Firmware manifest version 1 uses only Ed25519 keys, and the
+            // root schema allows only them in `firmware_keys`.
+            let public_key = read_public_key(&file)?;
+            if public_key.suite() != Suite::Ed25519 {
+                return Err(invalid("expected an Ed25519 firmware public key").into());
+            }
             delegated.push(NamedKey {
                 id: id.into(),
-                public_key: encode_public_key(&read_public_key(&file)?),
+                public_key: encode_public_key(&public_key),
             });
         }
     }
@@ -1146,6 +1152,32 @@ mod tests {
             trusted.root().firmware_keys[0].public_key_bytes().unwrap(),
             read_public_key(&other.repository_public).unwrap()
         );
+    }
+
+    #[test]
+    fn root_refuses_a_firmware_key_that_is_not_ed25519() {
+        let keys = new_keys();
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("root.json");
+        let directory = temp.path().join("firmware");
+        fs::create_dir(&directory).unwrap();
+        let release = directory.join("release.pub");
+        for suite in [Suite::SlhDsaSha2_128s, Suite::Ed25519SlhDsaSha2_128s] {
+            crate::key::generate(&temp.path().join("release.seed"), &release, suite).unwrap();
+            let result = root(
+                &keys.root_seed,
+                "root",
+                (&keys.repository_public, "online"),
+                Some(&directory),
+                2,
+                &output,
+                SuitePolicy::Ed25519OrHybrid,
+            );
+            assert!(result.is_err(), "{suite:?}");
+            assert!(!output.exists());
+            fs::remove_file(temp.path().join("release.seed")).unwrap();
+            fs::remove_file(&release).unwrap();
+        }
     }
 
     #[test]

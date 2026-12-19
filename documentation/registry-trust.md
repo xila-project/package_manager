@@ -64,7 +64,8 @@ Root format 3 requires `firmware_keys`. An empty list authorizes no updates.
 To delegate firmware signing, give `xila-package registry root` the option
 `--firmware-keys <directory>`. Supply one to four public keys in files named
 `<identifier>.pub`. Use a dedicated directory and keep the private seeds
-offline. Only tagged Ed25519 keys can sign firmware manifest version 1.
+offline. Only tagged Ed25519 keys can sign firmware manifest version 1, so
+the command refuses a key of another suite.
 
 To revoke a key, issue a higher root version without it. Replace the verifier
 when the new root is accepted. A firmware key cannot share a component with
