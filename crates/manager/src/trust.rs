@@ -929,6 +929,77 @@ mod tests {
         let mut root = initial.root().clone();
         root.firmware_keys = vec![damaged];
         assert_eq!(root.validate(), Err(manifest::Error::InvalidRoot));
+
+        // A malformed key is an error, not a key of an unknown suite.
+        let valid = encode_public_key(&SuitePublicKey::from_ed25519(&[1; 32]));
+        let uppercase = valid.replacen("ed25519", "Ed25519", 1);
+        for malformed in [
+            "",
+            "AAAA",
+            ":",
+            ":AAAA",
+            "future-suite:",
+            "ed25519 :x",
+            &uppercase,
+        ] {
+            root.firmware_keys = vec![NamedKey {
+                id: "malformed".into(),
+                public_key: malformed.into(),
+            }];
+            assert_eq!(
+                root.validate(),
+                Err(manifest::Error::InvalidRoot),
+                "{malformed}"
+            );
+        }
+    }
+
+    #[test]
+    fn root_and_repository_keys_of_an_unknown_suite_are_errors() {
+        let initial = trusted();
+        let mut root = initial.root().clone();
+        root.version += 1;
+        let valid = encode_root(&root).unwrap();
+        // `encode_root` refuses such a root, so edit the encoded document.
+        for role in [&root.root_keys[0], &root.repository_keys[0]] {
+            let bytes = valid.replacen(&role.public_key, "future-suite:AAAA", 1);
+            assert_ne!(bytes, valid);
+            assert_eq!(
+                initial
+                    .update(
+                        bytes.as_bytes(),
+                        &sign(&key(1), ROOT_DOMAIN, bytes.as_bytes()),
+                    )
+                    .err(),
+                Some(Error::Metadata(manifest::Error::InvalidRoot))
+            );
+        }
+    }
+
+    #[cfg(not(feature = "slh-dsa-sha2-128s"))]
+    #[test]
+    fn a_hybrid_repository_key_needs_the_slh_dsa_feature() {
+        let initial = trusted();
+        let mut payload = [1; 64];
+        payload[..32].copy_from_slice(&key(5).verifying_key().to_bytes());
+        let hybrid = SuitePublicKey::from_payload(Suite::Ed25519SlhDsaSha2_128s, &payload).unwrap();
+        let mut root = initial.root().clone();
+        root.version += 1;
+        root.repository_keys = vec![NamedKey {
+            id: "hybrid".into(),
+            public_key: encode_public_key(&hybrid),
+        }];
+        root.repository_policy = SuitePolicy::Ed25519OrHybrid;
+        let bytes = encode_root(&root).unwrap();
+        assert_eq!(
+            initial
+                .update(
+                    bytes.as_bytes(),
+                    &sign(&key(1), ROOT_DOMAIN, bytes.as_bytes()),
+                )
+                .err(),
+            Some(Error::UnsupportedSuite)
+        );
     }
 
     #[test]

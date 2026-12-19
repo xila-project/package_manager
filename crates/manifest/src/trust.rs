@@ -75,11 +75,21 @@ impl NamedKey {
     /// The key, or `None` when this reader does not know its suite name or
     /// has no encoding for the suite (`ml-dsa-44` and its hybrid have none).
     ///
-    /// A key with a usable suite and a bad payload is an error. Firmware keys
-    /// use this function: a reader skips a firmware key of an unusable suite
-    /// instead of refusing the whole root (workspace decision 0020).
+    /// The value must be `<suite>:<payload>`, with a suite name of `a`-`z`,
+    /// `0`-`9`, `+` and `-` and a payload that is not empty. A malformed value,
+    /// or a key with a usable suite and a bad payload, is an error. Firmware
+    /// keys use this function: a reader skips a firmware key of an unusable
+    /// suite instead of refusing the whole root (workspace decision 0020).
     pub fn known_public_key(&self) -> Result<Option<SuitePublicKey>, Error> {
-        let name = self.public_key.split_once(':').map_or("", |(name, _)| name);
+        let (name, payload) = self.public_key.split_once(':').ok_or(Error::InvalidRoot)?;
+        if name.is_empty()
+            || payload.is_empty()
+            || !name.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'+' | b'-')
+            })
+        {
+            return Err(Error::InvalidRoot);
+        }
         match Suite::from_name(name) {
             Ok(suite) if suite.public_key_bytes().is_ok() => self.public_key_bytes().map(Some),
             _ => Ok(None),
