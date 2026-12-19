@@ -8,7 +8,10 @@ use std::{
     path::Path,
 };
 use tempfile::NamedTempFile;
-use xila_firmware_manifest::{BODY_LENGTH, MANIFEST_LENGTH, Manifest, Requirements, Version};
+use xila_firmware_manifest::{
+    BODY_LENGTH, MANIFEST_LENGTH, Manifest, PARTITION_TABLE_LENGTH, Requirements, Version,
+    partition_table_sha256,
+};
 use xila_package_manager::trust::{PolicyFloor, TrustedRoot};
 use xila_package_manifest::MAX_MANIFEST_BYTES;
 use xila_package_verification::Sha256Verifier;
@@ -109,18 +112,13 @@ fn parse_version(text: &str) -> Result<Version> {
     Ok(version)
 }
 
-/// Largest partition table file that the commands read.
-const MAXIMUM_PARTITION_TABLE_LENGTH: usize = 0x10000;
-
-/// SHA-256 of the whole binary partition table file. For an Espressif board,
-/// these are the 3,072 bytes that the device reads at the partition table offset.
+/// SHA-256 of the binary partition table file. The file must be the complete
+/// 3,072-byte ESP-IDF partition table that the device reads at the partition
+/// table offset. Other files are refused.
 fn layout_sha256(path: &Path) -> Result<[u8; 32]> {
-    let mut digest = Sha256Verifier::new();
-    digest.update(&registry::read_bounded(
-        path,
-        MAXIMUM_PARTITION_TABLE_LENGTH,
-    )?)?;
-    Ok(digest.finalize()?)
+    let table = registry::read_bounded(path, PARTITION_TABLE_LENGTH)?;
+    partition_table_sha256(&table)
+        .map_err(|error| invalid(&format!("{}: {error}", path.display())).into())
 }
 
 fn header(input: &mut File) -> Result<[u8; MANIFEST_LENGTH]> {
