@@ -77,6 +77,10 @@ and slot capacity. The caller gives the firmware keys of a `root.json` that it
 already verified against the pinned root key. A manifest from `Manifest::parse`
 is not authenticated and must not drive an update.
 
+`partition_table_sha256` gives the layout digest of a board. It accepts only
+a complete 3,072-byte ESP-IDF partition table and refuses other bytes, such as
+an empty file or a text file.
+
 After the last write, `Manifest::image_verifier` returns a streaming SHA-256
 check for the bytes read back from the firmware slot.
 

@@ -3,7 +3,7 @@
 
 use core::fmt;
 
-use xila_package_verification::{ContentVerifier, PublicKey, Suite};
+use xila_package_verification::{ContentVerifier, PublicKey, Sha256Verifier, Suite};
 
 /// Length of the manifest body, the part that the signature covers.
 pub const BODY_LENGTH: usize = 128;
@@ -67,6 +67,9 @@ pub enum Error {
     SecurityVersion,
     /// The image does not fit the firmware slot.
     ImageTooLarge,
+    /// The bytes are not an ESP-IDF partition table of
+    /// [`PARTITION_TABLE_LENGTH`] bytes.
+    PartitionTable,
 }
 
 impl fmt::Display for Error {
@@ -85,6 +88,7 @@ impl fmt::Display for Error {
             Self::Layout => "firmware image for another flash layout",
             Self::SecurityVersion => "firmware security version below the device floor",
             Self::ImageTooLarge => "firmware image larger than the firmware slot",
+            Self::PartitionTable => "not an ESP-IDF partition table",
         })
     }
 }
@@ -232,6 +236,55 @@ impl Manifest {
     pub fn image_verifier(&self) -> xila_package_verification::Result<ContentVerifier> {
         ContentVerifier::new(self.image_size, self.image_sha256)
     }
+}
+
+/// Length of an ESP-IDF partition table: the bytes that a device reads at the
+/// partition table offset and that `nanoflash layout write` creates.
+pub const PARTITION_TABLE_LENGTH: usize = 0xC00;
+
+const PARTITION_ENTRY_LENGTH: usize = 32;
+const PARTITION_MAGIC: [u8; 2] = [0xAA, 0x50];
+const PARTITION_DIGEST_MAGIC: [u8; 2] = [0xEB, 0xEB];
+
+/// The SHA-256 that names the flash layout of a board in a manifest.
+///
+/// `table` must be a complete ESP-IDF partition table: one or more 32-byte
+/// entries that start with `AA 50`, then an optional MD5 entry that starts
+/// with `EB EB` and 14 bytes `FF`, then `FF` bytes up to
+/// [`PARTITION_TABLE_LENGTH`]. The function does not check the MD5 digest.
+/// Any other input, such as an empty or a text file, gives
+/// [`Error::PartitionTable`].
+pub fn partition_table_sha256(table: &[u8]) -> Result<[u8; 32], Error> {
+    if table.len() != PARTITION_TABLE_LENGTH {
+        return Err(Error::PartitionTable);
+    }
+    let mut entries = table.as_chunks::<PARTITION_ENTRY_LENGTH>().0.iter();
+    let mut count = 0;
+    let mut end = None;
+    for entry in entries.by_ref() {
+        if entry[..2] == PARTITION_MAGIC {
+            count += 1;
+            continue;
+        }
+        end = Some(entry);
+        break;
+    }
+    if count == 0 {
+        return Err(Error::PartitionTable);
+    }
+    if let Some(entry) = end {
+        let digest_entry =
+            entry[..2] == PARTITION_DIGEST_MAGIC && entry[2..16].iter().all(|byte| *byte == 0xFF);
+        if !digest_entry && entry.iter().any(|byte| *byte != 0xFF) {
+            return Err(Error::PartitionTable);
+        }
+        if entries.flatten().any(|byte| *byte != 0xFF) {
+            return Err(Error::PartitionTable);
+        }
+    }
+    let mut digest = Sha256Verifier::new();
+    digest.update(table).map_err(|_| Error::PartitionTable)?;
+    digest.finalize().map_err(|_| Error::PartitionTable)
 }
 
 /// The message that the firmware key signs: the domain separator, the body
