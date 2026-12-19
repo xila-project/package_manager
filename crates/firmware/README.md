@@ -5,10 +5,13 @@ update file. The crate is `no_std`, has no allocator dependency and exposes no
 signing operation. A device uses it before it writes a firmware slot. The host
 tools use it to create and check update files.
 
-The [firmware update specification](https://github.com/xila-project/workspace/blob/cda903b32b6e6d6b98bb1512057d1a711d15ab1a/documentation/specifications/firmware-update.md)
-defines the format and the update procedure. This crate implements sections 4
-and 5 of it. It does not read `root.json`, write flash or select a firmware
-slot.
+Section 4 of the [firmware update specification](https://github.com/xila-project/workspace/blob/d5af934d399789cf9e294d66c637be5de1b3fd14/documentation/specifications/firmware-update.md)
+is the normative definition of the update file, and section 5 of its trust
+chain. This crate implements the manifest format of section 4 and the
+manifest checks of section 6. The table below repeats the format for
+convenience: when it and the specification disagree, the specification wins
+and this crate must change. The crate does not read `root.json`, write flash
+or select a firmware slot.
 
 ## Update file
 
@@ -99,6 +102,6 @@ See [package_manager#115](https://github.com/xila-project/package_manager/issues
 
 ## Design decisions
 
-- [Workspace record 0019. Firmware updates with two slots, rollback and a signed update manifest](https://github.com/xila-project/workspace/blob/cda903b32b6e6d6b98bb1512057d1a711d15ab1a/documentation/decisions/0019-firmware-updates-with-two-slots-and-rollback.md)
+- [Workspace record 0023. Firmware updates with two slots, rollback and a signed update manifest](https://github.com/xila-project/workspace/blob/d5af934d399789cf9e294d66c637be5de1b3fd14/documentation/decisions/0023-firmware-updates-with-two-slots-and-rollback.md) (proposed in xila-project/workspace#50)
 - [0001. Share one no_std verification library](../../documentation/decisions/0001-share-one-no-std-verification-library.md)
 - [0011. Use one signature domain per registry document kind](../../documentation/decisions/0011-one-signature-domain-per-registry-kind.md)

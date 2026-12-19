@@ -154,6 +154,22 @@ for that role, and a policy can only be tightened, never relaxed.
   signs with `SigningKey::sign_document(SIGNED_DOMAIN, ...)` in
   `crates/builder/src/bundle.rs` and self-checks with `verify_signature`.
 
+### Firmware update manifest (format version 1)
+
+- Exact bytes signed: `XILA-FIRMWARE-MANIFEST-V1\0`, then the body length
+  128 as a 32-bit little-endian integer, then the 128 bytes of the manifest
+  body (`signed_message` in `crates/firmware/src/lib.rs`).
+- Framing exception: the message has no suite byte and does not bind the
+  signer key. The signed format version 1 selects Ed25519 and SHA-256, and a
+  new suite needs a new format version.
+- Stored signature: a raw 64-byte Ed25519 signature after the body, at offset
+  128 of the update file.
+- Signed by: a firmware key that `root.json` delegates (section 5 of the
+  specification).
+- Verified by: those firmware keys (`xila_firmware_manifest::verify`), then
+  the image SHA-256 (`Manifest::image_verifier`). The [firmware update specification](https://github.com/xila-project/workspace/blob/d5af934d399789cf9e294d66c637be5de1b3fd14/documentation/specifications/firmware-update.md)
+  defines the format.
+
 ### File inventory (payload files of a package)
 
 The inventory is not signed separately: the manifest's `files` array
