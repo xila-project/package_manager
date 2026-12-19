@@ -166,6 +166,31 @@ fn round_trip_and_device_policy() {
 }
 
 #[test]
+fn refuse_a_file_that_is_not_a_partition_table() {
+    let directory = tempdir().unwrap();
+    let path = directory.path();
+    keys(path);
+    fs::write(path.join("application.bin"), [0x47; 64]).unwrap();
+    fs::write(path.join("empty.bin"), []).unwrap();
+    fs::write(
+        path.join("text.bin"),
+        b"# Name, Type, SubType, Offset, Size\n",
+    )
+    .unwrap();
+    fs::write(path.join("long.bin"), vec![0xFF; 3073]).unwrap();
+    for table in ["empty.bin", "text.bin", "long.bin"] {
+        let mut arguments = CREATE.to_vec();
+        let index = arguments
+            .iter()
+            .position(|&value| value == "--partition-table")
+            .unwrap();
+        arguments[index + 1] = table;
+        run(path, &arguments, false);
+        assert!(!path.join("unsigned.xfu").exists());
+    }
+}
+
+#[test]
 fn refuse_a_damaged_input_before_publishing_a_signature() {
     let directory = tempdir().unwrap();
     let path = directory.path();

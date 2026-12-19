@@ -342,10 +342,11 @@ for `xila firmware` in `xila-project/tools`. All four commands run offline so
 the firmware signing seed stays off network-connected machines.
 
 `--partition-table` takes the binary partition table of the board, as
-`nanoflash layout write` creates it. The manifest holds the SHA-256 of the whole
-file. For an Espressif board, the file holds the 3,072 bytes that the device
-reads at the partition table offset, so a device compares the digest of that
-flash range.
+`nanoflash layout write` creates it. The file must be a complete 3,072-byte
+ESP-IDF partition table: the bytes that the device reads at the partition table
+offset. The commands refuse other files, for example an empty file or a CSV
+partition table. The manifest holds the SHA-256 of the whole file, so a device
+compares the digest of that flash range.
 
 ```sh
 # Wrap a raw application image in an unsigned 192-byte update manifest.
