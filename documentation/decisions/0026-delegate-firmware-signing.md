@@ -15,7 +15,8 @@ for firmware would make key revocation depend on the compromised key.
 
 Root format 3 signs the list of firmware keys under the root domain for
 version 3. An empty list authorizes no firmware. Each of up to four entries
-has a distinct identifier and a tagged Ed25519 public key. An authenticated
+has a distinct identifier and a tagged public key. Firmware manifest version 1
+uses only the Ed25519 keys of the list. An authenticated
 root can replace or revoke the keys. Reject a key that shares an algorithm
 component with another role. Check the registry history before publication.
 
@@ -25,6 +26,18 @@ if the component matches. Root and repository policy continue to apply to
 their own signatures. Deploy a verifier for the next firmware suite before
 a root delegates that suite. Retire the earlier suite only after the devices
 can authorize its replacement.
+
+A reader skips a firmware key whose suite name it does not know, or whose
+suite firmware manifest version 1 cannot use, and counts it
+(`FirmwareKeys::skipped`) so that the device can log it. It does not refuse
+the root, so a root that delegates a new firmware suite beside Ed25519 does
+not stop package installation on older devices (workspace decision 0020). A
+key with a known suite and a damaged payload still makes the root invalid.
+
+A device takes firmware keys only from the root that it verified against the
+root key compiled into the firmware for the official repository. A root
+accepted on first use, or the root of a third-party repository, proves only
+that it is consistent, and its firmware keys never authorize an image.
 
 ## Consequences
 

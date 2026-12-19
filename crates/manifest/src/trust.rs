@@ -71,6 +71,19 @@ impl NamedKey {
     pub fn public_key_bytes(&self) -> Result<SuitePublicKey, Error> {
         decode_public_key(&self.public_key).ok_or(Error::InvalidRoot)
     }
+
+    /// The key, or `None` when this reader does not know its suite name.
+    ///
+    /// A key with a known suite and a bad payload is an error. Firmware keys
+    /// use this function: a reader skips a firmware key of an unknown suite
+    /// instead of refusing the whole root (workspace decision 0020).
+    pub fn known_public_key(&self) -> Result<Option<SuitePublicKey>, Error> {
+        let name = self.public_key.split_once(':').map_or("", |(name, _)| name);
+        if Suite::from_name(name).is_err() {
+            return Ok(None);
+        }
+        self.public_key_bytes().map(Some)
+    }
 }
 
 /// `root.json`: signed by a root key listed in the previously trusted root
@@ -89,8 +102,10 @@ pub struct Root {
     pub repository_keys: Vec<NamedKey>,
     pub repository_policy: SuitePolicy,
     pub package_policy: SuitePolicy,
-    /// Firmware manifest version 1 permits only tagged Ed25519 keys.
-    /// An empty list disables firmware updates.
+    /// Firmware manifest version 1 uses only tagged Ed25519 keys. A reader
+    /// skips a key of another or unknown suite, so that a new suite can be
+    /// delegated beside Ed25519. A list without a usable key disables firmware
+    /// updates.
     pub firmware_keys: Vec<NamedKey>,
 }
 
@@ -108,6 +123,31 @@ fn valid_keys(keys: &[NamedKey], policy: SuitePolicy) -> bool {
         })
 }
 
+/// Like [`valid_keys`], but a key of an unknown suite is allowed and not
+/// compared, and the list may be empty.
+fn valid_firmware_keys(keys: &[NamedKey]) -> Result<bool, Error> {
+    if keys.len() > MAX_ROLE_KEYS {
+        return Ok(false);
+    }
+    for (index, key) in keys.iter().enumerate() {
+        if !valid_key_identifier(&key.id)
+            || keys[..index]
+                .iter()
+                .any(|other| other.id == key.id || other.public_key == key.public_key)
+        {
+            return Ok(false);
+        }
+        if let Some(public_key) = key.known_public_key()? {
+            for other in &keys[..index] {
+                if other.known_public_key()? == Some(public_key) {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    Ok(true)
+}
+
 impl Root {
     pub fn validate(&self) -> Result<(), Error> {
         if self
@@ -123,14 +163,15 @@ impl Root {
         if self.version == 0
             || !valid_keys(&self.root_keys, self.root_policy)
             || !valid_keys(&self.repository_keys, self.repository_policy)
-            || (!self.firmware_keys.is_empty()
-                && !valid_keys(&self.firmware_keys, SuitePolicy::Ed25519))
+            || !valid_firmware_keys(&self.firmware_keys)?
         {
             return Err(Error::InvalidRoot);
         }
         // A hybrid key shares a role if either component is reused.
         for firmware in &self.firmware_keys {
-            let firmware = firmware.public_key_bytes()?;
+            let Some(firmware) = firmware.known_public_key()? else {
+                continue;
+            };
             for other in self.root_keys.iter().chain(&self.repository_keys) {
                 if firmware.shares_component(&other.public_key_bytes()?) {
                     return Err(Error::InvalidRoot);
