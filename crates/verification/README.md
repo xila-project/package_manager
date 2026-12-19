@@ -68,7 +68,9 @@ repository.
 Lengths include the suite byte. Hybrid payloads store Ed25519 first. Enable
 `slh-dsa-sha2-128s` to authenticate SLH-DSA and hybrid signatures. Builds
 with the feature disabled reject both suites at verification and omit the
-RustCrypto SLH-DSA code. The underlying SLH-DSA release has no independent audit.
+SLH-DSA verification code. The verifier borrows the signature and keeps
+only the current layer and tree roots. The adaptation has no independent audit.
+See [decision 0025](../../documentation/decisions/0025-borrow-slh-dsa-signatures.md).
 
 ## Features and dependencies
 
@@ -76,7 +78,7 @@ RustCrypto SLH-DSA code. The underlying SLH-DSA release has no independent audit
 | --- | --- |
 | `sha256` (default) | sha2 0.11 + subtle 2.6, defaults disabled |
 | `ed25519` | ed25519-dalek 3.0 (`hazmat` only, no dependency) and curve25519-dalek 5.0, defaults disabled |
-| `slh-dsa-sha2-128s` | Adds SLH-DSA-SHA2-128s and its Ed25519 hybrid through RustCrypto `slh-dsa` 0.2.0, with default features disabled |
+| `slh-dsa-sha2-128s` | Adds SLH-DSA-SHA2-128s and its Ed25519 hybrid with the verifier adapted from `minisign-verify` 0.3.2 and RustCrypto `sha2` 0.11 |
 | none | Suite framing and message parts |
 
 SHA-256 and Ed25519 are independently selectable. Dalek uses SHA-512 from the
@@ -190,8 +192,15 @@ definition. Do not inherit any measurements from the unavailable prototype.
 
 ```sh
 bash crates/verification/check.sh
+mise run verification:stack
 cargo tree -p xila-package-verification --all-features -e features
 ```
+
+The stack check installs the pinned nightly toolchain and the 32-bit RISC-V
+target. It limits each SLH-DSA verifier frame to 2,304 bytes. This leaves
+a 304-byte margin above the measured 2,000-byte frame, because compiler
+updates change frame sizes slightly. It does not measure the call chain or
+the installer stack.
 
 The focused matrix expects installed Cortex-M and WebAssembly targets; override
 `VERIFICATION_TARGETS` for a narrower check and report that restriction.

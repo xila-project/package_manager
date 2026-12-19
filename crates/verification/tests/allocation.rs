@@ -97,6 +97,15 @@ fn verification_paths_do_not_allocate() {
             assert!(PublicKey::from_bytes(&[0; 32]).is_err());
             assert!(PublicKey::from_slice(&[0; 31]).is_err());
         }
+        #[cfg(feature = "slh-dsa-sha2-128s")]
+        {
+            use xila_package_verification::SuitePublicKey;
+            let vector = include_bytes!("fixtures/slh-dsa-sha2-128s-document.bin");
+            let (key, signature) = vector.split_at(33);
+            let key = SuitePublicKey::from_bytes(key).unwrap();
+            key.verify_document(b"XILA-REGISTRY-INDEX-V3\0", b"{}", signature)
+                .unwrap();
+        }
     });
     assert_eq!(count, 0);
 }

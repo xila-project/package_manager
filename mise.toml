@@ -1,6 +1,6 @@
 [vars]
 rust_version = "1.100.0"
-# Nightly toolchain used only by the fuzzing jobs; same pin as the workspace's
+# Pin the nightly toolchain for fuzzing and stack measurements to the version in
 # mise/shared.toml and Xila core.
 nightly_version = "nightly-2026-10-12"
 
@@ -107,4 +107,12 @@ for target_file in fuzz_targets/*.rs; do
   echo "== fuzzing $target for ${seconds}s"
   cargo fuzz run "$target" "$corpus/$target" -- -max_total_time="$seconds" -jobs="$jobs" -workers="$jobs" -timeout=25 -rss_limit_mb=2560 -max_len=1048576 -print_final_stats=1
 done
+'''
+
+[tasks."verification:stack"]
+description = "Check SLH-DSA stack frames on 32-bit RISC-V"
+run = '''
+set -eu
+rustup toolchain install {{ vars.nightly_version }} --profile minimal --component llvm-tools-preview --target riscv32imc-unknown-none-elf
+bash crates/verification/check_stack.sh {{ vars.nightly_version }}
 '''

@@ -182,9 +182,8 @@ impl SuitePublicKey {
             )?;
         }
         #[cfg(feature = "slh-dsa-sha2-128s")]
-        if suite.has_slh_dsa() {
-            verify_slh_dsa(
-                suite,
+        if suite.has_slh_dsa()
+            && !slh_dsa::verify_slh_dsa(
                 self.as_bytes()
                     .last_chunk::<32>()
                     .expect("checked public key length"),
@@ -192,7 +191,10 @@ impl SuitePublicKey {
                     .last_chunk::<SLH_DSA_SIGNATURE_BYTES>()
                     .expect("checked signature length"),
                 &parts,
-            )?;
+                b"",
+            )
+        {
+            return Err(Error::InvalidSignature);
         }
         Ok(())
     }
@@ -216,22 +218,7 @@ fn verify_ed25519(_: Suite, _: &[u8; 32], _: &[u8; 64], _: &[&[u8]]) -> Result<(
 }
 
 #[cfg(feature = "slh-dsa-sha2-128s")]
-// Keep the large SLH-DSA signature frame out of the Ed25519 verification path.
-#[inline(never)]
-fn verify_slh_dsa(
-    suite: Suite,
-    key: &[u8; 32],
-    signature: &[u8; SLH_DSA_SIGNATURE_BYTES],
-    parts: &[&[u8]],
-) -> Result<()> {
-    use slh_dsa::{Sha2_128s, Signature, VerifyingKey, signature::MultipartVerifier};
-    let key = VerifyingKey::<Sha2_128s>::try_from(key.as_slice())
-        .map_err(|_| Error::InvalidSuitePublicKey(suite))?;
-    let signature = Signature::<Sha2_128s>::try_from(signature.as_slice())
-        .map_err(|_| Error::InvalidSignature)?;
-    key.multipart_verify(parts, &signature)
-        .map_err(|_| Error::InvalidSignature)
-}
+mod slh_dsa;
 
 pub struct SignedDocument<'a> {
     domain: &'a [u8],

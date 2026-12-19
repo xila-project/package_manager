@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-for features in '' sha256 ed25519 sha256,ed25519; do
+for features in '' sha256 ed25519 sha256,ed25519 slh-dsa-sha2-128s; do
   args=(--no-default-features)
   if [[ -n "$features" ]]; then args+=(--features "$features"); fi
   cargo test --locked -p xila-package-verification "${args[@]}"

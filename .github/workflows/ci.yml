@@ -45,6 +45,8 @@ jobs:
         env:
           XILA_REQUIRE_C_TOOLCHAIN: "1"
         run: mise run test
+      - name: "Test | SLH-DSA stack frames on 32-bit RISC-V"
+        run: mise run verification:stack
       - name: "Build | Rust documentation"
         run: mise run doc:check
       - name: "Report | Upload Rust documentation"
