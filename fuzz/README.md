@@ -32,6 +32,7 @@ network.
 
 | Target | Parser under test |
 | --- | --- |
+| `firmware_manifest` | Canonical firmware manifest and board identifier round-trip |
 | `manifest` | `xila_package_manifest::decode` / `encode` round-trip |
 | `developer_manifest` | `decode_developer` / `encode_developer` round-trip |
 | `archive` | in-memory and streaming TAR readers, signed and unsigned |
