@@ -20,7 +20,7 @@ planner = []
 slh-dsa-sha2-128s = ["xila-package-verification/slh-dsa-sha2-128s"]
 
 [dependencies]
-xila-package-manifest = { version = "0.6.0", path = "../manifest" }
+xila-package-manifest = { version = "0.6.1", path = "../manifest" }
 xila-package-verification = { version = "0.1.1", path = "../verification", default-features = false, features = ["sha256", "ed25519"] }
 
 [dev-dependencies]
