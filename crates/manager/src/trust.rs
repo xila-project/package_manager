@@ -136,6 +136,33 @@ impl PolicyFloor {
     }
 }
 
+/// Only the firmware role of an authenticated root can construct this verifier.
+#[cfg(feature = "firmware-update")]
+pub struct FirmwareKeys {
+    keys: [[u8; 32]; xila_firmware_manifest::MAXIMUM_FIRMWARE_KEYS],
+    count: usize,
+    skipped: usize,
+}
+
+#[cfg(feature = "firmware-update")]
+impl FirmwareKeys {
+    /// Authenticate the update header and check the requirements before writing.
+    pub fn verify(
+        &self,
+        header: &[u8],
+        requirements: &xila_firmware_manifest::Requirements<'_>,
+    ) -> core::result::Result<xila_firmware_manifest::Manifest, xila_firmware_manifest::Error> {
+        xila_firmware_manifest::verify(header, &self.keys[..self.count], requirements)
+    }
+
+    /// Number of firmware keys of the root that this reader skipped because
+    /// their suite is not the one of firmware manifest version 1. A device
+    /// logs it.
+    pub fn skipped(&self) -> usize {
+        self.skipped
+    }
+}
+
 /// An authenticated `root.json`.
 ///
 /// Keep keys encoded and expand a key only during validation or verification.
@@ -146,8 +173,18 @@ pub struct TrustedRoot {
 
 impl TrustedRoot {
     fn from_root(root: Root) -> Result<Self> {
-        for key in root.root_keys.iter().chain(&root.repository_keys) {
-            named_key(key)?.validate().map_err(|error| match error {
+        let firmware = root
+            .firmware_keys
+            .iter()
+            .filter_map(|key| key.known_public_key().transpose());
+        for key in root
+            .root_keys
+            .iter()
+            .map(named_key)
+            .chain(root.repository_keys.iter().map(named_key))
+            .chain(firmware.map(|key| Ok(key?)))
+        {
+            key?.validate().map_err(|error| match error {
                 xila_package_verification::Error::UnsupportedSuite => Error::UnsupportedSuite,
                 _ => Error::Metadata(manifest::Error::InvalidRoot),
             })?;
@@ -206,6 +243,7 @@ impl TrustedRoot {
             return Err(Error::Unauthorized);
         }
         reject_role_reuse(&root.repository_keys, pinned.iter().copied().map(Ok))?;
+        reject_role_reuse(&root.firmware_keys, pinned.iter().copied().map(Ok))?;
         let mut trusted = Self::from_root(root)?;
         trusted.pinned = pinned.to_vec();
         Ok(trusted)
@@ -243,9 +281,55 @@ impl TrustedRoot {
         reject_role_reuse(&root.repository_keys, self.root_keys())?;
         reject_role_reuse(&root.root_keys, self.repository_keys())?;
         reject_role_reuse(&root.repository_keys, self.pinned.iter().copied().map(Ok))?;
+        reject_role_reuse(&root.firmware_keys, self.pinned.iter().copied().map(Ok))?;
+        reject_role_reuse(&root.firmware_keys, self.root_keys())?;
+        reject_role_reuse(&root.firmware_keys, self.repository_keys())?;
+        let previous = || {
+            self.root
+                .firmware_keys
+                .iter()
+                .filter_map(|key| key.known_public_key().transpose())
+                .map(|key| Ok(key?))
+        };
+        reject_role_reuse(&root.root_keys, previous())?;
+        reject_role_reuse(&root.repository_keys, previous())?;
         let mut trusted = Self::from_root(root)?;
         trusted.pinned.clone_from(&self.pinned);
         Ok(trusted)
+    }
+
+    /// Copy the delegated keys so the device can release the decoded root.
+    ///
+    /// Keys of another or unknown suite are skipped and counted
+    /// ([`FirmwareKeys::skipped`]). Without a usable key, the result is
+    /// [`Error::Unauthorized`].
+    ///
+    /// Take firmware keys only from the root that [`TrustedRoot::bootstrap`]
+    /// verified against the root key compiled into the firmware for the
+    /// official repository. A root from [`TrustedRoot::first_use`] or from a
+    /// third-party repository proves only that it is consistent: its firmware
+    /// keys must never authorize a firmware image.
+    #[cfg(feature = "firmware-update")]
+    pub fn firmware_keys(&self) -> Result<FirmwareKeys> {
+        let mut keys = FirmwareKeys {
+            keys: [[0; 32]; xila_firmware_manifest::MAXIMUM_FIRMWARE_KEYS],
+            count: 0,
+            skipped: 0,
+        };
+        for source in &self.root.firmware_keys {
+            match source.known_public_key()? {
+                Some(public) if public.suite() == xila_firmware_manifest::SIGNATURE_SUITE => {
+                    let destination = keys.keys.get_mut(keys.count).ok_or(Error::Unauthorized)?;
+                    destination.copy_from_slice(&public.as_bytes()[1..]);
+                    keys.count += 1;
+                }
+                _ => keys.skipped += 1,
+            }
+        }
+        if keys.count == 0 {
+            return Err(Error::Unauthorized);
+        }
+        Ok(keys)
     }
 
     /// Maximum detached signature size for the currently authenticated repository keys.
@@ -333,6 +417,7 @@ impl TrustedRoot {
             return Err(Error::Unauthorized);
         }
         reject_role_reuse(&self.root.root_keys, [Ok(*key)])?;
+        reject_role_reuse(&self.root.firmware_keys, [Ok(*key)])?;
         reject_role_reuse(&self.root.repository_keys, [Ok(*key)])
     }
 
@@ -575,6 +660,7 @@ mod tests {
         encode_root(&Root {
             schema: Some(ROOT_SCHEMA_URL.into()),
             format_version: TRUST_FORMAT_VERSION,
+            firmware_keys: vec![],
             root_policy: xila_package_manifest::SuitePolicy::Ed25519,
             repository_policy: xila_package_manifest::SuitePolicy::Ed25519,
             package_policy: xila_package_manifest::SuitePolicy::Ed25519,
@@ -634,6 +720,189 @@ mod tests {
             PolicyFloor::default(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn firmware_keys_cannot_cross_roles_during_a_root_change() {
+        let initial = trusted();
+        let change = |trusted: &TrustedRoot, root: &Root, signer: u8| {
+            let bytes = encode_root(root).unwrap();
+            trusted.update(
+                bytes.as_bytes(),
+                &sign(&key(signer), ROOT_DOMAIN, bytes.as_bytes()),
+            )
+        };
+        let mut next = initial.root().clone();
+        next.version += 1;
+        next.root_keys = vec![named("next", &key(4))];
+        next.repository_keys = vec![named("online", &key(5))];
+        for previous in [1, 2] {
+            next.firmware_keys = vec![named("firmware", &key(previous))];
+            assert_eq!(change(&initial, &next, 1).err(), Some(Error::Unauthorized));
+        }
+        next.firmware_keys = vec![named("firmware", &key(3))];
+        let delegated = change(&initial, &next, 1).unwrap();
+        let entry = encode_registry_entry(&entry()).unwrap();
+        assert_eq!(
+            delegated.verify_entry(
+                entry.as_bytes(),
+                &sign(&key(5), ENTRY_DOMAIN, entry.as_bytes())
+            ),
+            Err(Error::Unauthorized),
+        );
+        next.version += 1;
+        next.firmware_keys.clear();
+        let revoked = change(&delegated, &next, 4).unwrap();
+        assert!(revoked.root().firmware_keys.is_empty());
+        next.root_keys = vec![named("root", &key(3))];
+        assert_eq!(
+            change(&delegated, &next, 4).err(),
+            Some(Error::Unauthorized)
+        );
+        next.root_keys = vec![named("root", &key(4))];
+        next.repository_keys = vec![named("online", &key(3))];
+        assert_eq!(
+            change(&delegated, &next, 4).err(),
+            Some(Error::Unauthorized)
+        );
+        next.repository_keys = vec![named("online", &key(5))];
+        next.firmware_keys = vec![named("pin", &key(1))];
+        assert_eq!(
+            change(&delegated, &next, 4).err(),
+            Some(Error::Unauthorized)
+        );
+    }
+
+    #[test]
+    fn firmware_keys_are_bounded_and_disjoint_from_other_root_roles() {
+        let mut root = trusted().root().clone();
+        for seed in [1, 2] {
+            root.firmware_keys = vec![named("firmware", &key(seed))];
+            assert_eq!(root.validate(), Err(manifest::Error::InvalidRoot));
+        }
+        root.firmware_keys = (3..=6)
+            .map(|seed| named(&format!("key-{seed}"), &key(seed)))
+            .collect();
+        assert!(root.validate().is_ok());
+        root.firmware_keys.push(named("fifth", &key(7)));
+        assert_eq!(root.validate(), Err(manifest::Error::InvalidRoot));
+        root.firmware_keys = vec![named("first", &key(4)), named("second", &key(4))];
+        assert_eq!(root.validate(), Err(manifest::Error::InvalidRoot));
+        let hybrid = SuitePublicKey::from_payload(Suite::Ed25519SlhDsaSha2_128s, &[1; 64]).unwrap();
+        root.firmware_keys = vec![NamedKey {
+            id: "hybrid".into(),
+            public_key: encode_public_key(&hybrid),
+        }];
+        // Manifest version 1 cannot use a hybrid key, but a later format can:
+        // the root stays valid and the firmware role skips the key.
+        assert!(root.validate().is_ok());
+        root.root_keys = root.firmware_keys;
+        root.root_policy = SuitePolicy::HybridRequired;
+        root.firmware_keys = vec![NamedKey {
+            id: "component".into(),
+            public_key: encode_public_key(&SuitePublicKey::from_ed25519(&[1; 32])),
+        }];
+        assert_eq!(root.validate(), Err(manifest::Error::InvalidRoot));
+    }
+
+    #[cfg(feature = "firmware-update")]
+    #[test]
+    fn only_a_delegated_firmware_key_authorizes_the_image() {
+        use xila_firmware_manifest::{self as firmware, Manifest, Requirements, Version};
+        let initial = trusted();
+        assert_eq!(initial.firmware_keys().err(), Some(Error::Unauthorized));
+        let mut root = initial.root().clone();
+        root.version += 1;
+        root.firmware_keys = vec![named("spare", &key(3)), named("release", &key(4))];
+        let bytes = encode_root(&root).unwrap();
+        let keys = initial
+            .update(
+                bytes.as_bytes(),
+                &sign(&key(1), ROOT_DOMAIN, bytes.as_bytes()),
+            )
+            .unwrap()
+            .firmware_keys()
+            .unwrap();
+        let version = Version {
+            major: 1,
+            minor: 2,
+            patch: 3,
+        };
+        let manifest = Manifest::new("board", [2; 32], 1, version, 1, [0; 32]).unwrap();
+        let body = manifest.encode();
+        let required = Requirements {
+            board: "board",
+            layout_sha256: [2; 32],
+            minimum_security_version: 1,
+            maximum_image_size: 1,
+        };
+        for seed in 1..=5 {
+            let signature = key(seed).sign(&firmware::signed_message(&body));
+            let header = [body.as_slice(), signature.to_bytes().as_slice()].concat();
+            let result = keys.verify(&header, &required);
+            if matches!(seed, 3 | 4) {
+                assert_eq!(result, Ok(manifest));
+            } else {
+                assert_eq!(result, Err(firmware::Error::Signature));
+            }
+        }
+    }
+
+    #[cfg(feature = "firmware-update")]
+    #[test]
+    fn firmware_keys_of_an_unknown_suite_are_skipped() {
+        use xila_firmware_manifest::{self as firmware, Manifest, Requirements, Version};
+        let initial = trusted();
+        let change = |firmware_keys: Vec<NamedKey>| {
+            let mut root = initial.root().clone();
+            root.version += 1;
+            root.firmware_keys = firmware_keys;
+            let bytes = encode_root(&root).unwrap();
+            initial.update(
+                bytes.as_bytes(),
+                &sign(&key(1), ROOT_DOMAIN, bytes.as_bytes()),
+            )
+        };
+        let unknown = NamedKey {
+            id: "future".into(),
+            public_key: "future-suite:AAAA".into(),
+        };
+
+        // The root stays usable for packages, and the known key still works.
+        let next = change(vec![unknown.clone(), named("release", &key(4))]).unwrap();
+        assert_eq!(next.repository_keys().count(), 1);
+        let keys = next.firmware_keys().unwrap();
+        assert_eq!(keys.skipped(), 1);
+        let version = Version {
+            major: 1,
+            minor: 0,
+            patch: 0,
+        };
+        let body = Manifest::new("board", [2; 32], 1, version, 1, [0; 32])
+            .unwrap()
+            .encode();
+        let signature = key(4).sign(&firmware::signed_message(&body));
+        let header = [body.as_slice(), signature.to_bytes().as_slice()].concat();
+        let required = Requirements {
+            board: "board",
+            layout_sha256: [2; 32],
+            minimum_security_version: 1,
+            maximum_image_size: 1,
+        };
+        assert!(keys.verify(&header, &required).is_ok());
+
+        // Only unknown keys: the root is accepted, firmware updates are off.
+        let next = change(vec![unknown]).unwrap();
+        assert_eq!(next.firmware_keys().err(), Some(Error::Unauthorized));
+
+        // A known suite with a bad payload is still an error.
+        let damaged = NamedKey {
+            id: "damaged".into(),
+            public_key: "ed25519:AAAA".into(),
+        };
+        let mut root = initial.root().clone();
+        root.firmware_keys = vec![damaged];
+        assert_eq!(root.validate(), Err(manifest::Error::InvalidRoot));
     }
 
     #[test]

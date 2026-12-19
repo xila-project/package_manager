@@ -439,6 +439,9 @@ pub enum RegistryOperation<'a> {
         /// Package suite policy: ed25519, ed25519-or-hybrid or hybrid-required.
         #[arg(long)]
         package_policy: Option<&'a str>,
+        /// Directory of one to four tagged firmware public keys named `<identifier>.pub`.
+        #[arg(long)]
+        firmware_keys: Option<&'a str>,
     },
     /// Check a registry, then write it signed by the repository key into a
     /// new directory with signed entries and index, and the existing signed rotations.
@@ -884,11 +887,12 @@ pub fn execute(command_line: CommandLine<'_>) -> Result<()> {
                 version,
                 output,
                 package_policy,
+                firmware_keys,
             } => registry::root(
                 Path::new(root_seed),
                 root_id,
-                Path::new(repository_public_key),
-                repository_id,
+                (Path::new(repository_public_key), repository_id),
+                firmware_keys.map(Path::new),
                 version,
                 Path::new(output),
                 match package_policy.unwrap_or("ed25519-or-hybrid") {

@@ -2,6 +2,18 @@
 
 Trusted package and registry verification and installation planning for Xila
 
+## Firmware update verification
+
+The optional `firmware-update` Cargo feature adds
+`TrustedRoot::firmware_keys`. Use only the root of the official repository
+that `TrustedRoot::bootstrap` verified against the root key compiled into the
+firmware, never a root accepted on first use or the root of a third-party
+repository. An empty firmware role refuses all updates. Keys of a suite that
+manifest version 1 cannot use are skipped and counted
+(`FirmwareKeys::skipped`). Obtain a new verifier when the
+trusted root changes. With this feature off, package checks still enforce
+key separation but the firmware manifest verifier is absent.
+
 ## Design decisions
 
 - [0002. Use miniserde for JSON, with one owner for the canonical encodings](../../documentation/decisions/0002-miniserde-json-and-canonical-encodings.md)

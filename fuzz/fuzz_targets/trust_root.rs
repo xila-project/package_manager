@@ -15,7 +15,12 @@ fuzz_target!(|data: &[u8]| {
                 "root round-trip mismatch"
             );
         }
-        for key in root.root_keys.iter().chain(&root.repository_keys) {
+        for key in root
+            .root_keys
+            .iter()
+            .chain(&root.repository_keys)
+            .chain(&root.firmware_keys)
+        {
             if let Ok(bytes) = key.public_key_bytes() {
                 let _ = bytes.validate();
                 assert!(bytes.document(manifest::ROOT_DOMAIN, data).is_ok());

@@ -169,6 +169,7 @@ mod tests {
         let root = Root {
             schema: Some(ROOT_SCHEMA_URL.into()),
             format_version: TRUST_FORMAT_VERSION,
+            firmware_keys: vec![],
             version: 1,
             root_keys: vec![NamedKey {
                 id: "golden-root".into(),

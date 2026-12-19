@@ -307,6 +307,7 @@ The steps below do the same by hand, which is also how a root is rotated.
 # Offline, with the root key: name the online repository key (version must increase).
 xila-package key generate ./root.seed ./root.pub
 xila-package key generate ./repository.seed ./repository.pub
+# Add --firmware-keys ./firmware-public to delegate firmware signing.
 xila-package registry root ./root.seed root-2026 ./repository.pub repository-2026 1 ./registry/root.json
 
 # On publication, with the repository key: check, then sign into a new directory.

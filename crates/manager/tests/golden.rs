@@ -167,7 +167,7 @@ fn one_byte_change_breaks_the_chain() {
 fn domains_match_the_manifest_constants() {
     // The manager verifies with the manifest crate's domains; pin them here so
     // a change to a domain constant fails loudly instead of passing silently.
-    assert_eq!(ROOT_DOMAIN, b"XILA-REGISTRY-ROOT-V2\0");
+    assert_eq!(ROOT_DOMAIN, b"XILA-REGISTRY-ROOT-V3\0");
     assert_eq!(INDEX_DOMAIN, b"XILA-REGISTRY-INDEX-V3\0");
     assert_eq!(ENTRY_DOMAIN, b"XILA-REGISTRY-ENTRY-V5\0");
     assert_eq!(ROTATION_DOMAIN, b"XILA-PACKAGE-KEY-ROTATION-V2\0");

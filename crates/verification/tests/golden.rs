@@ -9,7 +9,7 @@
 
 use xila_package_verification::{Error, SuitePublicKey};
 
-const ROOT_DOMAIN: &[u8] = b"XILA-REGISTRY-ROOT-V2\0";
+const ROOT_DOMAIN: &[u8] = b"XILA-REGISTRY-ROOT-V3\0";
 const INDEX_DOMAIN: &[u8] = b"XILA-REGISTRY-INDEX-V3\0";
 const ENTRY_DOMAIN: &[u8] = b"XILA-REGISTRY-ENTRY-V5\0";
 const ROTATION_DOMAIN: &[u8] = b"XILA-PACKAGE-KEY-ROTATION-V2\0";

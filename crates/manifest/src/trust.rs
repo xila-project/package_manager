@@ -12,7 +12,7 @@ use crate::{
 pub const ROOT_SCHEMA_URL: &str = "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/registry-root.schema.json";
 pub const INDEX_SCHEMA_URL: &str = "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/registry-index.schema.json";
 /// Current experimental format version of `root.json`.
-pub const TRUST_FORMAT_VERSION: u32 = 2;
+pub const TRUST_FORMAT_VERSION: u32 = 3;
 pub const INDEX_FORMAT_VERSION: u32 = 3;
 
 /// Registry file names, relative to the registry root.
@@ -22,7 +22,7 @@ pub const INDEX_PATH: &str = "index.json";
 pub const SIGNATURE_SUFFIX: &str = ".sig";
 
 /// Domain separators: a signature for one document kind never verifies as another.
-pub const ROOT_DOMAIN: &[u8] = b"XILA-REGISTRY-ROOT-V2\0";
+pub const ROOT_DOMAIN: &[u8] = b"XILA-REGISTRY-ROOT-V3\0";
 pub const INDEX_DOMAIN: &[u8] = b"XILA-REGISTRY-INDEX-V3\0";
 pub const ENTRY_DOMAIN: &[u8] = b"XILA-REGISTRY-ENTRY-V5\0";
 
@@ -71,6 +71,19 @@ impl NamedKey {
     pub fn public_key_bytes(&self) -> Result<SuitePublicKey, Error> {
         decode_public_key(&self.public_key).ok_or(Error::InvalidRoot)
     }
+
+    /// The key, or `None` when this reader does not know its suite name.
+    ///
+    /// A key with a known suite and a bad payload is an error. Firmware keys
+    /// use this function: a reader skips a firmware key of an unknown suite
+    /// instead of refusing the whole root (workspace decision 0020).
+    pub fn known_public_key(&self) -> Result<Option<SuitePublicKey>, Error> {
+        let name = self.public_key.split_once(':').map_or("", |(name, _)| name);
+        if Suite::from_name(name).is_err() {
+            return Ok(None);
+        }
+        self.public_key_bytes().map(Some)
+    }
 }
 
 /// `root.json`: signed by a root key listed in the previously trusted root
@@ -89,6 +102,11 @@ pub struct Root {
     pub repository_keys: Vec<NamedKey>,
     pub repository_policy: SuitePolicy,
     pub package_policy: SuitePolicy,
+    /// Firmware manifest version 1 uses only tagged Ed25519 keys. A reader
+    /// skips a key of another or unknown suite, so that a new suite can be
+    /// delegated beside Ed25519. A list without a usable key disables firmware
+    /// updates.
+    pub firmware_keys: Vec<NamedKey>,
 }
 
 fn valid_keys(keys: &[NamedKey], policy: SuitePolicy) -> bool {
@@ -103,6 +121,31 @@ fn valid_keys(keys: &[NamedKey], policy: SuitePolicy) -> bool {
                         })
                 })
         })
+}
+
+/// Like [`valid_keys`], but a key of an unknown suite is allowed and not
+/// compared, and the list may be empty.
+fn valid_firmware_keys(keys: &[NamedKey]) -> Result<bool, Error> {
+    if keys.len() > MAX_ROLE_KEYS {
+        return Ok(false);
+    }
+    for (index, key) in keys.iter().enumerate() {
+        if !valid_key_identifier(&key.id)
+            || keys[..index]
+                .iter()
+                .any(|other| other.id == key.id || other.public_key == key.public_key)
+        {
+            return Ok(false);
+        }
+        if let Some(public_key) = key.known_public_key()? {
+            for other in &keys[..index] {
+                if other.known_public_key()? == Some(public_key) {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    Ok(true)
 }
 
 impl Root {
@@ -120,10 +163,21 @@ impl Root {
         if self.version == 0
             || !valid_keys(&self.root_keys, self.root_policy)
             || !valid_keys(&self.repository_keys, self.repository_policy)
+            || !valid_firmware_keys(&self.firmware_keys)?
         {
             return Err(Error::InvalidRoot);
         }
-        // The online repository key cannot also authorize a new root.
+        // A hybrid key shares a role if either component is reused.
+        for firmware in &self.firmware_keys {
+            let Some(firmware) = firmware.known_public_key()? else {
+                continue;
+            };
+            for other in self.root_keys.iter().chain(&self.repository_keys) {
+                if firmware.shares_component(&other.public_key_bytes()?) {
+                    return Err(Error::InvalidRoot);
+                }
+            }
+        }
         for root in &self.root_keys {
             let root = root.public_key_bytes()?;
             for repository in &self.repository_keys {
@@ -271,6 +325,7 @@ mod tests {
         Root {
             schema: Some(ROOT_SCHEMA_URL.into()),
             format_version: TRUST_FORMAT_VERSION,
+            firmware_keys: vec![],
             root_policy: crate::SuitePolicy::Ed25519,
             repository_policy: crate::SuitePolicy::Ed25519,
             package_policy: crate::SuitePolicy::Ed25519,
