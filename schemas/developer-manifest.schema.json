@@ -103,6 +103,22 @@
           "$ref": "#/$defs/metadata"
         }
       ]
+    },
+    "presentation": {
+      "description": "Optional catalog presentation, read only by xila-package presentation build. It is not copied into the package or its runtime manifest. Paths are relative to the source directory given to that command.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "readme": {
+          "description": "README in CommonMark and UTF-8, at most 32768 bytes. Relative links and images resolve against the README URL at the released commit.",
+          "$ref": "#/$defs/relativePath"
+        },
+        "icon": {
+          "description": "Shortcut descriptor whose icon_string and icon_color give the desk icon.",
+          "$ref": "#/$defs/relativePath"
+        }
+      }
     }
   },
   "$defs": {

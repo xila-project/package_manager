@@ -13,6 +13,7 @@ pub mod firmware;
 #[cfg(test)]
 mod golden;
 mod key;
+mod presentation;
 mod project;
 mod registry;
 mod remap;
@@ -337,6 +338,9 @@ pub enum Command<'a> {
     Firmware(firmware::FirmwareCommand<'a>),
     /// Generate or check registry entries for released, signed archives.
     Registry(RegistryCommand<'a>),
+    /// Build, check or inspect the presentation document (README and desk
+    /// icon) that catalogs show for a package version.
+    Presentation(PresentationCommand<'a>),
     /// Check which device targets can run a package target.
     Target(TargetCommand<'a>),
     /// Verify a signed archive against an externally trusted raw public key.
@@ -535,6 +539,42 @@ fn target_compatible(package: &str, device: &str) -> Result<()> {
     }
     println!("A package for {package} runs on {device}");
     Ok(())
+}
+
+#[derive(Debug, GetArgs)]
+pub struct PresentationCommand<'a> {
+    #[command(subcommand)]
+    command: PresentationOperation<'a>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PresentationOperation<'a> {
+    /// Write the presentation document named by the `presentation` section
+    /// of a developer manifest; never overwrites.
+    Build {
+        /// Developer manifest with a `presentation` section.
+        manifest: &'a str,
+        /// Directory that the README and icon paths are relative to.
+        source_directory: &'a str,
+        /// HTTPS URL of the source directory at the released commit, ending
+        /// with `/`, for example
+        /// `https://raw.githubusercontent.com/<owner>/<repository>/<commit>/<directory>/`.
+        base_url: &'a str,
+        /// New presentation document.
+        output: &'a str,
+    },
+    /// Check that a README file is the one that a presentation document pins.
+    Check {
+        /// Presentation document.
+        document: &'a str,
+        /// README file.
+        readme: &'a str,
+    },
+    /// Print the README URL, size, digest and the icon of a presentation document.
+    Inspect {
+        /// Presentation document.
+        document: &'a str,
+    },
 }
 
 #[derive(Debug, GetArgs)]
@@ -813,6 +853,25 @@ pub fn execute(command_line: CommandLine<'_>) -> Result<()> {
                 bundle::archive(Path::new(directory), Path::new(output))
             }
         },
+        Command::Presentation(PresentationCommand { command }) => match command {
+            PresentationOperation::Build {
+                manifest,
+                source_directory,
+                base_url,
+                output,
+            } => presentation::build(
+                Path::new(manifest),
+                Path::new(source_directory),
+                base_url,
+                Path::new(output),
+            ),
+            PresentationOperation::Check { document, readme } => {
+                presentation::check(Path::new(document), Path::new(readme))
+            }
+            PresentationOperation::Inspect { document } => {
+                presentation::inspect(Path::new(document))
+            }
+        },
         Command::Target(TargetCommand { command }) => match command {
             TargetOperation::Compatible { package, device } => target_compatible(package, device),
         },
@@ -1034,5 +1093,32 @@ mod tests {
         execute(CommandLine::from_args(arguments.into_iter()).unwrap()).unwrap();
         assert_eq!(fs::read(&public_key).unwrap().len(), 33);
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn executes_the_presentation_commands() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        fs::write(
+            root.join("xila-package.json"),
+            br#"{"format_version":3,"name":"dev.xila.calculator","version":"0.6.0","target":"wasm32-wasip1","xila_version":"0.1","capabilities":[],"metadata":null,"presentation":{"readme":"README.md"}}"#,
+        )
+        .unwrap();
+        fs::write(root.join("README.md"), b"# Calculator\n").unwrap();
+        let path = |name: &str| root.join(name).to_str().unwrap().to_string();
+        let (manifest, readme, output) = (
+            path("xila-package.json"),
+            path("README.md"),
+            path("presentation/0.6.0.json"),
+        );
+        let base = "https://raw.githubusercontent.com/xila-project/applications/0123456789abcdef0123456789abcdef01234567/";
+        let source = root.to_str().unwrap();
+        for arguments in [
+            vec!["presentation", "build", &manifest, source, base, &output],
+            vec!["presentation", "check", &output, &readme],
+            vec!["presentation", "inspect", &output],
+        ] {
+            execute(CommandLine::from_args(arguments.into_iter()).unwrap()).unwrap();
+        }
     }
 }

@@ -286,6 +286,50 @@ preserves the approved entries and rotations and checks that new versions use
 the current key. `--archives` takes the downloaded archives, named after their
 URLs. The command reads these files locally.
 
+### Presentation document (README and desk icon)
+
+Catalogs show a README and the desk icon of a package version from its
+presentation document
+([decision record 0027](../../documentation/decisions/0027-pin-the-package-readme-outside-the-device-path.md)).
+Devices never read it. Name the files in a `presentation` section of the
+developer manifest. Paths are relative to a source directory. The section
+names a README, an icon or both, and `build` refuses any other key:
+
+```json
+"presentation": {
+  "readme": "README.md",
+  "icon": "shortcuts/main.json"
+}
+```
+
+Build the document with the HTTPS URL of that source directory at the
+released commit, in the form
+`https://<host>/<owner>/<repository>/<commit>/<directory>/`. The commit is
+the full identifier and directly follows the repository. The URL has no dot
+segment, percent sign, query or fragment. Relative links and images in the
+README resolve against this URL. A catalog loads a README image only when the
+resolved URL starts with `https://<host>/<owner>/<repository>/<commit>/`, as a
+relative path below the README directory does, and refuses every other image.
+This guarantee holds for a host that serves files by commit at that path, such
+as `raw.githubusercontent.com`. `build` creates the directories of the output
+path:
+
+```sh
+xila-package presentation build packaging/calculator.json executables/calculator \
+  "https://raw.githubusercontent.com/xila-project/applications/$COMMIT/executables/calculator/" \
+  presentation.json
+xila-package presentation inspect presentation.json
+xila-package presentation check presentation.json executables/calculator/README.md
+```
+
+The README is CommonMark in UTF-8, at most 32 KiB. The icon is the
+`icon_string` (1 to 8 characters) and `icon_color` of the shortcut. A catalog
+verifies the README bytes, not the images that it links. It refuses an image
+outside the released commit, and an absolute link to another host or to a
+branch can change after the release. Commit images in the README directory or
+below it, and link them with relative paths that have no `..` and no leading
+`/`.
+
 ### 5. Sign the registry (registry maintainers)
 
 Devices pin a **root** key and trust nothing else; see
