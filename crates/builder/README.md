@@ -284,10 +284,11 @@ xila-package registry check ./registry --previous ./approved-registry --archives
 `check` validates the entries, the rotation histories and the presentation
 documents under `presentation/`. Each presentation document needs an entry for
 the same version. To add one, run `xila-package presentation build` (see
-above), check the README with `presentation check`, and commit the document
-at `presentation/<identifier with dots as slashes>/<version>.json`. With `--previous`, it
-preserves the approved entries and rotations and checks that new versions use
-the current key. `--archives` takes the downloaded archives, named after their
+[Presentation document](#presentation-document-readme-and-desk-icon) below),
+check the README with `presentation check`, and commit the document at
+`presentation/<identifier with dots as slashes>/<version>.json`. With
+`--previous`, it preserves the approved entries, rotations and presentation
+documents, and checks that new versions use the current key. `--archives` takes the downloaded archives, named after their
 URLs. The command reads these files locally.
 
 ### Presentation document (README and desk icon)
