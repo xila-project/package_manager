@@ -444,3 +444,15 @@ fn public_key_files_must_hold_64_lowercase_hexadecimal_digits() {
         );
     }
 }
+
+#[test]
+fn build_refuses_a_file_above_4096_bytes() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = directory.path().join("output");
+    let certificates = format!("{FIXTURES}/large-subject");
+    let error = run(["anchors", "build", &certificates, path(&output)].into_iter())
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("exceed the limit of 4096"), "{error}");
+    assert!(!output.exists());
+}
