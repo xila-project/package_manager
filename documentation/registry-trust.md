@@ -28,6 +28,7 @@ with directory separators. For example, the entry for
 | `index.json` | 3 | `XILA-REGISTRY-INDEX-V3\0` |
 | `packages/<identifier>/<version>.json` | 5 | `XILA-REGISTRY-ENTRY-V5\0` |
 | `rotations/<identifier>/<generation>.json` | 2 | `XILA-PACKAGE-KEY-ROTATION-V2\0` |
+| `presentation/<identifier>/<version>.json` | 1 | `XILA-REGISTRY-PRESENTATION-V1\0` |
 
 The exact bytes that each signature covers (domain, tagged public key,
 little-endian length, canonical JSON), the suite tags and the key roles are
@@ -47,9 +48,29 @@ authorizes the update. A package that uses the hybrid cannot rotate to a
 classical key. Keep the current authenticated root and its policies when
 you persist trust state across reboot.
 
+A presentation document (decision record 0027) pins the README of one
+package version by URL, size and SHA-256 and carries its desk icon. The
+repository key signs it. The index does not list it, because devices read the
+index and never need it. `registry check` requires a registry entry for the
+same identifier and version, and `--previous` keeps published documents
+immutable. `registry verify-signed` verifies the signature of each document
+and refuses a signature file without its document.
+
+`TrustedRoot::verify_presentation` (manager feature `presentation`) verifies
+the signature and that the document names the expected package and version,
+so a signed document of another version cannot replace it. It is for a
+catalog that holds the root key, such as a future on-device store. The
+website catalog does not verify the signature: it reads the document from the
+registry host over HTTPS, then checks only the README size and SHA-256
+(website decision record 0014, xila-project/website#306). Its trust in the
+pinned values therefore rests on TLS to the registry host. No catalog
+verifies the images that the README links.
+
 `registry sign` also writes an unsigned `catalog.json` summary (and
 `catalog/<page>.json` pages above 500 packages) for the website catalog.
-This catalog is not signed and is not trusted. Devices never read it.
+This catalog is not signed and is not trusted. Devices never read it. For the
+latest version of each package it names the presentation document and copies
+its icon.
 
 The [entry schema](../schemas/registry-entry.schema.json) defines
 `package_key` as a generation and a tagged canonical Base64 key. The entry also pins the archive URL, SHA-256 and

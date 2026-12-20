@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-20
 - Source: Recorded (https://github.com/xila-project/package_manager/issues/154)
-- Crates: manifest, builder
+- Crates: manifest, builder, manager
 - Review trigger: a catalog needs images that it can verify, the device package store needs more than the README and the icon, or third-party packages publish presentation documents.
 
 ## Context
@@ -30,7 +30,7 @@ The type lives in `xila-package-manifest` behind the `presentation` Cargo featur
 - RAM: 0 bytes for installation and update. The device never fetches the document. A store that decodes one holds at most 1024 bytes of JSON and its decoded strings.
 - Flash memory: 0 bytes with the feature off, and 0 bytes with the feature on but unused. A store that calls `decode_presentation` adds 1,954 bytes. Measured on 2026-12-20 with a static library probe for `thumbv7em-none-eabihf`, `opt-level = "s"`, fat LTO and one codegen unit, that calls `decode_registry_entry` and `IndexedManifest::decode`: 230,263 bytes on `origin/main`, on the branch and with the feature on; 232,217 bytes with `decode_presentation`.
 - CPU time: none on the installation path.
-- Security and stability: the repository key, which already decides which package key a device trusts, pins the README. A catalog checks its size and SHA-256 before it renders it. A catalog cannot verify images. It loads a README image only when the resolved URL starts with `https://<host>/<owner>/<repository>/<commit>/`, as a relative path below the README directory does, and refuses every other image. This guarantee holds for a host that serves files by commit at that path, such as `raw.githubusercontent.com`. An absolute link to another host or to a branch can change after the release. A release page or source host compromised at the moment of registry intake can submit another README. A maintainer reviews the first publication of each package.
+- Security and stability: the repository key, which already decides which package key a device trusts, pins the README. A catalog checks its size and SHA-256 before it renders it. A catalog that holds the root key also verifies the signature of the document with `TrustedRoot::verify_presentation`. The website catalog does not: it reads the document over HTTPS from the registry host (website decision record 0014, xila-project/website#306). A catalog cannot verify images. It loads a README image only when the resolved URL starts with `https://<host>/<owner>/<repository>/<commit>/`, as a relative path below the README directory does, and refuses every other image. This guarantee holds for a host that serves files by commit at that path, such as `raw.githubusercontent.com`. An absolute link to another host or to a branch can change after the release. A release page or source host compromised at the moment of registry intake can submit another README. A maintainer reviews the first publication of each package.
 - Maintainability: one small document kind with its own schema, domain and path. No release asset to publish: the README stays in the source repository.
 
 ## Alternatives that were rejected

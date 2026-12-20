@@ -15,6 +15,16 @@ manifest version 1 cannot use, are skipped and counted
 trusted root changes. With this feature off, package checks still enforce
 key separation but the firmware manifest verifier is absent.
 
+## Presentation documents
+
+The optional `presentation` Cargo feature adds
+`TrustedRoot::verify_presentation`. It verifies the repository signature of a
+presentation document (README pin and desk icon) and refuses a document of
+another package or version. Devices never read these documents to install or
+update a package, so firmware that has no package store leaves the feature
+off. With the feature off, the crate contains no presentation code. See
+[decision record 0027](../../documentation/decisions/0027-pin-the-package-readme-outside-the-device-path.md).
+
 ## Design decisions
 
 - [0002. Use miniserde for JSON, with one owner for the canonical encodings](../../documentation/decisions/0002-miniserde-json-and-canonical-encodings.md)

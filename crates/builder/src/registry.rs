@@ -23,6 +23,10 @@ use xila_package_manifest::{
     decode_registry_entry, decode_rotation, encode_index, encode_public_key, encode_registry_entry,
     encode_root, encode_rotation,
 };
+use xila_package_manifest::{
+    PRESENTATION_DOMAIN, Presentation, decode_presentation,
+    presentation::{MAX_PRESENTATION_BYTES, presentation_path},
+};
 use xila_package_verification::{MAX_SIGNATURE_BYTES, Suite, SuitePublicKey};
 
 use crate::{Result, invalid, manifest_error, package_verification_error};
@@ -328,6 +332,40 @@ fn registry_files(root: &Path, directory: &str) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
+/// A canonical presentation document at its own registry path
+/// (decision record 0027).
+struct PresentationFile {
+    relative: String,
+    bytes: Vec<u8>,
+    presentation: Presentation,
+}
+
+fn read_presentations(root: &Path) -> Result<Vec<PresentationFile>> {
+    let mut documents = Vec::new();
+    for path in registry_files(root, "presentation")? {
+        let bytes = read_bounded(&path, MAX_PRESENTATION_BYTES)?;
+        let presentation = decode_presentation(&bytes).map_err(|error| {
+            failure(
+                &path,
+                &manifest_error("invalid presentation document", error).to_string(),
+            )
+        })?;
+        let relative = relative_path(root, &path)?;
+        if relative != presentation_path(&presentation.name, &presentation.version) {
+            return Err(failure(
+                &path,
+                "presentation document is not at its own path",
+            ));
+        }
+        documents.push(PresentationFile {
+            relative: relative.into(),
+            bytes,
+            presentation,
+        });
+    }
+    Ok(documents)
+}
+
 fn reject_legacy_layout(root: &Path) -> Result<()> {
     for name in ["keys", "namespaces"] {
         let path = root.join(name);
@@ -381,13 +419,33 @@ pub fn check(root: &Path, archives: Option<&Path>, previous: Option<&Path>) -> R
         history.add_rotation(relative_path(root, path)?, RotationFile::read(path)?)?;
     }
     history.verify(None)?;
+    let presentations = read_presentations(root)?;
+    for document in &presentations {
+        let presentation = &document.presentation;
+        if !history
+            .packages
+            .get(&presentation.name)
+            .is_some_and(|package| {
+                package
+                    .entries
+                    .iter()
+                    .any(|entry| entry.version == presentation.version)
+            })
+        {
+            return Err(failure(
+                &root.join(&document.relative),
+                "presentation document has no registry entry",
+            ));
+        }
+    }
     if let Some(previous) = previous {
         check_publication(root, previous, &history)?;
     }
     println!(
-        "Checked {} package entries and {} key rotations",
+        "Checked {} package entries, {} key rotations and {} presentation documents",
         entries.len(),
-        rotations.len()
+        rotations.len(),
+        presentations.len()
     );
     Ok(())
 }
@@ -405,6 +463,7 @@ fn check_publication(root: &Path, previous: &Path, history: &RegistryHistory) ->
     for (directory, limit) in [
         ("packages", MAX_MANIFEST_BYTES),
         ("rotations", MAX_ROTATION_BYTES),
+        ("presentation", MAX_PRESENTATION_BYTES),
     ] {
         for old in registry_files(previous, directory)? {
             let relative = relative_path(previous, &old)?;
@@ -708,6 +767,19 @@ fn write_signed_site(
         }
     }
     files.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
+    // Presentation documents get a signature but no index line: devices read
+    // the index and never need them.
+    let mut catalog_presentations = Vec::new();
+    for document in read_presentations(registry)? {
+        let destination = output.join(&document.relative);
+        fs::create_dir_all(destination.parent().expect("listed files have a parent"))?;
+        write_new_file(&destination, &document.bytes)?;
+        write_new_file(
+            &signature_path(&destination),
+            &key.sign_document(PRESENTATION_DOMAIN, &document.bytes)?,
+        )?;
+        catalog_presentations.push((document.relative, document.presentation));
+    }
     let index = encode_index(&Index {
         schema: Some(INDEX_SCHEMA_URL.into()),
         format_version: INDEX_FORMAT_VERSION,
@@ -721,7 +793,7 @@ fn write_signed_site(
         &signature_path(&output.join(INDEX_PATH)),
         &key.sign_document(INDEX_DOMAIN, index.as_bytes())?,
     )?;
-    crate::catalog::write(output, version, &catalog_entries)?;
+    crate::catalog::write(output, version, &catalog_entries, &catalog_presentations)?;
     verify_signed(output, root_public_key, Some(version))
 }
 
@@ -1031,6 +1103,53 @@ pub fn verify_signed(site: &Path, root_public_key: &Path, now: Option<u64>) -> R
         }
     }
     history.verify(Some(&trusted))?;
+    let mut presentations = Vec::new();
+    let directory = site.join("presentation");
+    match fs::symlink_metadata(&directory) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(metadata) if metadata.is_dir() => collect_site(site, &directory, &mut presentations)?,
+        Ok(_) => return Err(failure(&directory, "expected a directory")),
+        Err(error) => return Err(error.into()),
+    }
+    // A signature file needs its document, as in packages/ and rotations/.
+    let (signatures, presentations): (Vec<_>, Vec<_>) = presentations
+        .into_iter()
+        .partition(|path| path.ends_with(SIGNATURE_SUFFIX));
+    for path in &signatures {
+        let document = path.strip_suffix(SIGNATURE_SUFFIX).unwrap_or(path);
+        if !presentations.iter().any(|relative| relative == document) {
+            return Err(invalid(&format!(
+                "{path}: signature without a presentation document"
+            ))
+            .into());
+        }
+    }
+    for relative in &presentations {
+        // The path names the package and version that the document must have.
+        let (name, version) = relative
+            .strip_prefix("presentation/")
+            .and_then(|path| path.strip_suffix(".json"))
+            .and_then(|path| path.rsplit_once('/'))
+            .map(|(name, version)| (name.replace('/', "."), version))
+            .ok_or_else(|| invalid(&format!("{relative}: not a presentation document path")))?;
+        let (bytes, signature) = read_signed(
+            relative,
+            MAX_PRESENTATION_BYTES,
+            trusted.repository_signature_limit(),
+        )?;
+        let presentation = trusted
+            .verify_presentation(&bytes, &signature, &name, version)
+            .map_err(|error| invalid(&format!("{relative}: {error}")))?;
+        let listed = trust::entry_path(&presentation.name, &presentation.version);
+        if *relative != presentation_path(&presentation.name, &presentation.version)
+            || index.file(&listed).is_none()
+        {
+            return Err(invalid(&format!(
+                "{relative}: presentation document has no listed entry at its path"
+            ))
+            .into());
+        }
+    }
     println!(
         "Verified signed registry: root v{} (root key {}), index v{} (expires {}), {} package entries and key rotations",
         trusted.version(),
@@ -1039,6 +1158,7 @@ pub fn verify_signed(site: &Path, root_public_key: &Path, now: Option<u64>) -> R
         index.expires,
         index.files.len(),
     );
+    println!("Verified {} presentation documents", presentations.len());
     Ok(())
 }
 
@@ -1210,6 +1330,31 @@ mod tests {
             .is_err()
         );
 
+        let presentation = registry.join("presentation/dev/xila/clock/0.1.0.json");
+        fs::create_dir_all(presentation.parent().unwrap()).unwrap();
+        let document = xila_package_manifest::encode_presentation(&Presentation {
+            schema: None,
+            format_version: xila_package_manifest::PRESENTATION_FORMAT_VERSION,
+            name: "dev.xila.clock".into(),
+            version: "0.2.0".into(),
+            readme: None,
+            icon: Some(xila_package_manifest::presentation::Icon {
+                text: "Cl".into(),
+                color: vec![1, 2, 3],
+            }),
+        })
+        .unwrap();
+        // A document for another version, at the wrong path, or without an
+        // entry is refused.
+        fs::write(&presentation, &document).unwrap();
+        assert!(check(&registry, None, None).is_err());
+        let other = registry.join("presentation/dev/xila/clock/0.2.0.json");
+        fs::rename(&presentation, &other).unwrap();
+        assert!(check(&registry, None, None).is_err());
+        fs::remove_file(&other).unwrap();
+        fs::write(&presentation, document.replace("0.2.0", "0.1.0")).unwrap();
+        check(&registry, None, None).unwrap();
+
         let site = temp.path().join("site");
         sign(
             &registry,
@@ -1220,6 +1365,14 @@ mod tests {
             30,
         )
         .unwrap();
+        let signed = site.join("presentation/dev/xila/clock/0.1.0.json");
+        assert!(signature_path(&signed).is_file());
+        assert!(
+            !fs::read_to_string(site.join(INDEX_PATH))
+                .unwrap()
+                .contains("presentation/"),
+            "devices read the index, so it does not list presentation documents"
+        );
         assert!(
             site.join("packages/dev/xila/clock/0.1.0.json.sig")
                 .is_file()
@@ -1243,6 +1396,11 @@ mod tests {
             catalog.packages[0].entry_path,
             "packages/dev/xila/clock/0.1.0.json"
         );
+        assert_eq!(
+            catalog.packages[0].presentation_path.as_deref(),
+            Some("presentation/dev/xila/clock/0.1.0.json")
+        );
+        assert_eq!(catalog.packages[0].icon.as_ref().unwrap().text, "Cl");
         assert!(!site.join("keys").exists());
         verify_signed(&site, &keys.root_public, Some(1_000)).unwrap();
         assert!(verify_signed(&site, &keys.root_public, Some(1_000 + 30 * 86_400)).is_err());
@@ -1264,6 +1422,63 @@ mod tests {
         assert!(verify_signed(&site, &keys.root_public, None).is_err());
         fs::remove_file(site.join("packages/dev/xila/clock/0.2.0.json")).unwrap();
         verify_signed(&site, &keys.root_public, None).unwrap();
+        let signature = fs::read(signature_path(&signed)).unwrap();
+        fs::write(signature_path(&signed), [0; 64]).unwrap();
+        assert!(verify_signed(&site, &keys.root_public, None).is_err());
+        fs::write(signature_path(&signed), &signature).unwrap();
+        let moved = site.join("presentation/dev/xila/clock/0.3.0.json");
+        fs::rename(&signed, &moved).unwrap();
+        fs::rename(signature_path(&signed), signature_path(&moved)).unwrap();
+        assert!(verify_signed(&site, &keys.root_public, None).is_err());
+        fs::rename(&moved, &signed).unwrap();
+        fs::rename(signature_path(&moved), signature_path(&signed)).unwrap();
+        verify_signed(&site, &keys.root_public, None).unwrap();
+        // A signature file without its document is refused.
+        fs::write(signature_path(&moved), &signature).unwrap();
+        assert!(verify_signed(&site, &keys.root_public, None).is_err());
+    }
+
+    #[test]
+    fn published_presentation_documents_are_immutable() {
+        fn copy(from: &Path, to: &Path) {
+            fs::create_dir_all(to).unwrap();
+            for item in fs::read_dir(from).unwrap() {
+                let item = item.unwrap();
+                let target = to.join(item.file_name());
+                if item.file_type().unwrap().is_dir() {
+                    copy(&item.path(), &target);
+                } else {
+                    fs::copy(item.path(), target).unwrap();
+                }
+            }
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let registry = temp.path().join("registry");
+        write_registry(&registry);
+        let presentation = registry.join("presentation/dev/xila/clock/0.1.0.json");
+        fs::create_dir_all(presentation.parent().unwrap()).unwrap();
+        let icon = |text: &str| {
+            xila_package_manifest::encode_presentation(&Presentation {
+                schema: None,
+                format_version: xila_package_manifest::PRESENTATION_FORMAT_VERSION,
+                name: "dev.xila.clock".into(),
+                version: "0.1.0".into(),
+                readme: None,
+                icon: Some(xila_package_manifest::presentation::Icon {
+                    text: text.into(),
+                    color: vec![1, 2, 3],
+                }),
+            })
+            .unwrap()
+        };
+        fs::write(&presentation, icon("Cl")).unwrap();
+        let previous = temp.path().join("previous");
+        copy(&registry, &previous);
+        check(&registry, None, Some(&previous)).unwrap();
+        fs::write(&presentation, icon("Ck")).unwrap();
+        assert!(check(&registry, None, Some(&previous)).is_err());
+        fs::remove_file(&presentation).unwrap();
+        assert!(check(&registry, None, Some(&previous)).is_err());
     }
 
     #[test]
