@@ -73,6 +73,7 @@ fn trust_chain_seed() -> Vec<u8> {
     let root = Root {
         schema: Some(ROOT_SCHEMA_URL.into()),
         format_version: TRUST_FORMAT_VERSION,
+        firmware_keys: vec![],
         root_policy: xila_package_manifest::SuitePolicy::Ed25519,
         repository_policy: xila_package_manifest::SuitePolicy::Ed25519,
         package_policy: xila_package_manifest::SuitePolicy::Ed25519,

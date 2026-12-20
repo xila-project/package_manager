@@ -78,10 +78,10 @@ for that role, and a policy can only be tightened, never relaxed.
 
 ## Signed objects
 
-### `root.json` (registry root, format version 2)
+### `root.json` (registry root, format version 3)
 
 - Exact bytes signed: the exact `root.json` file bytes.
-- Domain: `XILA-REGISTRY-ROOT-V2\0` (`ROOT_DOMAIN`,
+- Domain: `XILA-REGISTRY-ROOT-V3\0` (`ROOT_DOMAIN`,
   `crates/manifest/src/trust.rs`).
 - Stored signature: `root.json.sig` (`SIGNATURE_SUFFIX`).
 - Signed by: a root key. The first root is signed by a root key pinned on the

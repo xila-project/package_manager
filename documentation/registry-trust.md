@@ -4,7 +4,7 @@ Each package has its own signing key. The repository key authenticates
 a registry entry that pins the package key for one identifier and version.
 The package key authenticates the manifest. The manifest authenticates each
 file by SHA-256.
-Registry entries use format 5. The root uses format 2 and the index uses format 3.
+Registry entries use format 5. The root uses format 3 and the index uses format 3.
 
 ## Keys and files
 
@@ -12,6 +12,7 @@ Registry entries use format 5. The root uses format 2 and the index uses format 
 |---|---|---|
 | Root | `root.json` | Pinned on the device or listed in the previous trusted root |
 | Repository | `index.json` and registry entries | Listed in the trusted root |
+| Firmware | Firmware update manifests | Listed in `firmware_keys` in the trusted root |
 | Package | Package manifests and rotations to the next generation | Pinned in a signed registry entry on first installation, then recorded in the installed origin |
 
 Use separate keys for these roles. Each package identifier uses distinct keys,
@@ -23,7 +24,7 @@ with directory separators. For example, the entry for
 
 | File | Format version | Signature domain |
 |---|---|---|
-| `root.json` | 2 | `XILA-REGISTRY-ROOT-V2\0` |
+| `root.json` | 3 | `XILA-REGISTRY-ROOT-V3\0` |
 | `index.json` | 3 | `XILA-REGISTRY-INDEX-V3\0` |
 | `packages/<identifier>/<version>.json` | 5 | `XILA-REGISTRY-ENTRY-V5\0` |
 | `rotations/<identifier>/<generation>.json` | 2 | `XILA-PACKAGE-KEY-ROTATION-V2\0` |
@@ -56,6 +57,23 @@ size. The [rotation schema](../schemas/registry-rotation.schema.json) defines
 the identifier, next generation, previous key and new key. The first key is
 generation 1. Generations increase by one, up to 33. Each rotation document can
 contain up to 1024 bytes.
+
+## Firmware signing
+
+Root format 3 requires `firmware_keys`. An empty list authorizes no updates.
+To delegate firmware signing, give `xila-package registry root` the option
+`--firmware-keys <directory>`. Supply one to four public keys in files named
+`<identifier>.pub`. Use a dedicated directory and keep the private seeds
+offline. Only tagged Ed25519 keys can sign firmware manifest version 1, so
+the command refuses a key of another suite.
+
+To revoke a key, issue a higher root version without it. Replace the verifier
+when the new root is accepted. A firmware key cannot share a component with
+a pinned root, a current root or repository key, or a package key. Check
+the complete registry against the new root before publication.
+
+Format 3 replaces format 2. Sign the new document offline. Deploy readers
+for the new format and the signed root together.
 
 ## First publication
 

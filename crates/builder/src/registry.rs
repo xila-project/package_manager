@@ -527,19 +527,47 @@ fn now() -> Result<u64> {
 }
 
 /// Write `output` (`root.json`) and its signature: version `version`, signed by
-/// `root_seed`, naming that key as root key and `repository_public_key` as the
-/// repository key. Run offline; never overwrites.
+/// `root_seed`. Delegate registry signing to the supplied repository
+/// key and optionally authorize firmware keys. Run offline. Refuse existing files.
 pub fn root(
     root_seed: &Path,
     root_id: &str,
-    repository_public_key: &Path,
-    repository_id: &str,
+    repository: (&Path, &str),
+    firmware_keys: Option<&Path>,
     version: u64,
     output: &Path,
     package_policy: SuitePolicy,
 ) -> Result<()> {
     let root_key = crate::key::read_seed(root_seed)?;
+    let (repository_public_key, repository_id) = repository;
     let repository_key = read_public_key(repository_public_key)?;
+    let mut delegated = Vec::new();
+    if let Some(directory) = firmware_keys {
+        let files = sorted_entries(directory)?;
+        if files.is_empty() || files.len() > xila_package_manifest::trust::MAX_ROLE_KEYS {
+            return Err(invalid("expected one to four firmware public keys").into());
+        }
+        for file in files {
+            let id = file
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_suffix(".pub"))
+                .ok_or_else(|| invalid("expected <identifier>.pub for each firmware key"))?;
+            if !fs::symlink_metadata(&file)?.is_file() {
+                return Err(invalid("expected a regular firmware public key file").into());
+            }
+            // Firmware manifest version 1 uses only Ed25519 keys, and the
+            // root schema allows only them in `firmware_keys`.
+            let public_key = read_public_key(&file)?;
+            if public_key.suite() != Suite::Ed25519 {
+                return Err(invalid("expected an Ed25519 firmware public key").into());
+            }
+            delegated.push(NamedKey {
+                id: id.into(),
+                public_key: encode_public_key(&public_key),
+            });
+        }
+    }
     let policy = |key: &SuitePublicKey| match key.suite() {
         Suite::Ed25519 => Ok(SuitePolicy::Ed25519),
         Suite::Ed25519SlhDsaSha2_128s => Ok(SuitePolicy::HybridRequired),
@@ -560,10 +588,10 @@ pub fn root(
         }],
         repository_policy: policy(&repository_key)?,
         package_policy,
+        firmware_keys: delegated,
     };
-    let text = encode_root(&root).map_err(|_| {
-        invalid("invalid root (version 0, bad identifier, or one key in both roles)")
-    })?;
+    let text = encode_root(&root)
+        .map_err(|_| invalid("invalid root version, key identifier, suite or role separation"))?;
     let signature = root_key.sign_document(ROOT_DOMAIN, text.as_bytes())?;
     let signature_file = signature_path(output);
     if signature_file.exists() {
@@ -903,8 +931,8 @@ fn create_registry(
     root(
         &root_seed,
         root_id,
-        &repository_public,
-        repository_id,
+        (&repository_public, repository_id),
+        None,
         1,
         &root_json,
         SuitePolicy::Ed25519OrHybrid,
@@ -1079,6 +1107,80 @@ mod tests {
     }
 
     #[test]
+    fn root_delegates_only_regular_firmware_public_key_files() {
+        let keys = new_keys();
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("root.json");
+        let directory = temp.path().join("firmware");
+        fs::create_dir(&directory).unwrap();
+        let delegate = || {
+            root(
+                &keys.root_seed,
+                "root",
+                (&keys.repository_public, "online"),
+                Some(&directory),
+                2,
+                &output,
+                SuitePolicy::Ed25519OrHybrid,
+            )
+        };
+        assert!(delegate().is_err());
+        let release = directory.join("release.pub");
+        fs::copy(&keys.repository_public, &release).unwrap();
+        assert!(delegate().is_err());
+        fs::remove_file(&release).unwrap();
+        fs::create_dir(&release).unwrap();
+        assert!(delegate().is_err());
+        fs::remove_dir(&release).unwrap();
+        let other = new_keys();
+        let invalid = directory.join("release.bin");
+        fs::copy(&other.repository_public, &invalid).unwrap();
+        assert!(delegate().is_err());
+        fs::rename(invalid, release).unwrap();
+        delegate().unwrap();
+        let trusted = TrustedRoot::bootstrap(
+            &fs::read(&output).unwrap(),
+            &fs::read(signature_path(&output)).unwrap(),
+            &[read_public_key(&keys.root_public).unwrap()],
+            2,
+            PolicyFloor::default(),
+        )
+        .unwrap();
+        assert_eq!(trusted.root().firmware_keys.len(), 1);
+        assert_eq!(trusted.root().firmware_keys[0].id, "release");
+        assert_eq!(
+            trusted.root().firmware_keys[0].public_key_bytes().unwrap(),
+            read_public_key(&other.repository_public).unwrap()
+        );
+    }
+
+    #[test]
+    fn root_refuses_a_firmware_key_that_is_not_ed25519() {
+        let keys = new_keys();
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("root.json");
+        let directory = temp.path().join("firmware");
+        fs::create_dir(&directory).unwrap();
+        let release = directory.join("release.pub");
+        for suite in [Suite::SlhDsaSha2_128s, Suite::Ed25519SlhDsaSha2_128s] {
+            crate::key::generate(&temp.path().join("release.seed"), &release, suite).unwrap();
+            let result = root(
+                &keys.root_seed,
+                "root",
+                (&keys.repository_public, "online"),
+                Some(&directory),
+                2,
+                &output,
+                SuitePolicy::Ed25519OrHybrid,
+            );
+            assert!(result.is_err(), "{suite:?}");
+            assert!(!output.exists());
+            fs::remove_file(temp.path().join("release.seed")).unwrap();
+            fs::remove_file(&release).unwrap();
+        }
+    }
+
+    #[test]
     fn signs_and_verifies_a_registry_and_rejects_tampering() {
         let keys = new_keys();
         let temp = tempfile::tempdir().unwrap();
@@ -1087,8 +1189,8 @@ mod tests {
         root(
             &keys.root_seed,
             "root-test",
-            &keys.repository_public,
-            "repository-test",
+            (&keys.repository_public, "repository-test"),
+            None,
             1,
             &registry.join(ROOT_PATH),
             SuitePolicy::Ed25519OrHybrid,
@@ -1099,8 +1201,8 @@ mod tests {
             root(
                 &keys.root_seed,
                 "root-test",
-                &keys.repository_public,
-                "repository-test",
+                (&keys.repository_public, "repository-test"),
+                None,
                 2,
                 &registry.join(ROOT_PATH),
                 SuitePolicy::Ed25519OrHybrid,
@@ -1174,8 +1276,8 @@ mod tests {
         root(
             &keys.root_seed,
             "root-test",
-            &keys.repository_public,
-            "repository-test",
+            (&keys.repository_public, "repository-test"),
+            None,
             1,
             &registry.join(ROOT_PATH),
             SuitePolicy::Ed25519OrHybrid,
@@ -1204,8 +1306,8 @@ mod tests {
             root(
                 &keys.root_seed,
                 "root-test",
-                &keys.root_public,
-                "repository-test",
+                (&keys.root_public, "repository-test"),
+                None,
                 1,
                 &temp.path().join("other-root.json"),
                 SuitePolicy::Ed25519OrHybrid,
@@ -1223,8 +1325,8 @@ mod tests {
         root(
             &keys.root_seed,
             "root-test",
-            &keys.repository_public,
-            "repository-test",
+            (&keys.repository_public, "repository-test"),
+            None,
             1,
             &registry.join(ROOT_PATH),
             SuitePolicy::Ed25519OrHybrid,
@@ -1260,8 +1362,8 @@ mod tests {
         root(
             &keys.root_seed,
             "root-test",
-            &keys.repository_public,
-            "repository-test",
+            (&keys.repository_public, "repository-test"),
+            None,
             1,
             &registry.join(ROOT_PATH),
             SuitePolicy::Ed25519OrHybrid,

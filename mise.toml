@@ -29,7 +29,11 @@ run = "cargo clippy --workspace --all-targets --all-features --locked -- -D warn
 
 [tasks."test"]
 description = "Run all workspace tests"
-run = "cargo test --workspace --all-features --locked"
+run = [
+  "cargo test --workspace --all-features --locked",
+  # A build without slh-dsa-sha2-128s, as on a device.
+  "cargo test --locked -p xila-package-manager --features firmware-update",
+]
 
 [tasks."build"]
 description = "Build the workspace"

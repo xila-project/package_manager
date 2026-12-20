@@ -41,6 +41,9 @@ class RegistryTrustSchemaTests(unittest.TestCase):
     def test_rejects_invalid_roots(self):
         for change in [
             lambda r: r.update(version=0),
+            lambda r: r.pop("firmware_keys"),
+            lambda r: r.update(firmware_keys=r["root_keys"] * 5),
+            lambda r: r.update(firmware_keys=[{"id": "bad", "public_key": "AAAA"}]),
             lambda r: r.update(root_keys=[]),
             lambda r: r["repository_keys"][0].update(public_key="AAAA"),
             lambda r: r["root_keys"][0].update(id="Root"),

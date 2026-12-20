@@ -1525,6 +1525,7 @@ mod tests {
             let root = encode_root(&Root {
                 schema: Some(ROOT_SCHEMA_URL.into()),
                 format_version: xila_package_manifest::TRUST_FORMAT_VERSION,
+                firmware_keys: vec![],
                 root_policy: xila_package_manifest::SuitePolicy::Ed25519,
                 repository_policy: xila_package_manifest::SuitePolicy::Ed25519,
                 package_policy: xila_package_manifest::SuitePolicy::Ed25519,
