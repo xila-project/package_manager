@@ -54,8 +54,8 @@
             "url": {
               "type": "string",
               "maxLength": 256,
-              "description": "HTTPS URL of the file at the released revision: https://<host>/<owner>/<repository>/<commit>/<path>. The commit is the full identifier (40 or 64 lowercase hexadecimal digits) and directly follows the repository. Lowercase host without a port. No query, fragment, percent-encoding, backslash, whitespace, empty segment or dot segment.",
-              "pattern": "^https://[a-z0-9.-]+/(?!\\.\\.?(?:/|$))[A-Za-z0-9._~!$&'()*+,;=:@-]+/(?!\\.\\.?(?:/|$))[A-Za-z0-9._~!$&'()*+,;=:@-]+/(?:[0-9a-f]{40}|[0-9a-f]{64})(?:/(?!\\.\\.?(?:/|$))[A-Za-z0-9._~!$&'()*+,;=:@-]+)+$"
+              "description": "HTTPS URL of the file at the released revision: https://<host>/<owner>/<repository>/<commit>/<path>. The commit is the full identifier (40 lowercase hexadecimal digits) and directly follows the repository. Lowercase host without a port. No query, fragment, percent-encoding, backslash, whitespace, empty segment or dot segment.",
+              "pattern": "^https://[a-z0-9.-]+/(?!\\.\\.?(?:/|$))[A-Za-z0-9._~!$&'()*+,;=:@-]+/(?!\\.\\.?(?:/|$))[A-Za-z0-9._~!$&'()*+,;=:@-]+/[0-9a-f]{40}(?:/(?!\\.\\.?(?:/|$))[A-Za-z0-9._~!$&'()*+,;=:@-]+)+$"
             },
             "size": {
               "type": "integer",

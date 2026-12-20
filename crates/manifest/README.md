@@ -66,16 +66,20 @@ presentation code. `decode_presentation` adds about 2 KB of flash memory on
 | Field | Limit |
 |---|---|
 | Canonical document | 1024 bytes |
-| `readme.url` | `https://<host>/<owner>/<repository>/<commit>/<path>`, at most 256 bytes. The commit is the full identifier (40 or 64 lowercase hexadecimal digits) and directly follows the repository. Lowercase host without a port. No query, fragment, percent-encoding, backslash, whitespace, empty segment or dot segment |
+| `readme.url` | `https://<host>/<owner>/<repository>/<commit>/<path>`, at most 256 bytes. The commit is the full identifier (40 lowercase hexadecimal digits) and directly follows the repository. A 64-digit segment can be a branch name on GitHub, so it is refused. Lowercase host without a port. No query, fragment, percent-encoding, backslash, whitespace, empty segment or dot segment |
 | `readme.size` | 1 to 32768 bytes of CommonMark in UTF-8 |
 | `readme.sha256` | lowercase hexadecimal SHA-256 |
 | `icon.text` | 1 to 8 characters, not blank, no control characters |
 | `icon.color` | 3 bytes: red, green, blue |
 
-Relative links and images in the README resolve against `readme.url`, so they
-name files of the released revision. A catalog verifies the README bytes. It
-cannot verify images: an absolute link to another host or to a branch can
-change after the release.
+Relative links and images in the README resolve against `readme.url`. A
+relative path below the README directory names a file of the released
+revision. A reference with `..` or a leading `/` can leave the revision, for
+example `../main/a.png`. A catalog therefore loads a README image only when
+the resolved URL starts with `https://<host>/<owner>/<repository>/<commit>/`.
+This also assumes that the host serves files by commit at that path, as
+`raw.githubusercontent.com` does. A catalog verifies the README bytes, not the
+images.
 
 ## Example
 

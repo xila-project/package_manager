@@ -5,9 +5,11 @@
 //! package. The registry signs each document with the repository key under
 //! [`PRESENTATION_DOMAIN`] and publishes it beside the entries, but not in the
 //! index. The document pins the README by size and SHA-256. The README stays
-//! in the source repository at the released revision: its URL names the
-//! revision, so the relative links and images in the README resolve to files
-//! of that revision. See decision record 0027.
+//! in the source repository at the released revision, and its URL names the
+//! revision. A relative path below the README directory resolves to a file
+//! of that revision. A reference with `..` or a leading `/` can leave it, so
+//! catalogs load only images below `https://<host>/<owner>/<repository>/<commit>/`.
+//! See decision record 0027.
 
 use alloc::{format, string::String, vec::Vec};
 use miniserde::{Deserialize, Serialize};
@@ -64,10 +66,12 @@ pub struct Presentation {
     pub icon: Option<Icon>,
 }
 
-/// Whether `segment` is a full Git commit identifier: 40 (SHA-1) or 64
-/// (SHA-256) lowercase hexadecimal digits.
+/// Whether `segment` is a full Git commit identifier: 40 lowercase
+/// hexadecimal digits. GitHub refuses branch and tag names of 40 hexadecimal
+/// digits, but not of 64, so a 64-digit segment can name a branch. SHA-256
+/// commits can come later with a host that needs them.
 fn is_revision(segment: &str) -> bool {
-    matches!(segment.len(), 40 | 64)
+    segment.len() == 40
         && segment
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
@@ -106,11 +110,12 @@ fn is_pinned(url: &str, minimum: usize) -> bool {
 
 /// Whether `url` names a file of one Git revision and resolves to the same
 /// file for every client: `https://<host>/<owner>/<repository>/<commit>/<path>`,
-/// the form of `raw.githubusercontent.com`. The commit is the full identifier
-/// and directly follows the repository. The URL has at most 256 bytes, a
-/// lowercase host, no port, query, fragment, percent-encoding, backslash,
-/// whitespace, empty segment or dot segment. Relative links in the README
-/// then resolve inside the same revision.
+/// the form of `raw.githubusercontent.com`. The commit is the full 40-digit
+/// identifier and directly follows the repository. The URL has at most 256
+/// bytes, a lowercase host, no port, query, fragment, percent-encoding,
+/// backslash, whitespace, empty segment or dot segment. The URL alone cannot
+/// prove that the host serves files by commit at this path: that is an
+/// assumption about the host.
 pub fn is_pinned_url(url: &str) -> bool {
     is_pinned(url, 4)
 }
@@ -237,13 +242,18 @@ mod tests {
     }
 
     #[test]
-    fn accepts_sha256_revisions() {
+    fn refuses_64_digit_revisions() {
+        // GitHub allows a branch or a tag with a 64-digit name.
         let mut value = presentation();
         value.readme.as_mut().unwrap().url = format!(
-            "https://git.example/owner/applications/{}/README.md",
+            "https://raw.githubusercontent.com/o/r/{}/README.md",
             "f".repeat(64)
         );
-        assert_eq!(value.validate(), Ok(()));
+        assert_eq!(value.validate(), Err(Error::InvalidPresentation));
+        assert!(!is_pinned_base_url(&format!(
+            "https://raw.githubusercontent.com/o/r/{}/",
+            "f".repeat(64)
+        )));
     }
 
     #[test]

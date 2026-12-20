@@ -27,8 +27,8 @@ class PackagePresentationSchemaTests(unittest.TestCase):
         VALIDATOR.validate(empty)
 
         sha256_revision = copy.deepcopy(PRESENTATION)
-        sha256_revision["readme"]["url"] = f"https://git.example/owner/applications/{'f' * 64}/README.md"
-        VALIDATOR.validate(sha256_revision)
+        sha256_revision["readme"]["url"] = f"https://raw.githubusercontent.com/o/r/{'f' * 64}/README.md"
+        self.assertFalse(VALIDATOR.is_valid(sha256_revision))
 
     def test_rejects_documents_outside_the_limits(self):
         invalid_cases = [
