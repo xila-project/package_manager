@@ -25,6 +25,23 @@ VALID_SOURCE = {
 
 
 class DeveloperManifestSchemaTests(unittest.TestCase):
+    def test_presentation_section_is_optional_and_closed(self):
+        source = copy.deepcopy(VALID_SOURCE)
+        source["presentation"] = {"readme": "README.md", "icon": "shortcuts/main.json"}
+        VALIDATOR.validate(source)
+        source["presentation"] = {}
+        VALIDATOR.validate(source)
+        for presentation in (
+            {"readme": "../README.md"},
+            {"readme": ""},
+            {"screenshots": []},
+            None,
+        ):
+            broken = copy.deepcopy(VALID_SOURCE)
+            broken["presentation"] = presentation
+            with self.subTest(presentation=presentation):
+                self.assertFalse(VALIDATOR.is_valid(broken))
+
     def test_metadata_is_optional_and_validated(self):
         with_metadata = copy.deepcopy(VALID_SOURCE)
         with_metadata["metadata"] = {

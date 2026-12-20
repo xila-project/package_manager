@@ -286,6 +286,40 @@ preserves the approved entries and rotations and checks that new versions use
 the current key. `--archives` takes the downloaded archives, named after their
 URLs. The command reads these files locally.
 
+### Presentation document (README and desk icon)
+
+Catalogs show a README and the desk icon of a package version from its
+presentation document
+([decision record 0027](../../documentation/decisions/0027-pin-the-package-readme-outside-the-device-path.md)).
+Devices never read it. Name the files in a `presentation` section of the
+developer manifest. Paths are relative to a source directory:
+
+```json
+"presentation": {
+  "readme": "README.md",
+  "icon": "shortcuts/main.json"
+}
+```
+
+Build the document with the HTTPS URL of that source directory at the
+released commit. The URL must end with `/` and contain the full commit
+identifier, so that relative links and images in the README resolve to files
+that cannot change after the release:
+
+```sh
+xila-package presentation build packaging/calculator.json executables/calculator \
+  "https://raw.githubusercontent.com/xila-project/applications/$COMMIT/executables/calculator/" \
+  presentation.json
+xila-package presentation inspect presentation.json
+xila-package presentation check presentation.json executables/calculator/README.md
+```
+
+The README is CommonMark in UTF-8, at most 32 KiB. The icon is the
+`icon_string` (1 to 8 characters) and `icon_color` of the shortcut. A catalog
+verifies the README bytes, not the images that it links: an absolute link to
+another host or to a branch can change after the release. Commit images next
+to the README and link them with relative paths.
+
 ### 5. Sign the registry (registry maintainers)
 
 Devices pin a **root** key and trust nothing else; see

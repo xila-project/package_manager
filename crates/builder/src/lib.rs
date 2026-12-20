@@ -13,6 +13,7 @@ pub mod firmware;
 #[cfg(test)]
 mod golden;
 mod key;
+mod presentation;
 mod project;
 mod registry;
 mod remap;
@@ -337,6 +338,9 @@ pub enum Command<'a> {
     Firmware(firmware::FirmwareCommand<'a>),
     /// Generate or check registry entries for released, signed archives.
     Registry(RegistryCommand<'a>),
+    /// Build, check or inspect the presentation document (README and desk
+    /// icon) that catalogs show for a package version.
+    Presentation(PresentationCommand<'a>),
     /// Check which device targets can run a package target.
     Target(TargetCommand<'a>),
     /// Verify a signed archive against an externally trusted raw public key.
@@ -535,6 +539,42 @@ fn target_compatible(package: &str, device: &str) -> Result<()> {
     }
     println!("A package for {package} runs on {device}");
     Ok(())
+}
+
+#[derive(Debug, GetArgs)]
+pub struct PresentationCommand<'a> {
+    #[command(subcommand)]
+    command: PresentationOperation<'a>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PresentationOperation<'a> {
+    /// Write the presentation document named by the `presentation` section
+    /// of a developer manifest; never overwrites.
+    Build {
+        /// Developer manifest with a `presentation` section.
+        manifest: &'a str,
+        /// Directory that the README and icon paths are relative to.
+        source_directory: &'a str,
+        /// HTTPS URL of the source directory at the released commit, ending
+        /// with `/`, for example
+        /// `https://raw.githubusercontent.com/<owner>/<repository>/<commit>/<directory>/`.
+        base_url: &'a str,
+        /// New presentation document.
+        output: &'a str,
+    },
+    /// Check that a README file is the one that a presentation document pins.
+    Check {
+        /// Presentation document.
+        document: &'a str,
+        /// README file.
+        readme: &'a str,
+    },
+    /// Print the README URL, size, digest and the icon of a presentation document.
+    Inspect {
+        /// Presentation document.
+        document: &'a str,
+    },
 }
 
 #[derive(Debug, GetArgs)]
@@ -811,6 +851,25 @@ pub fn execute(command_line: CommandLine<'_>) -> Result<()> {
             }
             BundleOperation::Archive { directory, output } => {
                 bundle::archive(Path::new(directory), Path::new(output))
+            }
+        },
+        Command::Presentation(PresentationCommand { command }) => match command {
+            PresentationOperation::Build {
+                manifest,
+                source_directory,
+                base_url,
+                output,
+            } => presentation::build(
+                Path::new(manifest),
+                Path::new(source_directory),
+                base_url,
+                Path::new(output),
+            ),
+            PresentationOperation::Check { document, readme } => {
+                presentation::check(Path::new(document), Path::new(readme))
+            }
+            PresentationOperation::Inspect { document } => {
+                presentation::inspect(Path::new(document))
             }
         },
         Command::Target(TargetCommand { command }) => match command {
