@@ -17,7 +17,7 @@ use xila_package_manifest::{
     MAX_SHORTCUT_BYTES, Presentation, decode_developer, decode_presentation, encode_presentation,
     presentation::{
         Icon, MAX_PRESENTATION_BYTES, MAX_README_BYTES, PRESENTATION_FORMAT_VERSION,
-        PRESENTATION_SCHEMA_URL, Readme, is_pinned_base_url,
+        PRESENTATION_SCHEMA_URL, Readme, is_pinned_base_url, is_pinned_url,
     },
 };
 
@@ -93,9 +93,9 @@ fn read_icon(path: &Path) -> Result<Icon> {
 /// (see [`is_pinned_base_url`]).
 pub fn build(manifest: &Path, source: &Path, base_url: &str, output: &Path) -> Result<()> {
     if !is_pinned_base_url(base_url) {
-        return Err(invalid(
-            "the base URL must be https://<host>/<owner>/<repository>/<commit>/<directory>/ with the full commit identifier of the release",
-        )
+        return Err(invalid(&format!(
+            "base URL {base_url}: expected https://<host>/<owner>/<repository>/<commit>/<directory>/ with a lowercase host, the 40-digit commit identifier of the release, literal ASCII path segments and at most 256 bytes"
+        ))
         .into());
     }
     let bytes = read_bounded(manifest, MAX_DEVELOPER_MANIFEST_BYTES)?;
@@ -107,12 +107,15 @@ pub fn build(manifest: &Path, source: &Path, base_url: &str, output: &Path) -> R
 
     let readme = match &readme_path {
         Some(path) => {
+            let url = format!("{base_url}{path}");
+            if !is_pinned_url(&url) {
+                return Err(invalid(&format!(
+                    "README URL {url}: the README path {path} must use literal ASCII segments without spaces, `.` or `..`, and the URL must have at most 256 bytes"
+                ))
+                .into());
+            }
             let (size, sha256) = readme_digest(&safe_file(source, path)?)?;
-            Some(Readme {
-                url: format!("{base_url}{path}"),
-                size,
-                sha256,
-            })
+            Some(Readme { url, size, sha256 })
         }
         None => None,
     };
@@ -244,12 +247,25 @@ mod tests {
             &format!("{commit}/%2e%2e/main/"),
             &format!("{commit}/%2E%2E/main/"),
         ] {
-            assert!(
-                build(&manifest, source.path(), base, &output).is_err(),
-                "{base}"
-            );
+            let error = build(&manifest, source.path(), base, &output)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(base), "{error}");
         }
         let text = fs::read_to_string(&manifest).unwrap();
+        fs::write(source.path().join("Read me.md"), b"# Calculator\n").unwrap();
+        fs::write(
+            &manifest,
+            text.replace(r#""readme":"README.md""#, r#""readme":"Read me.md""#),
+        )
+        .unwrap();
+        let error = build(&manifest, source.path(), BASE, &output)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("Read me.md") && error.contains("literal ASCII"),
+            "{error}"
+        );
         for (from, to) in [
             ("README.md", "../README.md"),
             ("shortcuts/main.json", "README.md"),
