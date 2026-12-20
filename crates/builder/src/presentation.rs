@@ -7,14 +7,17 @@
 //! the base URL of the source directory at the released revision, followed by
 //! the README path.
 
-use std::path::Path;
+use std::{fs, path::Path};
 
-use miniserde::{Deserialize, json};
+use miniserde::{
+    Deserialize,
+    json::{self, Value},
+};
 use xila_package_manifest::{
     MAX_SHORTCUT_BYTES, Presentation, decode_developer, decode_presentation, encode_presentation,
     presentation::{
         Icon, MAX_PRESENTATION_BYTES, MAX_README_BYTES, PRESENTATION_FORMAT_VERSION,
-        PRESENTATION_SCHEMA_URL, Readme, names_revision,
+        PRESENTATION_SCHEMA_URL, Readme, is_pinned_base_url,
     },
 };
 
@@ -28,17 +31,36 @@ use crate::{
 /// Largest developer manifest that `build` reads.
 const MAX_DEVELOPER_MANIFEST_BYTES: usize = 64 * 1024;
 
-/// Host-only `presentation` section of the developer manifest. Paths are
-/// relative to the source directory given to `build`.
-#[derive(Deserialize)]
-struct PresentationSource {
-    readme: Option<String>,
-    icon: Option<String>,
-}
-
+/// The developer manifest, as far as `build` reads it beyond
+/// [`decode_developer`].
 #[derive(Deserialize)]
 struct DeveloperPresentation {
-    presentation: Option<PresentationSource>,
+    presentation: Option<Value>,
+}
+
+/// Read the host-only `presentation` section of the developer manifest: the
+/// paths of the README and of the icon shortcut, relative to the source
+/// directory. An unknown key is refused. A misspelled key would otherwise
+/// give a document without a README, and a published document never changes.
+fn read_section(section: Option<Value>) -> Result<(Option<String>, Option<String>)> {
+    let Some(Value::Object(object)) = section else {
+        return Err(invalid("the developer manifest has no presentation section").into());
+    };
+    let (mut readme, mut icon) = (None, None);
+    for (key, value) in object {
+        let Value::String(path) = value else {
+            return Err(invalid(&format!("presentation.{key} must be a path")).into());
+        };
+        match key.as_str() {
+            "readme" => readme = Some(path),
+            "icon" => icon = Some(path),
+            _ => return Err(invalid(&format!("unknown key presentation.{key}")).into()),
+        }
+    }
+    if readme.is_none() && icon.is_none() {
+        return Err(invalid("the presentation section names no README and no icon").into());
+    }
+    Ok((readme, icon))
 }
 
 fn readme_digest(path: &Path) -> Result<(u64, String)> {
@@ -63,14 +85,16 @@ fn read_icon(path: &Path) -> Result<Icon> {
     })
 }
 
-/// Write the presentation document of `manifest` to the new file `output`.
+/// Write the presentation document of `manifest` to the new file `output`,
+/// and create its parent directories.
 ///
 /// `base_url` is the HTTPS URL of `source` at the released revision and ends
-/// with `/`. One of its path segments is the full commit identifier.
+/// with `/`: `https://<host>/<owner>/<repository>/<commit>/<directory>/`
+/// (see [`is_pinned_base_url`]).
 pub fn build(manifest: &Path, source: &Path, base_url: &str, output: &Path) -> Result<()> {
-    if !base_url.ends_with('/') || !names_revision(base_url) {
+    if !is_pinned_base_url(base_url) {
         return Err(invalid(
-            "the base URL must end with / and name the full commit identifier of the release",
+            "the base URL must be https://<host>/<owner>/<repository>/<commit>/<directory>/ with the full commit identifier of the release",
         )
         .into());
     }
@@ -79,11 +103,9 @@ pub fn build(manifest: &Path, source: &Path, base_url: &str, output: &Path) -> R
         .map_err(|error| manifest_error("invalid developer manifest", error))?;
     let section: DeveloperPresentation = json::from_str(std::str::from_utf8(&bytes)?)
         .map_err(|_| invalid("invalid presentation section"))?;
-    let section = section
-        .presentation
-        .ok_or_else(|| invalid("the developer manifest has no presentation section"))?;
+    let (readme_path, icon_path) = read_section(section.presentation)?;
 
-    let readme = match &section.readme {
+    let readme = match &readme_path {
         Some(path) => {
             let (size, sha256) = readme_digest(&safe_file(source, path)?)?;
             Some(Readme {
@@ -94,7 +116,7 @@ pub fn build(manifest: &Path, source: &Path, base_url: &str, output: &Path) -> R
         }
         None => None,
     };
-    let icon = match &section.icon {
+    let icon = match &icon_path {
         Some(path) => Some(read_icon(&safe_file(source, path)?)?),
         None => None,
     };
@@ -108,7 +130,14 @@ pub fn build(manifest: &Path, source: &Path, base_url: &str, output: &Path) -> R
     };
     let document = encode_presentation(&presentation)
         .map_err(|error| manifest_error("invalid presentation", error))?;
+    if let Some(parent) = output
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        fs::create_dir_all(parent)?;
+    }
     write_new_file(output, document.as_bytes())
+        .map_err(|error| invalid(&format!("{}: {error}", output.display())).into())
 }
 
 pub(crate) fn read_document(document: &Path) -> Result<Presentation> {
@@ -148,7 +177,6 @@ pub fn inspect(document: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
 
     const BASE: &str = "https://raw.githubusercontent.com/xila-project/applications/0123456789abcdef0123456789abcdef01234567/executables/calculator/";
 
@@ -208,9 +236,13 @@ mod tests {
         let source = source();
         let manifest = source.path().join("xila-package.json");
         let output = source.path().join("presentation.json");
+        let commit = "https://raw.githubusercontent.com/xila-project/applications/0123456789abcdef0123456789abcdef01234567";
         for base in [
             "https://raw.githubusercontent.com/xila-project/applications/main/",
             &BASE[..BASE.len() - 1],
+            &format!("{commit}/../main/"),
+            &format!("{commit}/%2e%2e/main/"),
+            &format!("{commit}/%2E%2E/main/"),
         ] {
             assert!(
                 build(&manifest, source.path(), base, &output).is_err(),
@@ -222,6 +254,12 @@ mod tests {
             ("README.md", "../README.md"),
             ("shortcuts/main.json", "README.md"),
             (r#","presentation":{"#, r#","other":{"#),
+            (r#""readme":"README.md""#, r#""raedme":"README.md""#),
+            (
+                r#"{"readme":"README.md","icon":"shortcuts/main.json"}"#,
+                "{}",
+            ),
+            (r#""icon":"shortcuts/main.json""#, r#""icon":7"#),
         ] {
             fs::write(&manifest, text.replace(from, to)).unwrap();
             assert!(
@@ -232,6 +270,54 @@ mod tests {
         fs::write(&manifest, &text).unwrap();
         fs::write(source.path().join("README.md"), [0xff, 0xfe]).unwrap();
         assert!(build(&manifest, source.path(), BASE, &output).is_err());
+        for readme in [Vec::new(), vec![b'#'; MAX_README_BYTES as usize + 1]] {
+            fs::write(source.path().join("README.md"), readme).unwrap();
+            assert!(build(&manifest, source.path(), BASE, &output).is_err());
+        }
+        fs::write(source.path().join("README.md"), b"# Calculator\n").unwrap();
+        let shortcut = source.path().join("shortcuts/main.json");
+        let shortcut_text = fs::read_to_string(&shortcut).unwrap();
+        fs::write(
+            &shortcut,
+            shortcut_text.replace(r#""icon_string":"Ca""#, r#""icon_string":"""#),
+        )
+        .unwrap();
+        assert!(build(&manifest, source.path(), BASE, &output).is_err());
         assert!(!output.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symbolic_links_in_the_source_directory() {
+        let source = source();
+        let manifest = source.path().join("xila-package.json");
+        let output = source.path().join("presentation.json");
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("README.md"), b"# Outside\n").unwrap();
+        fs::remove_file(source.path().join("README.md")).unwrap();
+        std::os::unix::fs::symlink(
+            outside.path().join("README.md"),
+            source.path().join("README.md"),
+        )
+        .unwrap();
+        assert!(build(&manifest, source.path(), BASE, &output).is_err());
+        assert!(!output.exists());
+    }
+
+    #[test]
+    fn creates_the_output_directory_and_checks_an_icon_only_document() {
+        let source = source();
+        let manifest = source.path().join("xila-package.json");
+        let text = fs::read_to_string(&manifest).unwrap();
+        fs::write(&manifest, text.replace(r#""readme":"README.md","#, "")).unwrap();
+        let output = source
+            .path()
+            .join("presentation/dev/xila/calculator/0.6.0.json");
+        build(&manifest, source.path(), BASE, &output).unwrap();
+        let presentation = read_document(&output).unwrap();
+        assert!(presentation.readme.is_none());
+        assert!(presentation.icon.is_some());
+        let error = check(&output, &source.path().join("README.md")).unwrap_err();
+        assert!(error.to_string().contains("no README"), "{error}");
     }
 }

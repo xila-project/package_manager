@@ -29,9 +29,11 @@ class DeveloperManifestSchemaTests(unittest.TestCase):
         source = copy.deepcopy(VALID_SOURCE)
         source["presentation"] = {"readme": "README.md", "icon": "shortcuts/main.json"}
         VALIDATOR.validate(source)
-        source["presentation"] = {}
+        source["presentation"] = {"icon": "shortcuts/main.json"}
         VALIDATOR.validate(source)
         for presentation in (
+            {},
+            {"raedme": "README.md"},
             {"readme": "../README.md"},
             {"readme": ""},
             {"screenshots": []},

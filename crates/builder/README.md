@@ -292,7 +292,8 @@ Catalogs show a README and the desk icon of a package version from its
 presentation document
 ([decision record 0027](../../documentation/decisions/0027-pin-the-package-readme-outside-the-device-path.md)).
 Devices never read it. Name the files in a `presentation` section of the
-developer manifest. Paths are relative to a source directory:
+developer manifest. Paths are relative to a source directory. The section
+names a README, an icon or both, and `build` refuses any other key:
 
 ```json
 "presentation": {
@@ -302,9 +303,12 @@ developer manifest. Paths are relative to a source directory:
 ```
 
 Build the document with the HTTPS URL of that source directory at the
-released commit. The URL must end with `/` and contain the full commit
-identifier, so that relative links and images in the README resolve to files
-that cannot change after the release:
+released commit, in the form
+`https://<host>/<owner>/<repository>/<commit>/<directory>/`. The commit is
+the full identifier and directly follows the repository. The URL has no dot
+segment, percent sign, query or fragment. Relative links and images in the
+README then resolve to files that cannot change after the release. `build`
+creates the directories of the output path:
 
 ```sh
 xila-package presentation build packaging/calculator.json executables/calculator \

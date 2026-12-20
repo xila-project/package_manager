@@ -1094,4 +1094,31 @@ mod tests {
         assert_eq!(fs::read(&public_key).unwrap().len(), 33);
         fs::remove_dir_all(directory).unwrap();
     }
+
+    #[test]
+    fn executes_the_presentation_commands() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        fs::write(
+            root.join("xila-package.json"),
+            br#"{"format_version":3,"name":"dev.xila.calculator","version":"0.6.0","target":"wasm32-wasip1","xila_version":"0.1","capabilities":[],"metadata":null,"presentation":{"readme":"README.md"}}"#,
+        )
+        .unwrap();
+        fs::write(root.join("README.md"), b"# Calculator\n").unwrap();
+        let path = |name: &str| root.join(name).to_str().unwrap().to_string();
+        let (manifest, readme, output) = (
+            path("xila-package.json"),
+            path("README.md"),
+            path("presentation/0.6.0.json"),
+        );
+        let base = "https://raw.githubusercontent.com/xila-project/applications/0123456789abcdef0123456789abcdef01234567/";
+        let source = root.to_str().unwrap();
+        for arguments in [
+            vec!["presentation", "build", &manifest, source, base, &output],
+            vec!["presentation", "check", &output, &readme],
+            vec!["presentation", "inspect", &output],
+        ] {
+            execute(CommandLine::from_args(arguments.into_iter()).unwrap()).unwrap();
+        }
+    }
 }
