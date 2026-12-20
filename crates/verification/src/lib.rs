@@ -14,5 +14,8 @@ mod signature;
 #[cfg(feature = "ed25519")]
 pub use signature::{PublicKey, SignatureVerifier};
 
+#[cfg(feature = "trust-anchors")]
+pub mod anchors;
+
 mod suite;
 pub use suite::{MAX_PUBLIC_KEY_BYTES, MAX_SIGNATURE_BYTES, SignedDocument, Suite, SuitePublicKey};

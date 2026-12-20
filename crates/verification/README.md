@@ -62,6 +62,7 @@ repository.
 | `0x01` | `ed25519` | 33 | 65 |
 | `0x02` | `ml-dsa-44` | Reserved | Reserved |
 | `0x03` | `slh-dsa-sha2-128s` | 33 | 7857 |
+| `trust-anchors` | Adds `anchors`: the signed TLS trust anchor file format of Xila Core (allocation free parser, record encoder and publisher signature check). Implies `sha256` and `ed25519`. See [decision 0028](../../documentation/decisions/0028-sign-tls-trust-anchor-files-with-a-publisher-key.md) |
 | `0x04` | `ed25519+ml-dsa-44` | Reserved | Reserved |
 | `0x05` | `ed25519+slh-dsa-sha2-128s` | 65 | 7921 |
 
