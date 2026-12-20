@@ -203,3 +203,48 @@ fn parsing_exposes_the_signature_and_the_signed_message() {
     assert_eq!(records, &bytes[64 + DOMAIN.len()..]);
     assert_eq!(parsed.records().count(), 1);
 }
+
+#[test]
+fn truncation_at_every_length_is_refused() {
+    let signer = signer();
+    let hash = subject_hash(SUBJECT);
+    // One record: every shorter prefix cuts the signature, the domain or a field.
+    let valid = file(&[record(b"constraints")], &signer);
+    assert!(File::parse(&hash, &valid).is_ok());
+    for length in 0..valid.len() {
+        assert_eq!(
+            File::parse(&hash, &valid[..length]).unwrap_err(),
+            Error::Malformed,
+            "length {length}"
+        );
+    }
+}
+
+#[test]
+fn a_length_field_past_the_end_of_the_file_is_refused() {
+    let signer = signer();
+    let hash = subject_hash(SUBJECT);
+    let valid = file(&[record(b"constraints")], &signer);
+    let constraints_length = valid.len() - b"constraints".len() - 2;
+    let key_information_length = constraints_length - KEY_INFORMATION.len() - 2;
+    let subject_length = key_information_length - SUBJECT.len() - 2;
+    assert_eq!(subject_length, 64 + DOMAIN.len());
+    // Each field in turn claims one byte more than the file holds.
+    for offset in [subject_length, key_information_length, constraints_length] {
+        let mut bytes = valid.clone();
+        let claimed = u16::from_be_bytes([bytes[offset], bytes[offset + 1]]);
+        let remaining = bytes.len() - offset - 2;
+        assert!(usize::from(claimed) <= remaining);
+        let past_the_end = u16::try_from(remaining + 1).unwrap();
+        bytes[offset..offset + 2].copy_from_slice(&past_the_end.to_be_bytes());
+        assert_eq!(
+            File::parse(&hash, &bytes).unwrap_err(),
+            Error::Malformed,
+            "offset {offset}"
+        );
+    }
+    // The largest possible claim.
+    let mut bytes = valid;
+    bytes[subject_length..subject_length + 2].copy_from_slice(&u16::MAX.to_be_bytes());
+    assert_eq!(File::parse(&hash, &bytes).unwrap_err(), Error::Malformed);
+}

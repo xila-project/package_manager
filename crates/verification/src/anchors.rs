@@ -27,7 +27,7 @@ pub const MAXIMUM_FILE_BYTES: usize = 4096;
 pub const MAXIMUM_RECORDS: usize = 8;
 /// Length of a file name: two hexadecimal digits for each hash byte.
 pub const FILE_NAME_BYTES: usize = 64;
-/// Smallest size of one encoded record: three length prefixes.
+/// Size of one field length prefix.
 const LENGTH_PREFIX_BYTES: usize = 2;
 
 pub type Result<T> = core::result::Result<T, Error>;

@@ -62,7 +62,6 @@ repository.
 | `0x01` | `ed25519` | 33 | 65 |
 | `0x02` | `ml-dsa-44` | Reserved | Reserved |
 | `0x03` | `slh-dsa-sha2-128s` | 33 | 7857 |
-| `trust-anchors` | Adds `anchors`: the signed TLS trust anchor file format of Xila Core (allocation free parser, record encoder and publisher signature check). Implies `sha256` and `ed25519`. See [decision 0028](../../documentation/decisions/0028-sign-tls-trust-anchor-files-with-a-publisher-key.md) |
 | `0x04` | `ed25519+ml-dsa-44` | Reserved | Reserved |
 | `0x05` | `ed25519+slh-dsa-sha2-128s` | 65 | 7921 |
 
@@ -80,6 +79,7 @@ See [decision 0025](../../documentation/decisions/0025-borrow-slh-dsa-signatures
 | `sha256` (default) | sha2 0.11 + subtle 2.6, defaults disabled |
 | `ed25519` | ed25519-dalek 3.0 (`hazmat` only, no dependency) and curve25519-dalek 5.0, defaults disabled |
 | `slh-dsa-sha2-128s` | Adds SLH-DSA-SHA2-128s and its Ed25519 hybrid with the verifier adapted from `minisign-verify` 0.3.2 and RustCrypto `sha2` 0.11 |
+| `trust-anchors` | Adds `anchors`: the signed TLS trust anchor file format of Xila Core (allocation free parser, record encoder and publisher signature check). Implies `sha256` and `ed25519`. See [decision 0028](../../documentation/decisions/0028-sign-tls-trust-anchor-files-with-a-publisher-key.md) |
 | none | Suite framing and message parts |
 
 SHA-256 and Ed25519 are independently selectable. Dalek uses SHA-512 from the
