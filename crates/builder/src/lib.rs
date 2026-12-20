@@ -6,6 +6,8 @@
 //! tools (such as the `xila package` subcommand of `xila-project/tools`) run
 //! exactly the same code: [`CommandLine`] is the parsed command line,
 //! [`execute`] runs it and [`run`] parses and runs raw arguments.
+#[cfg(feature = "trust-anchors")]
+pub mod anchors;
 mod bundle;
 mod catalog;
 #[cfg(feature = "firmware-update")]
@@ -333,6 +335,9 @@ pub enum Command<'a> {
     Bundle(BundleCommand<'a>),
     /// Generate or inspect tagged signing keys (stateless, explicit paths).
     Key(KeyCommand<'a>),
+    /// Build, sign and verify signed TLS trust anchor files.
+    #[cfg(feature = "trust-anchors")]
+    Anchors(anchors::AnchorsCommand<'a>),
     /// Create, sign, verify and inspect signed firmware update files.
     #[cfg(feature = "firmware-update")]
     Firmware(firmware::FirmwareCommand<'a>),
@@ -891,6 +896,8 @@ pub fn execute(command_line: CommandLine<'_>) -> Result<()> {
                 key::public(Path::new(seed), Path::new(public_key))
             }
         },
+        #[cfg(feature = "trust-anchors")]
+        Command::Anchors(command) => anchors::execute(command),
         #[cfg(feature = "firmware-update")]
         Command::Firmware(command) => firmware::execute(command),
         Command::Registry(RegistryCommand { command }) => match command {

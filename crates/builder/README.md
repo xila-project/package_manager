@@ -419,6 +419,44 @@ xila-package firmware verify ./signed.xfu \
 With `--no-default-features`, the `firmware` subcommand and module are omitted
 and `xila-firmware-manifest` is not compiled.
 
+### 7. Build, sign and verify TLS trust anchor files
+
+The `anchors` command set creates the signed trust anchor files that Xila Core
+reads from `/system/trust/anchors` for verified HTTPS. It needs the Cargo feature
+`trust-anchors` (on by default). All operations work offline.
+
+A file is named by the 64 lowercase hexadecimal digits of the SHA-256 of the
+subject of its anchors. It holds one to eight anchors that share this subject and
+has at most 4,096 bytes. A 64-byte Ed25519 signature of the publisher comes first.
+The format has no algorithm identifier: the domain `XILA-TLS-ANCHORS-V1` fixes
+Ed25519. This is [decision 0028](../../documentation/decisions/0028-sign-tls-trust-anchor-files-with-a-publisher-key.md).
+
+The publisher key is not a package, registry or root key. Keep its private seed
+offline and never use it for another purpose.
+
+```sh
+# Once: create the publisher key pair. The seed file has mode 0600. The command
+# prints the 64 hexadecimal digits of the public key, which firmware builds take as
+# XILA_TLS_ANCHOR_PUBLIC_KEY, and writes them to the second file.
+xila-package anchors key generate ./publisher/anchors.seed ./publisher/anchors.pub
+
+# Convert a directory of DER certificates (*.der) into unsigned files, then sign
+# them. Both commands create a new output directory and refuse an existing one.
+xila-package anchors build ./certificates ./anchors-unsigned
+xila-package anchors sign ./anchors-unsigned ./anchors --signing-key ./publisher/anchors.seed
+
+# Check every file as a device does: name, structure, limits and signature.
+xila-package anchors verify ./anchors --public-key ./publisher/anchors.pub
+```
+
+`build` uses the same `rustls-webpki` conversion as Core (subject, subject public
+key info and name constraints), and stores identical anchors once. It fails when a
+subject has more than eight anchors or a file exceeds 4,096 bytes. `sign` accepts
+only unsigned files and an Ed25519 seed. Copy the files of `./anchors` into the
+file system image directory that `XILA_TRUST_ANCHORS_DIRECTORY` names.
+Publishing the signed set as a registry package is not available yet
+([issue 158](https://github.com/xila-project/package_manager/issues/158)).
+
 ## Compatibility and scope
 
 The legacy `xila-package manifest generate/update` and

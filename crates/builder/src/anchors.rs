@@ -1,0 +1,289 @@
+//! Build, sign and verify the signed TLS trust anchor files that Xila Core
+//! reads from `/system/trust/anchors`. All operations work offline.
+//!
+//! The file format and its checks live in [`xila_package_verification::anchors`].
+//! The format fixes Ed25519, so the publisher key is a plain Ed25519 key and
+//! the signature has no suite framing.
+
+use crate::{Result, invalid, key, registry};
+use getargs_derive::{GetArgs, Subcommand};
+use rustls_pki_types::CertificateDer;
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
+use xila_package_bundle::encode_sha256;
+use xila_package_manifest::Suite;
+use xila_package_verification::{
+    PublicKey,
+    anchors::{
+        DOMAIN, File, MAXIMUM_FILE_BYTES, MAXIMUM_RECORDS, Record, SIGNATURE_BYTES, file_name,
+        hash_from_file_name, subject_hash,
+    },
+};
+
+/// Largest accepted certificate file. A field of an anchor file holds at most
+/// 65,535 bytes, so a larger certificate cannot fit in any case.
+const MAXIMUM_CERTIFICATE_BYTES: usize = 65_535;
+const CERTIFICATE_SUFFIX: &str = ".der";
+
+/// Arguments of the anchors command.
+#[derive(Debug, GetArgs)]
+pub struct AnchorsCommand<'a> {
+    #[command(subcommand)]
+    operation: Operation<'a>,
+}
+
+/// Subcommands of [`AnchorsCommand`].
+#[derive(Debug, Subcommand)]
+pub enum Operation<'a> {
+    /// Build unsigned anchor files from DER certificates of trust anchors.
+    Build {
+        /// Directory of DER certificate files named `*.der`.
+        certificates: &'a str,
+        /// New directory for the unsigned anchor files.
+        output: &'a str,
+    },
+    /// Sign every unsigned anchor file of a directory with the publisher key.
+    Sign {
+        /// Directory that `build` created.
+        input: &'a str,
+        /// New directory for the signed anchor files.
+        output: &'a str,
+        /// Tagged private Ed25519 seed file of the publisher.
+        #[arg(long)]
+        signing_key: &'a str,
+    },
+    /// Check every anchor file of a directory against the publisher public key.
+    Verify {
+        /// Directory of signed anchor files.
+        directory: &'a str,
+        /// File that holds the 64 hexadecimal digits of the publisher public key.
+        #[arg(long)]
+        public_key: &'a str,
+    },
+    /// Generate the publisher key pair.
+    Key(KeyCommand<'a>),
+}
+
+/// Arguments of the anchors key command.
+#[derive(Debug, GetArgs)]
+pub struct KeyCommand<'a> {
+    #[command(subcommand)]
+    operation: KeyOperation<'a>,
+}
+
+/// Subcommands of [`KeyCommand`].
+#[derive(Debug, Subcommand)]
+pub enum KeyOperation<'a> {
+    /// Create a publisher key pair and print the public key.
+    Generate {
+        /// New tagged private seed file, created owner-only (mode 0600).
+        seed: &'a str,
+        /// New file for the 64 hexadecimal digits of the public key.
+        public_key: &'a str,
+    },
+}
+
+/// Execute an offline anchors command.
+pub fn execute(command: AnchorsCommand<'_>) -> Result<()> {
+    match command.operation {
+        Operation::Build {
+            certificates,
+            output,
+        } => build(Path::new(certificates), Path::new(output)),
+        Operation::Sign {
+            input,
+            output,
+            signing_key,
+        } => sign(Path::new(input), Path::new(output), Path::new(signing_key)),
+        Operation::Verify {
+            directory,
+            public_key,
+        } => verify(Path::new(directory), Path::new(public_key)),
+        Operation::Key(KeyCommand {
+            operation: KeyOperation::Generate { seed, public_key },
+        }) => generate(Path::new(seed), Path::new(public_key)),
+    }
+}
+
+/// Regular files of `directory` in name order. Symbolic links are refused.
+fn list(directory: &Path) -> Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let path = entry?.path();
+        if !fs::symlink_metadata(&path)?.is_file() {
+            return Err(invalid(&format!("{}: expected a regular file", path.display())).into());
+        }
+        paths.push(path);
+    }
+    paths.sort();
+    Ok(paths)
+}
+
+/// Name of an anchor file and the subject hash that the name encodes.
+fn identify(path: &Path) -> Result<[u8; 32]> {
+    let name = path.file_name().and_then(|name| name.to_str());
+    name.ok_or_else(|| invalid("anchor file name is not valid text").into())
+        .and_then(|name| {
+            hash_from_file_name(name.as_bytes())
+                .map_err(|error| invalid(&format!("{}: {error}", path.display())).into())
+        })
+}
+
+/// An anchor file read from disk: its path, the subject hash that its name
+/// encodes and its bytes.
+type Stored = (PathBuf, [u8; 32], Vec<u8>);
+
+/// Read every anchor file of a directory.
+fn read_files(directory: &Path) -> Result<Vec<Stored>> {
+    let files = list(directory)?
+        .into_iter()
+        .map(|path| {
+            let hash = identify(&path)?;
+            let bytes = registry::read_bounded(&path, MAXIMUM_FILE_BYTES)?;
+            Ok((path, hash, bytes))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    if files.is_empty() {
+        return Err(invalid(&format!("{}: no anchor files", directory.display())).into());
+    }
+    Ok(files)
+}
+
+/// Create `output` and write `files` into it. Every file is complete before
+/// the directory exists, so a failure leaves nothing but I/O errors to report.
+fn publish(output: &Path, files: &[([u8; 32], Vec<u8>)]) -> Result<()> {
+    fs::create_dir(output)?;
+    for (hash, bytes) in files {
+        let name = file_name(hash);
+        let name = std::str::from_utf8(&name).expect("hexadecimal digits");
+        key::write_new(&output.join(name), bytes, false)?;
+    }
+    Ok(())
+}
+
+fn build(certificates: &Path, output: &Path) -> Result<()> {
+    let mut buckets: BTreeMap<[u8; 32], Vec<Vec<u8>>> = BTreeMap::new();
+    let mut count = 0;
+    for path in list(certificates)? {
+        if !path.to_string_lossy().ends_with(CERTIFICATE_SUFFIX) {
+            continue;
+        }
+        let context = |message: &str| invalid(&format!("{}: {message}", path.display()));
+        let bytes = registry::read_bounded(&path, MAXIMUM_CERTIFICATE_BYTES)?;
+        let certificate = CertificateDer::from(bytes.as_slice());
+        let anchor = webpki::anchor_from_trusted_cert(&certificate).map_err(|error| {
+            context(&format!("not a usable trust anchor certificate ({error})"))
+        })?;
+        let record = Record {
+            subject: anchor.subject.as_ref(),
+            subject_public_key_info: anchor.subject_public_key_info.as_ref(),
+            name_constraints: anchor.name_constraints.as_ref().map_or(&[], AsRef::as_ref),
+        };
+        let mut encoded = vec![0; record.encoded_length()];
+        record
+            .encode(&mut encoded)
+            .map_err(|error| context(&error.to_string()))?;
+        let bucket = buckets.entry(subject_hash(record.subject)).or_default();
+        // The same anchor in two files is stored once.
+        if !bucket.contains(&encoded) {
+            bucket.push(encoded);
+            count += 1;
+        }
+    }
+    if buckets.is_empty() {
+        return Err(invalid(&format!(
+            "{}: no {CERTIFICATE_SUFFIX} certificate files",
+            certificates.display()
+        ))
+        .into());
+    }
+    let mut files = Vec::new();
+    for (hash, records) in buckets {
+        let name = encode_sha256(&hash);
+        if records.len() > MAXIMUM_RECORDS {
+            return Err(invalid(&format!(
+                "{name}: more than {MAXIMUM_RECORDS} anchors share one subject"
+            ))
+            .into());
+        }
+        let mut bytes = vec![0; SIGNATURE_BYTES];
+        bytes.extend_from_slice(DOMAIN);
+        records
+            .iter()
+            .for_each(|record| bytes.extend_from_slice(record));
+        if bytes.len() > MAXIMUM_FILE_BYTES {
+            return Err(invalid(&format!(
+                "{name}: {} bytes exceed the limit of {MAXIMUM_FILE_BYTES}",
+                bytes.len()
+            ))
+            .into());
+        }
+        files.push((hash, bytes));
+    }
+    publish(output, &files)?;
+    println!("Built {count} anchors in {} files", files.len());
+    Ok(())
+}
+
+/// Read the publisher public key from a file of 64 hexadecimal digits.
+fn read_public_key(path: &Path) -> Result<PublicKey> {
+    let text = registry::read_bounded(path, 2 * 64)?;
+    let text = std::str::from_utf8(&text)
+        .map_err(|_| invalid("publisher public key is not text"))?
+        .trim_end();
+    // The key and a subject hash share the same 64-digit lowercase form.
+    let bytes = hash_from_file_name(text.as_bytes())
+        .map_err(|_| invalid("expected 64 lowercase hexadecimal digits for the public key"))?;
+    Ok(PublicKey::from_bytes(&bytes)?)
+}
+
+fn sign(input: &Path, output: &Path, signing_key: &Path) -> Result<()> {
+    let signer = key::read_seed(signing_key)?;
+    let public_key = signer.public_key();
+    if public_key.suite() != Suite::Ed25519 {
+        return Err(invalid("anchor files need an Ed25519 publisher key").into());
+    }
+    let public_key = PublicKey::from_slice(&public_key.as_bytes()[1..])?;
+    let mut signed = Vec::new();
+    for (path, hash, mut bytes) in read_files(input)? {
+        let file = File::parse(&hash, &bytes)?;
+        if file.signature().iter().any(|byte| *byte != 0) {
+            return Err(invalid(&format!("{}: already signed", path.display())).into());
+        }
+        let signature = signer.sign_ed25519(&file.message())?;
+        bytes[..SIGNATURE_BYTES].copy_from_slice(&signature);
+        // Check the result the way a device does before anything is written.
+        File::parse(&hash, &bytes)?.verify(&public_key)?;
+        signed.push((hash, bytes));
+    }
+    publish(output, &signed)?;
+    println!("Signed {} files", signed.len());
+    Ok(())
+}
+
+fn verify(directory: &Path, public_key: &Path) -> Result<()> {
+    let public_key = read_public_key(public_key)?;
+    let mut anchors = 0;
+    let files = read_files(directory)?;
+    for (path, hash, bytes) in &files {
+        let records = File::parse(hash, bytes)
+            .and_then(|file| file.verify(&public_key))
+            .map_err(|error| invalid(&format!("{}: {error}", path.display())))?;
+        anchors += records.count();
+    }
+    println!("Verified {anchors} anchors in {} files", files.len());
+    Ok(())
+}
+
+fn generate(seed: &Path, public_key: &Path) -> Result<()> {
+    key::generate_encoded(seed, public_key, Suite::Ed25519, |key| {
+        let mut digits = encode_sha256(key.as_bytes()[1..].try_into().expect("Ed25519 key"));
+        digits.push('\n');
+        digits.into_bytes()
+    })?;
+    println!("{}", fs::read_to_string(public_key)?.trim_end());
+    Ok(())
+}
