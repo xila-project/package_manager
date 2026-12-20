@@ -27,7 +27,7 @@ class PackagePresentationSchemaTests(unittest.TestCase):
         VALIDATOR.validate(empty)
 
         sha256_revision = copy.deepcopy(PRESENTATION)
-        sha256_revision["readme"]["url"] = f"https://git.example/raw/{'f' * 64}/README.md"
+        sha256_revision["readme"]["url"] = f"https://git.example/owner/applications/{'f' * 64}/README.md"
         VALIDATOR.validate(sha256_revision)
 
     def test_rejects_documents_outside_the_limits(self):
@@ -46,6 +46,18 @@ class PackagePresentationSchemaTests(unittest.TestCase):
             lambda p: p["readme"].update(url=f"https://example.com/{COMMIT}/README.md?ref=main"),
             lambda p: p["readme"].update(url=f"https://{COMMIT}/README.md"),
             lambda p: p["readme"].update(url=f"https://example.com/{COMMIT[1:]}/README.md"),
+            lambda p: p["readme"].update(url=f"https://h.example/o/r/{COMMIT}/../main/README.md"),
+            lambda p: p["readme"].update(url=f"https://h.example/o/r/{COMMIT}/%2e%2e/main/README.md"),
+            lambda p: p["readme"].update(url=f"https://h.example/o/r/{COMMIT}/./README.md"),
+            lambda p: p["readme"].update(url=f"https://h.example/o/r/main/{COMMIT}"),
+            lambda p: p["readme"].update(url=f"https://h.example/o/{COMMIT}/README.md"),
+            lambda p: p["readme"].update(url=f"https:///o/r/{COMMIT}/README.md"),
+            lambda p: p["readme"].update(url=f"https://h.example:8443/o/r/{COMMIT}/README.md"),
+            lambda p: p["readme"].update(url=f"https://h.example/o/r/{COMMIT}//README.md"),
+            lambda p: p["readme"].update(url=f"https://h.example/o/r/{COMMIT}/README.md#top"),
+            lambda p: p["readme"].update(url=f"https://h.example/o/r/{COMMIT}/a\\README.md"),
+            lambda p: p["readme"].update(url=f"https://h.example/o/r/{COMMIT}/READ ME.md"),
+            lambda p: p["readme"].update(url=f"https://h.example/o/r/{COMMIT}/{{a,b}}.md"),
             lambda p: p["icon"].update(color=[1, 2]),
             lambda p: p["icon"].update(text=""),
             lambda p: p["icon"].update(text="123456789"),

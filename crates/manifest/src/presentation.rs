@@ -12,10 +12,7 @@
 use alloc::{format, string::String, vec::Vec};
 use miniserde::{Deserialize, Serialize};
 
-use crate::{
-    Error, decode_versioned, metadata::is_https_url, require_canonical, trust::valid_digest,
-    valid_identifier,
-};
+use crate::{Error, decode_versioned, require_canonical, trust::valid_digest, valid_identifier};
 
 /// Editor-facing JSON Schema; a tooling hint, never a trust anchor.
 pub const PRESENTATION_SCHEMA_URL: &str = "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/package-presentation.schema.json";
@@ -33,9 +30,9 @@ pub const MAX_ICON_CHARACTERS: usize = 8;
 /// The README of a package version: CommonMark in UTF-8.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Readme {
-    /// HTTPS URL of the file at the released revision. One path segment is
-    /// the full commit identifier (40 or 64 lowercase hexadecimal digits).
-    /// The URL has no query and no fragment.
+    /// HTTPS URL of the file at the released revision, in the form
+    /// `https://<host>/<owner>/<repository>/<commit>/<path>` (see
+    /// [`is_pinned_url`]).
     pub url: String,
     /// Exact file size in bytes.
     pub size: u64,
@@ -67,17 +64,62 @@ pub struct Presentation {
     pub icon: Option<Icon>,
 }
 
-/// Whether one path segment of `url` is a full Git commit identifier: 40
-/// (SHA-1) or 64 (SHA-256) lowercase hexadecimal digits.
-pub fn names_revision(url: &str) -> bool {
-    url.strip_prefix("https://").is_some_and(|rest| {
-        rest.split('/').skip(1).any(|segment| {
-            matches!(segment.len(), 40 | 64)
-                && segment
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        })
-    })
+/// Whether `segment` is a full Git commit identifier: 40 (SHA-1) or 64
+/// (SHA-256) lowercase hexadecimal digits.
+fn is_revision(segment: &str) -> bool {
+    matches!(segment.len(), 40 | 64)
+        && segment
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// Whether every client requests `segment` as written: it is not empty, not
+/// a dot segment, and holds only unreserved characters and sub-delimiters of
+/// RFC 3986. A percent sign is refused, so `%2e%2e` cannot become `..`.
+fn is_literal_segment(segment: &str) -> bool {
+    !matches!(segment, "" | "." | "..")
+        && segment
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@".contains(&byte))
+}
+
+/// Check `https://<host>/<owner>/<repository>/<commit>/<path>`. `minimum`
+/// is the smallest number of path segments.
+fn is_pinned(url: &str, minimum: usize) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let mut count = 0;
+    let segments = path.split('/').enumerate().all(|(index, segment)| {
+        count = index + 1;
+        is_literal_segment(segment) && (index != 2 || is_revision(segment))
+    });
+    url.len() <= crate::metadata::MAX_URL_LENGTH
+        && !host.is_empty()
+        && host
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b".-".contains(&byte))
+        && segments
+        && count >= minimum
+}
+
+/// Whether `url` names a file of one Git revision and resolves to the same
+/// file for every client: `https://<host>/<owner>/<repository>/<commit>/<path>`,
+/// the form of `raw.githubusercontent.com`. The commit is the full identifier
+/// and directly follows the repository. The URL has at most 256 bytes, a
+/// lowercase host, no port, query, fragment, percent-encoding, backslash,
+/// whitespace, empty segment or dot segment. Relative links in the README
+/// then resolve inside the same revision.
+pub fn is_pinned_url(url: &str) -> bool {
+    is_pinned(url, 4)
+}
+
+/// Whether `base` is a directory URL that [`is_pinned_url`] accepts after a
+/// file name: it ends with `/`, and the commit may be its last segment.
+pub fn is_pinned_base_url(base: &str) -> bool {
+    base.strip_suffix('/')
+        .is_some_and(|base| is_pinned(base, 3))
 }
 
 impl Presentation {
@@ -96,9 +138,7 @@ impl Presentation {
             return Err(Error::InvalidIdentifier);
         }
         let readme = self.readme.as_ref().is_none_or(|readme| {
-            is_https_url(&readme.url)
-                && !readme.url.contains(['?', '#', '\\'])
-                && names_revision(&readme.url)
+            is_pinned_url(&readme.url)
                 && (1..=MAX_README_BYTES).contains(&readme.size)
                 && valid_digest(&readme.sha256)
         });
@@ -200,16 +240,66 @@ mod tests {
     fn accepts_sha256_revisions() {
         let mut value = presentation();
         value.readme.as_mut().unwrap().url = format!(
-            "https://git.example/applications/raw/{}/README.md",
+            "https://git.example/owner/applications/{}/README.md",
             "f".repeat(64)
         );
         assert_eq!(value.validate(), Ok(()));
     }
 
     #[test]
+    fn accepts_only_urls_that_name_a_file_of_one_revision() {
+        let accepted = [
+            format!("https://h.example/o/r/{COMMIT}/README.md"),
+            format!("https://h.example/o/r/{COMMIT}/docs/Read_me-1.md"),
+        ];
+        for url in &accepted {
+            assert!(is_pinned_url(url), "{url}");
+        }
+        let long = format!("https://h.example/o/r/{COMMIT}/{}.md", "a".repeat(200));
+        let refused = [
+            format!("https://h.example/o/r/{COMMIT}/../main/README.md"),
+            format!("https://h.example/o/r/{COMMIT}/%2e%2e/main/README.md"),
+            format!("https://h.example/o/r/{COMMIT}/%2E%2E/main/README.md"),
+            format!("https://h.example/o/r/{COMMIT}/./README.md"),
+            format!("https://h.example/o/r/main/{COMMIT}"),
+            format!("https://h.example/o/{COMMIT}/README.md"),
+            format!("https://h.example/o/r/{COMMIT}"),
+            format!("https://h.example/o/r/{COMMIT}/"),
+            format!("https://h.example/o/r/{COMMIT}//README.md"),
+            format!("https:///o/r/{COMMIT}/README.md"),
+            format!("https://h.example:8443/o/r/{COMMIT}/README.md"),
+            format!("https://H.example/o/r/{COMMIT}/README.md"),
+            format!("https://h.example/o/r/{COMMIT}/README.md#top"),
+            format!("https://h.example/o/r/{COMMIT}/README.md?raw=1"),
+            format!("https://h.example/o/r/{COMMIT}/docs\\README.md"),
+            format!("https://h.example/o/r/{COMMIT}/READ ME.md"),
+            format!("https://h.example/o/r/{COMMIT}/{{a,b}}.md"),
+            format!("https://h.example/o/r/{COMMIT}/[1-9].md"),
+            format!("http://h.example/o/r/{COMMIT}/README.md"),
+            long.clone(),
+        ];
+        assert!(long.len() > 256);
+        for url in &refused {
+            assert!(!is_pinned_url(url), "{url}");
+        }
+        assert!(is_pinned_base_url(&format!(
+            "https://h.example/o/r/{COMMIT}/"
+        )));
+        assert!(is_pinned_base_url(&format!(
+            "https://h.example/o/r/{COMMIT}/docs/"
+        )));
+        assert!(!is_pinned_base_url(&format!(
+            "https://h.example/o/r/{COMMIT}"
+        )));
+        assert!(!is_pinned_base_url(&format!(
+            "https://h.example/o/r/{COMMIT}/../"
+        )));
+    }
+
+    #[test]
     fn rejects_values_outside_the_limits() {
         type Change = fn(&mut Presentation);
-        let changes: [Change; 12] = [
+        let changes: [Change; 20] = [
             |p| p.readme.as_mut().unwrap().size = MAX_README_BYTES + 1,
             |p| p.readme.as_mut().unwrap().size = 0,
             |p| p.readme.as_mut().unwrap().sha256 = "A".repeat(64),
@@ -224,6 +314,32 @@ mod tests {
                     format!("https://example.com/{COMMIT}/README.md?ref=main")
             },
             |p| p.readme.as_mut().unwrap().url = format!("https://{COMMIT}/README.md"),
+            |p| {
+                p.readme.as_mut().unwrap().url =
+                    format!("https://example.com/o/r/{COMMIT}/../main/README.md")
+            },
+            |p| {
+                p.readme.as_mut().unwrap().url =
+                    format!("https://example.com/o/r/{COMMIT}/%2e%2e/main/README.md")
+            },
+            |p| p.readme.as_mut().unwrap().url = format!("https://example.com/o/r/main/{COMMIT}"),
+            |p| p.readme.as_mut().unwrap().url = format!("https:///o/r/{COMMIT}/README.md"),
+            |p| {
+                p.readme.as_mut().unwrap().url =
+                    format!("https://example.com/o/r/{COMMIT}/README.md#top")
+            },
+            |p| {
+                p.readme.as_mut().unwrap().url =
+                    format!("https://example.com/o/r/{COMMIT}/a\\README.md")
+            },
+            |p| {
+                p.readme.as_mut().unwrap().url =
+                    format!("https://example.com/o/r/{COMMIT}/READ ME.md")
+            },
+            |p| {
+                p.readme.as_mut().unwrap().url =
+                    format!("https://example.com/o/r/{COMMIT}/{}.md", "a".repeat(256))
+            },
             |p| {
                 p.readme.as_mut().unwrap().url =
                     format!("https://example.com/{}/README.md", &COMMIT[1..])

@@ -21,7 +21,11 @@ run = "cargo fmt --all -- --check"
 
 [tasks."check"]
 description = "Check all workspace crates and targets"
-run = "cargo check --workspace --all-targets --all-features --locked"
+run = [
+  "cargo check --workspace --all-targets --all-features --locked",
+  # The default build of the manifest crate leaves out optional features.
+  "cargo check --locked -p xila-package-manifest",
+]
 
 [tasks."clippy"]
 description = "Lint all workspace crates and targets"

@@ -120,6 +120,7 @@ pub enum Error {
     /// An installation transaction journal is malformed.
     InvalidTransaction,
     /// A presentation document is malformed or outside its limits.
+    #[cfg(feature = "presentation")]
     InvalidPresentation,
 }
 

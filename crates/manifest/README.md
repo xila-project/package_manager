@@ -66,7 +66,7 @@ presentation code. `decode_presentation` adds about 2 KB of flash memory on
 | Field | Limit |
 |---|---|
 | Canonical document | 1024 bytes |
-| `readme.url` | HTTPS, at most 256 bytes, no query or fragment, one path segment is a full commit identifier (40 or 64 lowercase hexadecimal digits) |
+| `readme.url` | `https://<host>/<owner>/<repository>/<commit>/<path>`, at most 256 bytes. The commit is the full identifier (40 or 64 lowercase hexadecimal digits) and directly follows the repository. Lowercase host without a port. No query, fragment, percent-encoding, backslash, whitespace, empty segment or dot segment |
 | `readme.size` | 1 to 32768 bytes of CommonMark in UTF-8 |
 | `readme.sha256` | lowercase hexadecimal SHA-256 |
 | `icon.text` | 1 to 8 characters, not blank, no control characters |
