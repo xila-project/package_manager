@@ -1111,15 +1111,34 @@ pub fn verify_signed(site: &Path, root_public_key: &Path, now: Option<u64>) -> R
         Ok(_) => return Err(failure(&directory, "expected a directory")),
         Err(error) => return Err(error.into()),
     }
-    presentations.retain(|path| !path.ends_with(SIGNATURE_SUFFIX));
+    // A signature file needs its document, as in packages/ and rotations/.
+    let (signatures, presentations): (Vec<_>, Vec<_>) = presentations
+        .into_iter()
+        .partition(|path| path.ends_with(SIGNATURE_SUFFIX));
+    for path in &signatures {
+        let document = path.strip_suffix(SIGNATURE_SUFFIX).unwrap_or(path);
+        if !presentations.iter().any(|relative| relative == document) {
+            return Err(invalid(&format!(
+                "{path}: signature without a presentation document"
+            ))
+            .into());
+        }
+    }
     for relative in &presentations {
+        // The path names the package and version that the document must have.
+        let (name, version) = relative
+            .strip_prefix("presentation/")
+            .and_then(|path| path.strip_suffix(".json"))
+            .and_then(|path| path.rsplit_once('/'))
+            .map(|(name, version)| (name.replace('/', "."), version))
+            .ok_or_else(|| invalid(&format!("{relative}: not a presentation document path")))?;
         let (bytes, signature) = read_signed(
             relative,
             MAX_PRESENTATION_BYTES,
             trusted.repository_signature_limit(),
         )?;
         let presentation = trusted
-            .verify_presentation(&bytes, &signature)
+            .verify_presentation(&bytes, &signature, &name, version)
             .map_err(|error| invalid(&format!("{relative}: {error}")))?;
         let listed = trust::entry_path(&presentation.name, &presentation.version);
         if *relative != presentation_path(&presentation.name, &presentation.version)
@@ -1411,6 +1430,55 @@ mod tests {
         fs::rename(&signed, &moved).unwrap();
         fs::rename(signature_path(&signed), signature_path(&moved)).unwrap();
         assert!(verify_signed(&site, &keys.root_public, None).is_err());
+        fs::rename(&moved, &signed).unwrap();
+        fs::rename(signature_path(&moved), signature_path(&signed)).unwrap();
+        verify_signed(&site, &keys.root_public, None).unwrap();
+        // A signature file without its document is refused.
+        fs::write(signature_path(&moved), &signature).unwrap();
+        assert!(verify_signed(&site, &keys.root_public, None).is_err());
+    }
+
+    #[test]
+    fn published_presentation_documents_are_immutable() {
+        fn copy(from: &Path, to: &Path) {
+            fs::create_dir_all(to).unwrap();
+            for item in fs::read_dir(from).unwrap() {
+                let item = item.unwrap();
+                let target = to.join(item.file_name());
+                if item.file_type().unwrap().is_dir() {
+                    copy(&item.path(), &target);
+                } else {
+                    fs::copy(item.path(), target).unwrap();
+                }
+            }
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let registry = temp.path().join("registry");
+        write_registry(&registry);
+        let presentation = registry.join("presentation/dev/xila/clock/0.1.0.json");
+        fs::create_dir_all(presentation.parent().unwrap()).unwrap();
+        let icon = |text: &str| {
+            xila_package_manifest::encode_presentation(&Presentation {
+                schema: None,
+                format_version: xila_package_manifest::PRESENTATION_FORMAT_VERSION,
+                name: "dev.xila.clock".into(),
+                version: "0.1.0".into(),
+                readme: None,
+                icon: Some(xila_package_manifest::presentation::Icon {
+                    text: text.into(),
+                    color: vec![1, 2, 3],
+                }),
+            })
+            .unwrap()
+        };
+        fs::write(&presentation, icon("Cl")).unwrap();
+        let previous = temp.path().join("previous");
+        copy(&registry, &previous);
+        check(&registry, None, Some(&previous)).unwrap();
+        fs::write(&presentation, icon("Ck")).unwrap();
+        assert!(check(&registry, None, Some(&previous)).is_err());
+        fs::remove_file(&presentation).unwrap();
+        assert!(check(&registry, None, Some(&previous)).is_err());
     }
 
     #[test]

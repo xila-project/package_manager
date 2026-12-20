@@ -405,12 +405,20 @@ impl TrustedRoot {
         Ok(entry)
     }
 
-    /// Authenticate a presentation document (README and desk icon) by its
-    /// own signature. The index does not list presentation documents, so
-    /// this proves origin, not freshness. The caller checks that the name and
-    /// version equal the entry that it shows. See decision record 0027.
+    /// Authenticate the presentation document (README and desk icon) of the
+    /// package `name` at `version` by its own signature. A correctly signed
+    /// document of another package or version is refused with
+    /// [`manifest::Error::RegistryMismatch`], so a server cannot replay it.
+    /// The index does not list presentation documents, so this proves origin,
+    /// not freshness. See decision record 0027.
     #[cfg(feature = "presentation")]
-    pub fn verify_presentation(&self, bytes: &[u8], sig: &[u8]) -> Result<manifest::Presentation> {
+    pub fn verify_presentation(
+        &self,
+        bytes: &[u8],
+        sig: &[u8],
+        name: &str,
+        version: &str,
+    ) -> Result<manifest::Presentation> {
         if bytes.len() > manifest::presentation::MAX_PRESENTATION_BYTES {
             return Err(manifest::Error::TooLarge.into());
         }
@@ -420,7 +428,11 @@ impl TrustedRoot {
             bytes,
             sig,
         )?;
-        Ok(manifest::decode_presentation(bytes)?)
+        let presentation = manifest::decode_presentation(bytes)?;
+        if presentation.name != name || presentation.version != version {
+            return Err(manifest::Error::RegistryMismatch.into());
+        }
+        Ok(presentation)
     }
 
     fn authorize_package_key(&self, key: SuitePublicKey) -> Result<()> {
@@ -1143,21 +1155,34 @@ mod tests {
         let bytes = encoded.as_bytes();
         let domain = manifest::PRESENTATION_DOMAIN;
         assert_eq!(
-            trusted.verify_presentation(bytes, &sign(&key(2), domain, bytes)),
+            trusted.verify_presentation(
+                bytes,
+                &sign(&key(2), domain, bytes),
+                "dev.xila.clock",
+                "0.1.0"
+            ),
             Ok(presentation)
         );
+        // A signed document of another version or package is not a replay
+        // target.
+        for (name, version) in [("dev.xila.clock", "0.2.0"), ("dev.xila.other", "0.1.0")] {
+            assert_eq!(
+                trusted.verify_presentation(bytes, &sign(&key(2), domain, bytes), name, version),
+                Err(Error::Metadata(manifest::Error::RegistryMismatch))
+            );
+        }
         for signature in [
             sign(&key(3), domain, bytes),
             sign(&key(2), ENTRY_DOMAIN, bytes),
         ] {
             assert_eq!(
-                trusted.verify_presentation(bytes, &signature),
+                trusted.verify_presentation(bytes, &signature, "dev.xila.clock", "0.1.0"),
                 Err(Error::InvalidSignature)
             );
         }
         let big = alloc::vec![b' '; manifest::presentation::MAX_PRESENTATION_BYTES + 1];
         assert_eq!(
-            trusted.verify_presentation(&big, &[0; 64]),
+            trusted.verify_presentation(&big, &[0; 64], "dev.xila.clock", "0.1.0"),
             Err(Error::Metadata(manifest::Error::TooLarge))
         );
     }

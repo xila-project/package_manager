@@ -53,10 +53,18 @@ package version by URL, size and SHA-256 and carries its desk icon. The
 repository key signs it. The index does not list it, because devices read the
 index and never need it. `registry check` requires a registry entry for the
 same identifier and version, and `--previous` keeps published documents
-immutable. Catalogs verify the signature with
-`TrustedRoot::verify_presentation` (manager feature `presentation`), then the
-README size and digest. A catalog does not verify the images that the README
-links.
+immutable. `registry verify-signed` verifies the signature of each document
+and refuses a signature file without its document.
+
+`TrustedRoot::verify_presentation` (manager feature `presentation`) verifies
+the signature and that the document names the expected package and version,
+so a signed document of another version cannot replace it. It is for a
+catalog that holds the root key, such as a future on-device store. The
+website catalog does not verify the signature: it reads the document from the
+registry host over HTTPS, then checks only the README size and SHA-256
+(website decision record 0014, xila-project/website#306). Its trust in the
+pinned values therefore rests on TLS to the registry host. No catalog
+verifies the images that the README links.
 
 `registry sign` also writes an unsigned `catalog.json` summary (and
 `catalog/<page>.json` pages above 500 packages) for the website catalog.
