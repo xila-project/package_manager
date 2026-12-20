@@ -222,7 +222,7 @@ fn verify(
     output: Option<&Path>,
 ) -> Result<()> {
     let pin = key::read_public_key(pin)?;
-    let trusted = TrustedRoot::bootstrap(
+    let verified_root = TrustedRoot::bootstrap(
         &registry::read_bounded(root, MAX_MANIFEST_BYTES)?,
         &key::read_signature(&registry::signature_path(root))?,
         &[pin],
@@ -230,7 +230,7 @@ fn verify(
         PolicyFloor::default(),
     )
     .map_err(|error| invalid(&error.to_string()))?;
-    let keys = trusted
+    let keys = verified_root
         .firmware_keys()
         .map_err(|error| invalid(&error.to_string()))?;
     let mut input = File::open(input)?;
@@ -245,7 +245,7 @@ fn verify(
     println!(
         "Verified firmware for {} with root version {}",
         manifest.board(),
-        trusted.version()
+        verified_root.version()
     );
     Ok(())
 }
