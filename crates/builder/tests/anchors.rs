@@ -352,3 +352,95 @@ fn key_generation_writes_a_private_seed_and_a_usable_public_key() {
         "no overwrite"
     );
 }
+
+#[test]
+fn build_stores_identical_anchors_once_and_skips_other_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let certificates = directory.path().join("certificates");
+    fs::create_dir(&certificates).unwrap();
+    let source = format!("{FIXTURES}/certificates/other-authority.der");
+    fs::copy(&source, certificates.join("first.der")).unwrap();
+    fs::copy(&source, certificates.join("second.der")).unwrap();
+    fs::write(certificates.join("notes.txt"), b"not a certificate").unwrap();
+    let signed = build_and_sign(directory.path(), path(&certificates));
+    let files: Vec<_> = fs::read_dir(&signed).unwrap().collect();
+    assert_eq!(files.len(), 1);
+    let size = fs::metadata(files[0].as_ref().unwrap().path())
+        .unwrap()
+        .len();
+    let one_record = fs::read(format!(
+        "{FIXTURES}/signed/4b89d7c4f545f23be4f8d1d29839f590608d8e4e9f13a6e59a1a2b31330a5424"
+    ))
+    .unwrap()
+    .len();
+    assert_eq!(size as usize, one_record);
+}
+
+#[test]
+fn build_refuses_more_than_eight_anchors_for_one_subject() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = directory.path().join("output");
+    let certificates = format!("{FIXTURES}/same-subject");
+    let error = run(["anchors", "build", &certificates, path(&output)].into_iter())
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("more than 8 anchors"), "{error}");
+    assert!(!output.exists());
+}
+
+#[test]
+fn directories_with_unexpected_content_are_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let key = write_public_key(directory.path(), &test_key().verifying_key());
+    let signed = build_and_sign(directory.path(), &format!("{FIXTURES}/certificates"));
+    let verify = |input: &Path| {
+        run(["anchors", "verify", path(input), "--public-key", path(&key)].into_iter())
+    };
+
+    let empty = directory.path().join("empty");
+    fs::create_dir(&empty).unwrap();
+    assert!(
+        verify(&empty)
+            .unwrap_err()
+            .to_string()
+            .contains("no anchor files")
+    );
+
+    let misnamed = directory.path().join("misnamed");
+    fs::create_dir(&misnamed).unwrap();
+    fs::write(misnamed.join("anchor.bin"), b"x").unwrap();
+    assert!(verify(&misnamed).is_err());
+
+    fs::create_dir(signed.join("subdirectory")).unwrap();
+    assert!(
+        verify(&signed)
+            .unwrap_err()
+            .to_string()
+            .contains("regular file")
+    );
+}
+
+#[test]
+fn public_key_files_must_hold_64_lowercase_hexadecimal_digits() {
+    let directory = tempfile::tempdir().unwrap();
+    let signed = build_and_sign(directory.path(), &format!("{FIXTURES}/certificates"));
+    let key = directory.path().join("bad.pub");
+    for content in [
+        &b"\xff\xfe"[..],
+        b"abcd\n",
+        b"ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789\n",
+    ] {
+        fs::write(&key, content).unwrap();
+        assert!(
+            run([
+                "anchors",
+                "verify",
+                path(&signed),
+                "--public-key",
+                path(&key)
+            ]
+            .into_iter())
+            .is_err()
+        );
+    }
+}
