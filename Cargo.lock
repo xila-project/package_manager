@@ -552,6 +552,7 @@ dependencies = [
  "sha2",
  "slh-dsa",
  "tempfile",
+ "xila-firmware-manifest",
  "xila-package-bundle",
  "xila-package-manager",
  "xila-package-manifest",

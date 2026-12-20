@@ -27,7 +27,7 @@ use xila_package_verification::{MAX_SIGNATURE_BYTES, Suite, SuitePublicKey};
 
 use crate::{Result, invalid, manifest_error, package_verification_error};
 
-fn read_bounded(path: &Path, limit: usize) -> std::io::Result<Vec<u8>> {
+pub(crate) fn read_bounded(path: &Path, limit: usize) -> std::io::Result<Vec<u8>> {
     let file = fs::File::open(path)?;
     let mut bytes = Vec::new();
     file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
@@ -500,7 +500,7 @@ pub fn check_rotation(root: &Path, previous: &Path, offered: &Path) -> Result<()
     Ok(())
 }
 
-fn signature_path(path: &Path) -> PathBuf {
+pub(crate) fn signature_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(SIGNATURE_SUFFIX);
     PathBuf::from(name)
