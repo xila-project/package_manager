@@ -170,3 +170,36 @@ fn encoding_checks_the_output_and_field_lengths() {
     let mut output = vec![0; long.len() + 100];
     assert_eq!(oversized.encode(&mut output), Err(Error::TooLarge));
 }
+
+#[test]
+fn errors_describe_the_failure() {
+    use xila_package_verification::Error as SignatureError;
+    let messages = [
+        (Error::TooLarge, "too large"),
+        (Error::InvalidName, "file name"),
+        (Error::Malformed, "malformed"),
+        (Error::TooManyRecords, "too many"),
+        (
+            Error::Signature(SignatureError::InvalidSignature),
+            "invalid signature",
+        ),
+    ];
+    for (error, expected) in messages {
+        let text = error.to_string();
+        assert!(text.contains(expected), "{text}");
+        let boxed: Box<dyn std::error::Error> = Box::new(error);
+        assert_eq!(boxed.to_string(), text);
+    }
+}
+
+#[test]
+fn parsing_exposes_the_signature_and_the_signed_message() {
+    let signer = signer();
+    let bytes = file(&[record(b"")], &signer);
+    let parsed = File::parse(&subject_hash(SUBJECT), &bytes).unwrap();
+    assert_eq!(parsed.signature()[..], bytes[..64]);
+    let [domain, records] = parsed.message();
+    assert_eq!(domain, DOMAIN);
+    assert_eq!(records, &bytes[64 + DOMAIN.len()..]);
+    assert_eq!(parsed.records().count(), 1);
+}
