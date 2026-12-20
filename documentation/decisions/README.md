@@ -30,3 +30,4 @@ This folder holds the decision records of this repository. Each record is one Ma
 | 0024   | Index the manifest over its bytes instead of decoding a copy                      | Accepted | 2026-12-12 |
 | 0025   | Borrow SLH-DSA signatures during verification | Accepted | 2026-12-18 |
 | 0026   | Delegate firmware signing to a separate role | Proposed | 2026-12-18 |
+| 0027   | Pin the package README in a registry document outside the device path | Accepted | 2026-12-20 |

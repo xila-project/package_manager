@@ -51,6 +51,36 @@ return a `Result`: an error means that the stored bytes are corrupt.
 `RegistryEntry::check_indexed_manifest` compares the registry fields with an
 `IndexedManifest` without decoding the inventory.
 
+## Presentation documents
+
+The `presentation` feature adds `Presentation`: the README and the desk icon
+that catalogs show for one package version
+([decision record 0027](../../documentation/decisions/0027-pin-the-package-readme-outside-the-device-path.md),
+[schema](../../schemas/package-presentation.schema.json)). The registry signs
+each document with the repository key under `PRESENTATION_DOMAIN`. A device
+never reads it to install or update a package, so a device without a package
+store leaves the feature off. With the feature off the crate contains no
+presentation code. `decode_presentation` adds about 2 KB of flash memory on
+`thumbv7em-none-eabihf`.
+
+| Field | Limit |
+|---|---|
+| Canonical document | 1024 bytes |
+| `readme.url` | `https://<host>/<owner>/<repository>/<commit>/<path>`, at most 256 bytes. The commit is the full identifier (40 lowercase hexadecimal digits) and directly follows the repository. A 64-digit segment can be a branch name on GitHub, so it is refused. Lowercase host without a port. No query, fragment, percent-encoding, backslash, whitespace, empty segment or dot segment |
+| `readme.size` | 1 to 32768 bytes of CommonMark in UTF-8 |
+| `readme.sha256` | lowercase hexadecimal SHA-256 |
+| `icon.text` | 1 to 8 characters, not blank, no control characters |
+| `icon.color` | 3 bytes: red, green, blue |
+
+Relative links and images in the README resolve against `readme.url`. A
+relative path below the README directory names a file of the released
+revision. A reference with `..` or a leading `/` can leave the revision, for
+example `../main/a.png`. A catalog therefore loads a README image only when
+the resolved URL starts with `https://<host>/<owner>/<repository>/<commit>/`.
+This also assumes that the host serves files by commit at that path, as
+`raw.githubusercontent.com` does. A catalog verifies the README bytes, not the
+images.
+
 ## Example
 
 ```rust

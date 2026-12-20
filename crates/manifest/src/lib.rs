@@ -8,6 +8,8 @@ pub mod developer;
 mod indexed;
 pub mod metadata;
 pub mod namespace;
+#[cfg(feature = "presentation")]
+pub mod presentation;
 mod public_key;
 pub mod registry;
 pub mod repository;
@@ -27,6 +29,11 @@ use miniserde::{Deserialize, Serialize};
 pub use namespace::{
     NAMESPACE_FORMAT_VERSION, NAMESPACE_SCHEMA_URL, Namespace, NamespaceOwner, decode_namespace,
     encode_namespace, identifier_namespace, valid_identifier, valid_namespace,
+};
+#[cfg(feature = "presentation")]
+pub use presentation::{
+    PRESENTATION_DOMAIN, PRESENTATION_FORMAT_VERSION, PRESENTATION_SCHEMA_URL, Presentation,
+    decode_presentation, encode_presentation, presentation_path,
 };
 pub use public_key::{Suite, SuitePublicKey, decode_public_key, encode_public_key};
 pub use registry::{
@@ -112,6 +119,9 @@ pub enum Error {
     InvalidRepository,
     /// An installation transaction journal is malformed.
     InvalidTransaction,
+    /// A presentation document is malformed or outside its limits.
+    #[cfg(feature = "presentation")]
+    InvalidPresentation,
 }
 
 /// A complete Xila archive manifest describing identity and every payload file.
@@ -227,14 +237,17 @@ pub fn validate_path(path: &str) -> Result<(), Error> {
     Ok(())
 }
 
-pub(crate) fn validate_identity(name: &str, version: &str, target: &str) -> Result<(), Error> {
-    if !valid_identifier(name)
-        || version.is_empty()
-        || version.len() > 64
-        || !version
+/// Package versions: 1 to 64 ASCII letters, digits, `.`, `+` and `-`.
+pub(crate) fn valid_version(version: &str) -> bool {
+    !version.is_empty()
+        && version.len() <= 64
+        && version
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b".+-".contains(&b))
-    {
+}
+
+pub(crate) fn validate_identity(name: &str, version: &str, target: &str) -> Result<(), Error> {
+    if !valid_identifier(name) || !valid_version(version) {
         return Err(Error::InvalidIdentifier);
     }
     validate_target(target)
