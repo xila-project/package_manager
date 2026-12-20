@@ -95,12 +95,20 @@ impl SigningKey {
                 invalid("firmware manifest version 1 requires an Ed25519 signing key").into(),
             );
         }
+        let message = xila_firmware_manifest::signed_message(body);
+        self.sign_ed25519(&[message.as_slice()])
+    }
+
+    /// Sign the concatenation of `parts` with plain Ed25519, without suite
+    /// framing. Formats that fix their own algorithm and domain use it.
+    #[cfg(any(feature = "firmware-update", feature = "trust-anchors"))]
+    pub(crate) fn sign_ed25519(&self, parts: &[&[u8]]) -> Result<[u8; 64]> {
         let key = self
             .ed25519
             .as_ref()
-            .ok_or_else(|| invalid("missing Ed25519 signing key"))?;
-        let message = xila_firmware_manifest::signed_message(body);
-        Ok(key.try_multipart_sign(&[message.as_slice()])?.to_bytes())
+            .filter(|_| self.suite == Suite::Ed25519)
+            .ok_or_else(|| invalid("expected an Ed25519 signing key"))?;
+        Ok(key.try_multipart_sign(parts)?.to_bytes())
     }
 }
 
@@ -193,6 +201,18 @@ fn distinct(seed: &Path, public_key: &Path) -> Result<()> {
 
 /// Generate a fresh key pair from the operating system's CSPRNG.
 pub fn generate(seed_path: &Path, public_key_path: &Path, suite: Suite) -> Result<()> {
+    generate_encoded(seed_path, public_key_path, suite, |key| {
+        key.as_bytes().to_vec()
+    })
+}
+
+/// Generate a key pair and write the public key as `encode` formats it.
+pub(crate) fn generate_encoded(
+    seed_path: &Path,
+    public_key_path: &Path,
+    suite: Suite,
+    encode: impl FnOnce(&SuitePublicKey) -> Vec<u8>,
+) -> Result<()> {
     distinct(seed_path, public_key_path)?;
     if fs::symlink_metadata(public_key_path).is_ok() {
         return Err(invalid("public key output already exists").into());
@@ -205,7 +225,7 @@ pub fn generate(seed_path: &Path, public_key_path: &Path, suite: Suite) -> Resul
     getrandom::fill(seed).map_err(|_| invalid("operating system randomness unavailable"))?;
     let key = SigningKey::from_seed(suite, seed)?;
     write_new(seed_path, &encoded, true)?;
-    if let Err(error) = write_new(public_key_path, key.public_key().as_bytes(), false) {
+    if let Err(error) = write_new(public_key_path, &encode(&key.public_key()), false) {
         let _ = fs::remove_file(seed_path);
         return Err(error.into());
     }
