@@ -21,7 +21,7 @@ fn test_key() -> SigningKey {
 }
 
 fn write_seed(directory: &Path) -> std::path::PathBuf {
-    let mut bytes = b"XILA-SEED-V1\0\x01".to_vec();
+    let mut bytes = b"XILA-TLS-ANCHOR-SEED-V1\0\x01".to_vec();
     bytes.extend_from_slice(&TEST_SEED);
     let seed = directory.join("publisher.seed");
     fs::write(&seed, bytes).unwrap();
@@ -455,4 +455,65 @@ fn build_refuses_a_file_above_4096_bytes() {
         .to_string();
     assert!(error.contains("exceed the limit of 4096"), "{error}");
     assert!(!output.exists());
+}
+
+#[test]
+fn only_the_anchor_role_seed_signs_anchor_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let certificates = format!("{FIXTURES}/certificates");
+    let unsigned = directory.path().join("unsigned");
+    run(["anchors", "build", &certificates, path(&unsigned)].into_iter()).unwrap();
+
+    // A seed of another role has the same key bytes under the generic header.
+    let generic = directory.path().join("generic.seed");
+    let mut bytes = b"XILA-SEED-V1\0\x01".to_vec();
+    bytes.extend_from_slice(&TEST_SEED);
+    fs::write(&generic, bytes).unwrap();
+    let output = directory.path().join("output");
+    let error = run([
+        "anchors",
+        "sign",
+        path(&unsigned),
+        path(&output),
+        "--signing-key",
+        path(&generic),
+    ]
+    .into_iter())
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("expected XILA-TLS-ANCHOR-SEED-V1"),
+        "{error}"
+    );
+    assert!(!output.exists());
+
+    // A seed that `anchors key generate` wrote is refused by the other roles.
+    let (seed, public_key) = (
+        directory.path().join("anchors.seed"),
+        directory.path().join("anchors.pub"),
+    );
+    run(["anchors", "key", "generate", path(&seed), path(&public_key)].into_iter()).unwrap();
+    assert!(
+        fs::read(&seed)
+            .unwrap()
+            .starts_with(b"XILA-TLS-ANCHOR-SEED-V1\0\x01")
+    );
+    let derived = directory.path().join("derived.pub");
+    let error = run(["key", "public", path(&seed), path(&derived)].into_iter())
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("expected XILA-SEED-V1"), "{error}");
+    assert!(!derived.exists());
+}
+
+#[test]
+fn output_directories_appear_complete_and_leave_no_partial_directory() {
+    let directory = tempfile::tempdir().unwrap();
+    build_and_sign(directory.path(), &format!("{FIXTURES}/certificates"));
+    let mut names: Vec<_> = fs::read_dir(directory.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["publisher.seed", "signed", "unsigned"]);
 }

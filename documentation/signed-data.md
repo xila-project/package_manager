@@ -53,6 +53,7 @@ exists for external signers.
 | Tagged public key (binary, `.pub` files) | `suite_byte || key payload` | 33 bytes |
 | Public key in JSON metadata | `suite name + ":" + standard padded Base64 of the payload` | `ed25519:` + 44 characters |
 | Private seed file (host only) | `XILA-SEED-V1` `\0` `suite_byte` `seed` | 46 bytes for Ed25519 |
+| Private seed file of the TLS trust anchor publisher (host only) | `XILA-TLS-ANCHOR-SEED-V1` `\0` `suite_byte` `seed` | 57 bytes for Ed25519 |
 
 The suite byte is the algorithm identifier
 (`Suite::from_byte` in `crates/verification/src/suite.rs`):

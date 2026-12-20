@@ -435,7 +435,9 @@ The publisher key is not a package, registry or root key. Keep its private seed
 offline and never use it for another purpose.
 
 ```sh
-# Once: create the publisher key pair. The seed file has mode 0600. The command
+# Once: create the publisher key pair. The seed file has mode 0600 and starts with
+# XILA-TLS-ANCHOR-SEED-V1, so only "anchors sign" accepts it and the package,
+# registry and firmware commands refuse it. The command
 # prints the 64 hexadecimal digits of the public key, which firmware builds take as
 # XILA_TLS_ANCHOR_PUBLIC_KEY, and writes them to the second file.
 xila-package anchors key generate ./publisher/anchors.seed ./publisher/anchors.pub
@@ -452,7 +454,7 @@ xila-package anchors verify ./anchors --public-key ./publisher/anchors.pub
 `build` uses the same `rustls-webpki` conversion as Core (subject, subject public
 key info and name constraints), and stores identical anchors once. It fails when a
 subject has more than eight anchors or a file exceeds 4,096 bytes. `sign` accepts
-only unsigned files and an Ed25519 seed. Copy the files of `./anchors` into the
+only unsigned files and the Ed25519 seed that `anchors key generate` wrote. Copy the files of `./anchors` into the
 file system image directory that `XILA_TRUST_ANCHORS_DIRECTORY` names.
 Publishing the signed set as a registry package is not available yet
 ([issue 158](https://github.com/xila-project/package_manager/issues/158)).
