@@ -51,6 +51,32 @@ return a `Result`: an error means that the stored bytes are corrupt.
 `RegistryEntry::check_indexed_manifest` compares the registry fields with an
 `IndexedManifest` without decoding the inventory.
 
+## Presentation documents
+
+The `presentation` feature adds `Presentation`: the README and the desk icon
+that catalogs show for one package version
+([decision record 0027](../../documentation/decisions/0027-pin-the-package-readme-outside-the-device-path.md),
+[schema](../../schemas/package-presentation.schema.json)). The registry signs
+each document with the repository key under `PRESENTATION_DOMAIN`. A device
+never reads it to install or update a package, so a device without a package
+store leaves the feature off. With the feature off the crate contains no
+presentation code. `decode_presentation` adds about 2 KB of flash memory on
+`thumbv7em-none-eabihf`.
+
+| Field | Limit |
+|---|---|
+| Canonical document | 1024 bytes |
+| `readme.url` | HTTPS, at most 256 bytes, no query or fragment, one path segment is a full commit identifier (40 or 64 lowercase hexadecimal digits) |
+| `readme.size` | 1 to 32768 bytes of CommonMark in UTF-8 |
+| `readme.sha256` | lowercase hexadecimal SHA-256 |
+| `icon.text` | 1 to 8 characters, not blank, no control characters |
+| `icon.color` | 3 bytes: red, green, blue |
+
+Relative links and images in the README resolve against `readme.url`, so they
+name files of the released revision. A catalog verifies the README bytes. It
+cannot verify images: an absolute link to another host or to a branch can
+change after the release.
+
 ## Example
 
 ```rust
