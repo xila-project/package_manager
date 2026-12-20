@@ -11,7 +11,10 @@ use std::{
 };
 
 use miniserde::{Deserialize, Serialize};
-use xila_package_manifest::{RegistryEntry, SemanticVersion, XilaVersion, identifier_namespace};
+use xila_package_manifest::{
+    Presentation, RegistryEntry, SemanticVersion, XilaVersion, identifier_namespace,
+    presentation::Icon,
+};
 
 use crate::{Result, invalid, registry::write_new_file};
 
@@ -43,6 +46,11 @@ pub struct CatalogPackage {
     pub latest_version: String,
     pub versions: Vec<String>,
     pub entry_path: String,
+    /// Signed presentation document of the latest version, if the registry
+    /// has one (decision record 0027).
+    pub presentation_path: Option<String>,
+    /// Desk icon copied from that presentation document.
+    pub icon: Option<Icon>,
 }
 
 /// Unpaged `catalog.json` or one `catalog/<page>.json` page.
@@ -75,7 +83,13 @@ fn compare_versions_descending(left: &str, right: &str) -> Ordering {
 }
 
 /// Build deterministic catalog package summaries sorted by identifier.
-pub fn summarize(entries: &[(String, RegistryEntry)]) -> Result<Vec<CatalogPackage>> {
+///
+/// `presentations` holds the checked presentation documents with their
+/// registry paths.
+pub fn summarize(
+    entries: &[(String, RegistryEntry)],
+    presentations: &[(String, Presentation)],
+) -> Result<Vec<CatalogPackage>> {
     let mut grouped: BTreeMap<&str, Vec<(&str, &RegistryEntry)>> = BTreeMap::new();
     for (path, entry) in entries {
         grouped
@@ -92,6 +106,9 @@ pub fn summarize(entries: &[(String, RegistryEntry)]) -> Result<Vec<CatalogPacka
         });
 
         let (latest_path, latest) = versions[0];
+        let presentation = presentations.iter().find(|(_, presentation)| {
+            presentation.name == latest.name && presentation.version == latest.version
+        });
         let namespace = identifier_namespace(name)
             .ok_or_else(|| invalid(&format!("{name}: invalid package identifier")))?;
         let targets: Vec<String> = versions
@@ -126,6 +143,8 @@ pub fn summarize(entries: &[(String, RegistryEntry)]) -> Result<Vec<CatalogPacka
             latest_version: latest.version.clone(),
             versions: version_strings,
             entry_path: latest_path.to_owned(),
+            presentation_path: presentation.map(|(path, _)| path.clone()),
+            icon: presentation.and_then(|(_, presentation)| presentation.icon.clone()),
         });
     }
 
@@ -134,20 +153,32 @@ pub fn summarize(entries: &[(String, RegistryEntry)]) -> Result<Vec<CatalogPacka
 
 /// Write `catalog.json` (and `catalog/<page>.json` when `packages` exceeds
 /// [`CATALOG_PAGE_SIZE`]) into `output`.
-pub fn write(output: &Path, index_version: u64, entries: &[(String, RegistryEntry)]) -> Result<()> {
-    write_with_page_size(output, index_version, entries, CATALOG_PAGE_SIZE)
+pub fn write(
+    output: &Path,
+    index_version: u64,
+    entries: &[(String, RegistryEntry)],
+    presentations: &[(String, Presentation)],
+) -> Result<()> {
+    write_with_page_size(
+        output,
+        index_version,
+        entries,
+        presentations,
+        CATALOG_PAGE_SIZE,
+    )
 }
 
 fn write_with_page_size(
     output: &Path,
     index_version: u64,
     entries: &[(String, RegistryEntry)],
+    presentations: &[(String, Presentation)],
     page_size: usize,
 ) -> Result<()> {
     if page_size == 0 {
         return Err(invalid("catalog page size must be at least 1").into());
     }
-    let packages = summarize(entries)?;
+    let packages = summarize(entries, presentations)?;
     if packages.len() <= page_size {
         let catalog = Catalog {
             schema: Some(CATALOG_SCHEMA_URL.into()),
@@ -236,7 +267,7 @@ mod tests {
     #[test]
     fn empty_registry_produces_empty_catalog() {
         let temp = tempfile::tempdir().unwrap();
-        write(temp.path(), 1_800_000_000, &[]).unwrap();
+        write(temp.path(), 1_800_000_000, &[], &[]).unwrap();
         assert!(!temp.path().join("catalog").exists());
         let raw = fs::read_to_string(temp.path().join(CATALOG_PATH)).unwrap();
         let decoded: Catalog = miniserde::json::from_str(&raw).unwrap();
@@ -277,7 +308,7 @@ mod tests {
             sample_entry("dev.xila.clock", "0.1.0", "wasm32-wasip1", None, vec![]),
         ];
 
-        let packages = summarize(&entries).unwrap();
+        let packages = summarize(&entries, &[]).unwrap();
         assert_eq!(packages.len(), 1);
         let clock = &packages[0];
         assert_eq!(clock.name, "dev.xila.clock");
@@ -296,6 +327,46 @@ mod tests {
             vec!["1.0.0-rc.1", "0.10.0", "0.2.0", "0.1.0"]
         );
         assert_eq!(clock.entry_path, "packages/dev/xila/clock/1.0.0-rc.1.json");
+    }
+
+    #[test]
+    fn copies_the_presentation_of_the_latest_version_only() {
+        let entries = [
+            sample_entry("dev.xila.clock", "0.1.0", "wasm32-wasip1", None, vec![]),
+            sample_entry("dev.xila.clock", "0.2.0", "wasm32-wasip1", None, vec![]),
+            sample_entry("dev.xila.notes", "1.0.0", "wasm32-wasip1", None, vec![]),
+        ];
+        let presentation = |name: &str, version: &str, text: &str| {
+            (
+                xila_package_manifest::presentation_path(name, version),
+                Presentation {
+                    schema: None,
+                    format_version: xila_package_manifest::PRESENTATION_FORMAT_VERSION,
+                    name: name.into(),
+                    version: version.into(),
+                    readme: None,
+                    icon: Some(Icon {
+                        text: text.into(),
+                        color: vec![1, 2, 3],
+                    }),
+                },
+            )
+        };
+        let packages = summarize(
+            &entries,
+            &[
+                presentation("dev.xila.clock", "0.2.0", "Cl"),
+                presentation("dev.xila.notes", "0.9.0", "No"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            packages[0].presentation_path.as_deref(),
+            Some("presentation/dev/xila/clock/0.2.0.json")
+        );
+        assert_eq!(packages[0].icon.as_ref().unwrap().text, "Cl");
+        assert_eq!(packages[1].presentation_path, None);
+        assert_eq!(packages[1].icon, None);
     }
 
     #[test]
@@ -329,9 +400,10 @@ mod tests {
             first.path(),
             42,
             &[c1.clone(), b2.clone(), a1.clone(), b1.clone()],
+            &[],
         )
         .unwrap();
-        write(second.path(), 42, &[a1, b1, b2, c1]).unwrap();
+        write(second.path(), 42, &[a1, b1, b2, c1], &[]).unwrap();
 
         let bytes_first = fs::read(first.path().join(CATALOG_PATH)).unwrap();
         let bytes_second = fs::read(second.path().join(CATALOG_PATH)).unwrap();
@@ -365,7 +437,7 @@ mod tests {
             .collect();
 
         let temp = tempfile::tempdir().unwrap();
-        write_with_page_size(temp.path(), 99, &entries, 2).unwrap();
+        write_with_page_size(temp.path(), 99, &entries, &[], 2).unwrap();
 
         let top_raw = fs::read_to_string(temp.path().join(CATALOG_PATH)).unwrap();
         let top: CatalogPages = miniserde::json::from_str(&top_raw).unwrap();

@@ -18,6 +18,8 @@ default = ["planner"]
 # Bounded dependency planner over registry entries.
 planner = []
 firmware-update = ["dep:xila-firmware-manifest"]
+# Verify presentation documents (README and desk icon) for a package store.
+presentation = ["xila-package-manifest/presentation"]
 slh-dsa-sha2-128s = ["xila-package-verification/slh-dsa-sha2-128s"]
 
 [dependencies]

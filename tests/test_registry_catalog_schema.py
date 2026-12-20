@@ -29,6 +29,13 @@ class RegistryCatalogSchemaTests(unittest.TestCase):
         minimal["packages"][0]["license"] = None
         VALIDATOR.validate(minimal)
 
+        presented = copy.deepcopy(CATALOG)
+        presented["packages"][0]["presentation_path"] = "presentation/dev/xila/clock/0.1.0.json"
+        presented["packages"][0]["icon"] = {"text": "Cl", "color": [1, 2, 3]}
+        VALIDATOR.validate(presented)
+        presented["packages"][0].update(presentation_path=None, icon=None)
+        VALIDATOR.validate(presented)
+
         paged = {
             "$schema": SCHEMA["$id"],
             "format_version": 1,
@@ -49,6 +56,10 @@ class RegistryCatalogSchemaTests(unittest.TestCase):
             lambda c: c["packages"][0].update(name="xila.clock"),
             lambda c: c["packages"][0].update(license="MIT; rm"),
             lambda c: c.update(pages=["catalog/1.json", "catalog/2.json"]),
+            lambda c: c["packages"][0].update(presentation_path="packages/dev/xila/clock/0.1.0.json"),
+            lambda c: c["packages"][0].update(presentation_path="presentation/../root.json"),
+            lambda c: c["packages"][0].update(icon={"text": "", "color": [1, 2, 3]}),
+            lambda c: c["packages"][0].update(icon={"text": "Cl", "color": [1, 2]}),
         ]
         for change in invalid_cases:
             broken = copy.deepcopy(CATALOG)

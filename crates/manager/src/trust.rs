@@ -404,6 +404,25 @@ impl TrustedRoot {
         self.authorize_package_key(package_key)?;
         Ok(entry)
     }
+
+    /// Authenticate a presentation document (README and desk icon) by its
+    /// own signature. The index does not list presentation documents, so
+    /// this proves origin, not freshness. The caller checks that the name and
+    /// version equal the entry that it shows. See decision record 0027.
+    #[cfg(feature = "presentation")]
+    pub fn verify_presentation(&self, bytes: &[u8], sig: &[u8]) -> Result<manifest::Presentation> {
+        if bytes.len() > manifest::presentation::MAX_PRESENTATION_BYTES {
+            return Err(manifest::Error::TooLarge.into());
+        }
+        signer(
+            self.repository_keys(),
+            manifest::PRESENTATION_DOMAIN,
+            bytes,
+            sig,
+        )?;
+        Ok(manifest::decode_presentation(bytes)?)
+    }
+
     fn authorize_package_key(&self, key: SuitePublicKey) -> Result<()> {
         if !self.root.package_policy.allows(key.suite()) {
             return Err(Error::Unauthorized);
@@ -1102,6 +1121,44 @@ mod tests {
                 )
                 .err(),
             Some(Error::InvalidSignature)
+        );
+    }
+
+    #[cfg(feature = "presentation")]
+    #[test]
+    fn presentations_need_the_repository_key_and_their_domain() {
+        let trusted = trusted();
+        let presentation = manifest::Presentation {
+            schema: None,
+            format_version: manifest::PRESENTATION_FORMAT_VERSION,
+            name: "dev.xila.clock".into(),
+            version: "0.1.0".into(),
+            readme: None,
+            icon: Some(manifest::presentation::Icon {
+                text: "Cl".into(),
+                color: alloc::vec![1, 2, 3],
+            }),
+        };
+        let encoded = manifest::encode_presentation(&presentation).unwrap();
+        let bytes = encoded.as_bytes();
+        let domain = manifest::PRESENTATION_DOMAIN;
+        assert_eq!(
+            trusted.verify_presentation(bytes, &sign(&key(2), domain, bytes)),
+            Ok(presentation)
+        );
+        for signature in [
+            sign(&key(3), domain, bytes),
+            sign(&key(2), ENTRY_DOMAIN, bytes),
+        ] {
+            assert_eq!(
+                trusted.verify_presentation(bytes, &signature),
+                Err(Error::InvalidSignature)
+            );
+        }
+        let big = alloc::vec![b' '; manifest::presentation::MAX_PRESENTATION_BYTES + 1];
+        assert_eq!(
+            trusted.verify_presentation(&big, &[0; 64]),
+            Err(Error::Metadata(manifest::Error::TooLarge))
         );
     }
 
