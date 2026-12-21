@@ -27,6 +27,11 @@ Add the command set `xila-package anchors`, with the operations `build`, `sign`,
 - `verify` runs the checks of the device reader for every file of a directory.
 - `key generate` writes a tagged Ed25519 seed (mode 0600) and a public key file
   of 64 lowercase hexadecimal digits, the form of `XILA_TLS_ANCHOR_PUBLIC_KEY`.
+  The seed starts with `XILA-TLS-ANCHOR-SEED-V1` instead of `XILA-SEED-V1`.
+  `sign` accepts only this header, and the package, registry and firmware
+  commands refuse it, so one key cannot serve the anchor role and another role.
+  A device pins the anchor key at build time and cannot check the role later,
+  so the seed file carries the role ([issue 161](https://github.com/xila-project/package_manager/issues/161)).
 
 The format, the parser and the signature check are in the `no_std` crate
 `xila-package-verification`, behind the Cargo feature `trust-anchors`. The

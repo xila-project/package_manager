@@ -14,6 +14,11 @@ use zeroize::Zeroizing;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const SEED_HEADER: &[u8] = b"XILA-SEED-V1\0";
+/// Header of the seed of a TLS trust anchor publisher. No other role accepts
+/// it, and the anchors command accepts no other header, so one key cannot
+/// serve both the anchor role and the package, registry or firmware role.
+#[cfg(feature = "trust-anchors")]
+pub(crate) const ANCHOR_SEED_HEADER: &[u8] = b"XILA-TLS-ANCHOR-SEED-V1\0";
 const MAX_SEED_LENGTH: usize = 80;
 
 fn seed_length(suite: Suite) -> Result<usize> {
@@ -147,19 +152,30 @@ pub(super) fn write_new(path: &Path, bytes: &[u8], private: bool) -> io::Result<
     result
 }
 
-/// Read a tagged seed file, refusing symlinks, special files and trailing bytes.
+/// Read a seed file of the package, registry, root and firmware roles.
 pub fn read_seed(path: &Path) -> Result<SigningKey> {
+    read_seed_with_header(path, SEED_HEADER)
+}
+
+/// Read a tagged seed file that starts with `header`, refusing symlinks,
+/// special files and trailing bytes.
+pub(crate) fn read_seed_with_header(path: &Path, header: &[u8]) -> Result<SigningKey> {
     if !fs::symlink_metadata(path)?.is_file() {
         return Err(invalid("signing key must be a regular file").into());
     }
     let mut buffer = Zeroizing::new(Vec::new());
     File::open(path)?
-        .take((SEED_HEADER.len() + 1 + MAX_SEED_LENGTH + 1) as u64)
+        .take((header.len() + 1 + MAX_SEED_LENGTH + 1) as u64)
         .read_to_end(&mut buffer)?;
     let (suite, seed) = buffer
-        .strip_prefix(SEED_HEADER)
+        .strip_prefix(header)
         .and_then(<[u8]>::split_first)
-        .ok_or_else(|| invalid("unsupported signing key format, expected XILA-SEED-V1"))?;
+        .ok_or_else(|| {
+            invalid(&format!(
+                "unsupported signing key format, expected {}",
+                String::from_utf8_lossy(&header[..header.len() - 1])
+            ))
+        })?;
     SigningKey::from_seed(Suite::from_byte(*suite)?, seed)
 }
 
@@ -201,27 +217,29 @@ fn distinct(seed: &Path, public_key: &Path) -> Result<()> {
 
 /// Generate a fresh key pair from the operating system's CSPRNG.
 pub fn generate(seed_path: &Path, public_key_path: &Path, suite: Suite) -> Result<()> {
-    generate_encoded(seed_path, public_key_path, suite, |key| {
+    generate_encoded(seed_path, public_key_path, suite, SEED_HEADER, |key| {
         key.as_bytes().to_vec()
     })
 }
 
-/// Generate a key pair and write the public key as `encode` formats it.
+/// Generate a key pair, write the seed after `header` and write the public key
+/// as `encode` formats it.
 pub(crate) fn generate_encoded(
     seed_path: &Path,
     public_key_path: &Path,
     suite: Suite,
+    header: &[u8],
     encode: impl FnOnce(&SuitePublicKey) -> Vec<u8>,
 ) -> Result<()> {
     distinct(seed_path, public_key_path)?;
     if fs::symlink_metadata(public_key_path).is_ok() {
         return Err(invalid("public key output already exists").into());
     }
-    let length = SEED_HEADER.len() + 1 + seed_length(suite)?;
+    let length = header.len() + 1 + seed_length(suite)?;
     let mut encoded = Zeroizing::new(vec![0; length]);
-    encoded[..SEED_HEADER.len()].copy_from_slice(SEED_HEADER);
-    encoded[SEED_HEADER.len()] = suite as u8;
-    let seed = &mut encoded[SEED_HEADER.len() + 1..];
+    encoded[..header.len()].copy_from_slice(header);
+    encoded[header.len()] = suite as u8;
+    let seed = &mut encoded[header.len() + 1..];
     getrandom::fill(seed).map_err(|_| invalid("operating system randomness unavailable"))?;
     let key = SigningKey::from_seed(suite, seed)?;
     write_new(seed_path, &encoded, true)?;

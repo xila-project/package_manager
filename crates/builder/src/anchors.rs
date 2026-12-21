@@ -10,6 +10,7 @@ use getargs_derive::{GetArgs, Subcommand};
 use rustls_pki_types::CertificateDer;
 use std::{
     collections::BTreeMap,
+    ffi::OsString,
     fs,
     path::{Path, PathBuf},
 };
@@ -51,7 +52,8 @@ pub enum Operation<'a> {
         input: &'a str,
         /// New directory for the signed anchor files.
         output: &'a str,
-        /// Tagged private Ed25519 seed file of the publisher.
+        /// Private Ed25519 seed file of the publisher that `anchors key
+        /// generate` wrote. Seeds of other roles are refused.
         #[arg(long)]
         signing_key: &'a str,
     },
@@ -79,7 +81,8 @@ pub struct KeyCommand<'a> {
 pub enum KeyOperation<'a> {
     /// Create a publisher key pair and print the public key.
     Generate {
-        /// New tagged private seed file, created owner-only (mode 0600).
+        /// New private seed file for the anchors role, created owner-only
+        /// (mode 0600). Only `anchors sign` accepts it.
         seed: &'a str,
         /// New file for the 64 hexadecimal digits of the public key.
         public_key: &'a str,
@@ -152,14 +155,47 @@ fn read_files(directory: &Path) -> Result<Vec<Stored>> {
     Ok(files)
 }
 
-/// Create `output` and write `files` into it. Every file is complete before
-/// the directory exists, so a failure leaves nothing but I/O errors to report.
+/// Create `output` and write `files` into it. The files go into a sibling
+/// directory `.<name>.partial` first, and a rename gives it the final name.
+/// A failure removes the partial directory. A process that stops before the
+/// rename leaves the partial directory and no `output`, so `output` is never
+/// incomplete. A stale partial directory makes the next run fail until the
+/// operator removes it. The existence check and the rename are not atomic: on
+/// Linux, the rename replaces an empty `output` that another process creates
+/// between them.
 fn publish(output: &Path, files: &[([u8; 32], Vec<u8>)]) -> Result<()> {
-    fs::create_dir(output)?;
+    if fs::symlink_metadata(output).is_ok() {
+        return Err(invalid(&format!("{}: already exists", output.display())).into());
+    }
+    let name = output
+        .file_name()
+        .ok_or_else(|| invalid(&format!("{}: output has no name", output.display())))?;
+    let mut partial_name = OsString::from(".");
+    partial_name.push(name);
+    partial_name.push(".partial");
+    let partial = output.with_file_name(partial_name);
+    fs::create_dir(&partial).map_err(|error| {
+        std::io::Error::new(
+            error.kind(),
+            format!(
+                "{}: cannot create the partial directory ({error}). Remove it if an earlier run stopped",
+                partial.display()
+            ),
+        )
+    })?;
+    let result = write_files(&partial, files).and_then(|()| fs::rename(&partial, output));
+    if result.is_err() {
+        // This process created the directory and wrote only its own files.
+        let _ = fs::remove_dir_all(&partial);
+    }
+    Ok(result?)
+}
+
+fn write_files(directory: &Path, files: &[([u8; 32], Vec<u8>)]) -> std::io::Result<()> {
     for (hash, bytes) in files {
         let name = file_name(hash);
         let name = std::str::from_utf8(&name).expect("hexadecimal digits");
-        key::write_new(&output.join(name), bytes, false)?;
+        key::write_new(&directory.join(name), bytes, false)?;
     }
     Ok(())
 }
@@ -241,7 +277,7 @@ fn read_public_key(path: &Path) -> Result<PublicKey> {
 }
 
 fn sign(input: &Path, output: &Path, signing_key: &Path) -> Result<()> {
-    let signer = key::read_seed(signing_key)?;
+    let signer = key::read_seed_with_header(signing_key, key::ANCHOR_SEED_HEADER)?;
     let public_key = signer.public_key();
     if public_key.suite() != Suite::Ed25519 {
         return Err(invalid("anchor files need an Ed25519 publisher key").into());
@@ -279,11 +315,59 @@ fn verify(directory: &Path, public_key: &Path) -> Result<()> {
 }
 
 fn generate(seed: &Path, public_key: &Path) -> Result<()> {
-    key::generate_encoded(seed, public_key, Suite::Ed25519, |key| {
-        let mut digits = encode_sha256(key.as_bytes()[1..].try_into().expect("Ed25519 key"));
-        digits.push('\n');
-        digits.into_bytes()
-    })?;
+    key::generate_encoded(
+        seed,
+        public_key,
+        Suite::Ed25519,
+        key::ANCHOR_SEED_HEADER,
+        |key| {
+            let mut digits = encode_sha256(key.as_bytes()[1..].try_into().expect("Ed25519 key"));
+            digits.push('\n');
+            digits.into_bytes()
+        },
+    )?;
     println!("{}", fs::read_to_string(public_key)?.trim_end());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn publish_leaves_neither_the_output_nor_a_partial_directory_after_a_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("output");
+        // The second write fails because the file name exists.
+        let files = [([1; 32], vec![1]), ([1; 32], vec![2])];
+        assert!(publish(&output, &files).is_err());
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn publish_names_a_stale_partial_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("output");
+        fs::create_dir(temp.path().join(".output.partial")).unwrap();
+        let error = publish(&output, &[([1; 32], vec![1])])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(".output.partial"), "{error}");
+        assert!(!output.exists());
+    }
+
+    #[test]
+    fn publish_creates_the_output_in_one_step() {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("output");
+        publish(&output, &[([1; 32], vec![1]), ([2; 32], vec![2])]).unwrap();
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 2);
+        assert_eq!(
+            fs::read_dir(temp.path()).unwrap().count(),
+            1,
+            "no partial directory remains"
+        );
+        assert!(publish(&output, &[([3; 32], vec![3])]).is_err());
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 2);
+    }
 }
