@@ -160,7 +160,9 @@ fn read_files(directory: &Path) -> Result<Vec<Stored>> {
 /// A failure removes the partial directory. A process that stops before the
 /// rename leaves the partial directory and no `output`, so `output` is never
 /// incomplete. A stale partial directory makes the next run fail until the
-/// operator removes it.
+/// operator removes it. The existence check and the rename are not atomic: on
+/// Linux, the rename replaces an empty `output` that another process creates
+/// between them.
 fn publish(output: &Path, files: &[([u8; 32], Vec<u8>)]) -> Result<()> {
     if fs::symlink_metadata(output).is_ok() {
         return Err(invalid(&format!("{}: already exists", output.display())).into());
@@ -172,7 +174,15 @@ fn publish(output: &Path, files: &[([u8; 32], Vec<u8>)]) -> Result<()> {
     partial_name.push(name);
     partial_name.push(".partial");
     let partial = output.with_file_name(partial_name);
-    fs::create_dir(&partial)?;
+    fs::create_dir(&partial).map_err(|error| {
+        std::io::Error::new(
+            error.kind(),
+            format!(
+                "{}: cannot create the partial directory ({error}). Remove it if an earlier run stopped",
+                partial.display()
+            ),
+        )
+    })?;
     let result = write_files(&partial, files).and_then(|()| fs::rename(&partial, output));
     if result.is_err() {
         // This process created the directory and wrote only its own files.
@@ -332,6 +342,18 @@ mod tests {
         let files = [([1; 32], vec![1]), ([1; 32], vec![2])];
         assert!(publish(&output, &files).is_err());
         assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn publish_names_a_stale_partial_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let output = temp.path().join("output");
+        fs::create_dir(temp.path().join(".output.partial")).unwrap();
+        let error = publish(&output, &[([1; 32], vec![1])])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(".output.partial"), "{error}");
+        assert!(!output.exists());
     }
 
     #[test]
