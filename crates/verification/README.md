@@ -206,10 +206,10 @@ the installer stack.
 The focused matrix expects installed Cortex-M and WebAssembly targets; override
 `VERIFICATION_TARGETS` for a narrower check and report that restriction.
 For linked, allocation-free targets and realistic size measurements, use
-`tools/verification_probe/check.sh` from [Xila Core](https://github.com/xila-project/core),
-which pins its verification dependency to an older immutable revision until
-it is explicitly migrated to the newly renamed Cargo package. The standalone
-workspace checks and the linked-device probes are complementary.
+`tools/verification_probe/check.sh` from [Xila Core](https://github.com/xila-project/core).
+The probe depends on this crate under the name `verification`, from the `main`
+branch, and its `Cargo.lock` holds the exact commit. The standalone workspace
+checks and the linked-device probes are complementary.
 
 ## Design decisions
 
