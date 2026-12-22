@@ -74,14 +74,14 @@ fn signer(
     domain: &[u8],
     bytes: &[u8],
     signature: &[u8],
-) -> Result<usize> {
+) -> Result<SuitePublicKey> {
     let suite = Suite::from_signature(signature).map_err(verification_error)?;
     let mut found = None;
-    for (index, key) in keys.into_iter().enumerate() {
+    for key in keys {
         let key = key?;
         if found.is_none() && key.suite() == suite {
             match key.verify_document(domain, bytes, signature) {
-                Ok(()) => found = Some(index),
+                Ok(()) => found = Some(key),
                 Err(xila_package_verification::Error::UnsupportedSuite) => {
                     return Err(Error::UnsupportedSuite);
                 }
@@ -90,6 +90,30 @@ fn signer(
         }
     }
     found.ok_or(Error::InvalidSignature)
+}
+
+/// Authenticate a `root.json` and check its form. The signer must also be a
+/// root key of the document itself. A device saves the root keys of the
+/// accepted document, so it can authenticate the same document again.
+fn signed_root(
+    keys: impl IntoIterator<Item = Result<SuitePublicKey>>,
+    bytes: &[u8],
+    signature: &[u8],
+) -> Result<Root> {
+    if bytes.len() > manifest::MAX_MANIFEST_BYTES {
+        return Err(manifest::Error::TooLarge.into());
+    }
+    let key = signer(keys, ROOT_DOMAIN, bytes, signature)?;
+    let root = decode_root(bytes)?;
+    manifest::require_canonical(&root, bytes)?;
+    if !root
+        .root_keys
+        .iter()
+        .any(|listed| listed.public_key_bytes() == Ok(key))
+    {
+        return Err(Error::Unauthorized);
+    }
+    Ok(root)
 }
 
 fn reject_role_reuse(
@@ -210,7 +234,7 @@ impl TrustedRoot {
     }
 
     /// Accept a first `root.json` signed by one of the keys pinned on the
-    /// device. Pass the persisted root version and policy floor together.
+    /// device, which the document must also list as a root key. Pass the persisted root version and policy floor together.
     /// For a fresh repository, pass version zero and the default policy floor.
     pub fn bootstrap(
         bytes: &[u8],
@@ -219,39 +243,78 @@ impl TrustedRoot {
         minimum_version: u64,
         minimum_policy: PolicyFloor,
     ) -> Result<Self> {
-        if bytes.len() > manifest::MAX_MANIFEST_BYTES {
-            return Err(manifest::Error::TooLarge.into());
-        }
         let hybrid_required = minimum_policy.root == SuitePolicy::HybridRequired
             || pinned.iter().any(|key| key.suite().is_hybrid());
         for key in pinned {
             key.validate().map_err(verification_error)?;
         }
-        let pin_policy = if hybrid_required {
-            SuitePolicy::HybridRequired
+        let (signers, minimum_policy) = if hybrid_required {
+            let root = SuitePolicy::HybridRequired;
+            (
+                root,
+                PolicyFloor {
+                    root,
+                    ..minimum_policy
+                },
+            )
         } else {
-            SuitePolicy::Ed25519
+            (SuitePolicy::Ed25519, minimum_policy)
         };
-        let allowed_pins = pinned
+        Self::authenticate(bytes, sig, pinned, signers, minimum_version, minimum_policy)
+    }
+
+    /// Accept `root.json` with the root keys of the last accepted root, which
+    /// the device saved. Pass the version and the policy floor of that root.
+    ///
+    /// The document can be the accepted root again or a later one. When no
+    /// saved key signed it, the result is [`Error::InvalidSignature`]. Then
+    /// apply each published version in turn, from the saved version, with the
+    /// root keys of the version before it. A key that a root removes cannot
+    /// sign a later one.
+    pub fn resume(
+        bytes: &[u8],
+        sig: &[u8],
+        root_keys: &[SuitePublicKey],
+        minimum_version: u64,
+        minimum_policy: PolicyFloor,
+    ) -> Result<Self> {
+        let signers = SuitePolicy::Ed25519OrHybrid;
+        Self::authenticate(
+            bytes,
+            sig,
+            root_keys,
+            signers,
+            minimum_version,
+            minimum_policy,
+        )
+    }
+
+    /// Only the `keys` that the policy `signers` allows can sign the root. No
+    /// key of `keys` can have another role in it.
+    fn authenticate(
+        bytes: &[u8],
+        sig: &[u8],
+        keys: &[SuitePublicKey],
+        signers: SuitePolicy,
+        minimum_version: u64,
+        minimum_policy: PolicyFloor,
+    ) -> Result<Self> {
+        let allowed = keys
             .iter()
             .copied()
-            .filter(|key| pin_policy.allows(key.suite()))
+            .filter(|key| signers.allows(key.suite()))
             .map(Ok);
-        signer(allowed_pins, ROOT_DOMAIN, bytes, sig)?;
-        let root = decode_root(bytes)?;
-        manifest::require_canonical(&root, bytes)?;
+        let root = signed_root(allowed, bytes, sig)?;
         if root.version < minimum_version {
             return Err(Error::Rollback);
         }
-        if !minimum_policy.allows(&root)
-            || (hybrid_required && root.root_policy != SuitePolicy::HybridRequired)
-        {
+        if !minimum_policy.allows(&root) {
             return Err(Error::Unauthorized);
         }
-        reject_role_reuse(&root.repository_keys, pinned.iter().copied().map(Ok))?;
-        reject_role_reuse(&root.firmware_keys, pinned.iter().copied().map(Ok))?;
+        reject_role_reuse(&root.repository_keys, keys.iter().copied().map(Ok))?;
+        reject_role_reuse(&root.firmware_keys, keys.iter().copied().map(Ok))?;
         let mut trusted = Self::from_root(root)?;
-        trusted.pinned = pinned.to_vec();
+        trusted.pinned = keys.to_vec();
         Ok(trusted)
     }
 
@@ -263,21 +326,18 @@ impl TrustedRoot {
     pub fn first_use(bytes: &[u8], sig: &[u8]) -> Result<(Self, SuitePublicKey)> {
         let mut trusted = Self::from_root(decode_root(bytes)?)?;
         manifest::require_canonical(trusted.root(), bytes)?;
-        let index = signer(trusted.root_keys(), ROOT_DOMAIN, bytes, sig)?;
-        let key = trusted.root.root_keys[index].public_key_bytes()?;
+        let key = signer(trusted.root_keys(), ROOT_DOMAIN, bytes, sig)?;
         trusted.pinned.push(key);
         Ok((trusted, key))
     }
 
     /// Move to the next `root.json`: it must have a higher version and be
-    /// signed by a root key of **this** root. Apply each version in turn.
+    /// signed by a root key of **this** root that it lists itself. Apply each
+    /// version in turn. To replace a root key, publish two versions: the old
+    /// key signs one that lists both keys, then the new key signs one that
+    /// lists only itself.
     pub fn update(&self, bytes: &[u8], sig: &[u8]) -> Result<Self> {
-        if bytes.len() > manifest::MAX_MANIFEST_BYTES {
-            return Err(manifest::Error::TooLarge.into());
-        }
-        signer(self.root_keys(), ROOT_DOMAIN, bytes, sig)?;
-        let root = decode_root(bytes)?;
-        manifest::require_canonical(&root, bytes)?;
+        let root = signed_root(self.root_keys(), bytes, sig)?;
         if root.version <= self.root.version {
             return Err(Error::Rollback);
         }
@@ -694,6 +754,10 @@ mod tests {
     }
 
     fn root_json(version: u64, root: &SigningKey, repository: &SigningKey) -> String {
+        rotation_json(version, &[root], repository)
+    }
+
+    fn rotation_json(version: u64, roots: &[&SigningKey], repository: &SigningKey) -> String {
         encode_root(&Root {
             schema: Some(ROOT_SCHEMA_URL.into()),
             format_version: TRUST_FORMAT_VERSION,
@@ -702,7 +766,11 @@ mod tests {
             repository_policy: xila_package_manifest::SuitePolicy::Ed25519,
             package_policy: xila_package_manifest::SuitePolicy::Ed25519,
             version,
-            root_keys: vec![named("root", root)],
+            root_keys: roots
+                .iter()
+                .enumerate()
+                .map(|(index, key)| named(&format!("root-{index}"), key))
+                .collect(),
             repository_keys: vec![named("repository", repository)],
         })
         .unwrap()
@@ -771,12 +839,10 @@ mod tests {
         };
         let mut next = initial.root().clone();
         next.version += 1;
-        next.root_keys = vec![named("next", &key(4))];
+        next.root_keys = vec![named("root", &key(1)), named("next", &key(4))];
         next.repository_keys = vec![named("online", &key(5))];
-        for previous in [1, 2] {
-            next.firmware_keys = vec![named("firmware", &key(previous))];
-            assert_eq!(change(&initial, &next, 1).err(), Some(Error::Unauthorized));
-        }
+        next.firmware_keys = vec![named("firmware", &key(2))];
+        assert_eq!(change(&initial, &next, 1).err(), Some(Error::Unauthorized));
         next.firmware_keys = vec![named("firmware", &key(3))];
         let delegated = change(&initial, &next, 1).unwrap();
         let entry = encode_registry_entry(&entry()).unwrap();
@@ -789,9 +855,10 @@ mod tests {
         );
         next.version += 1;
         next.firmware_keys.clear();
+        next.root_keys = vec![named("next", &key(4))];
         let revoked = change(&delegated, &next, 4).unwrap();
         assert!(revoked.root().firmware_keys.is_empty());
-        next.root_keys = vec![named("root", &key(3))];
+        next.root_keys = vec![named("next", &key(4)), named("root", &key(3))];
         assert_eq!(
             change(&delegated, &next, 4).err(),
             Some(Error::Unauthorized)
@@ -1093,8 +1160,9 @@ mod tests {
     #[test]
     fn root_rotation_needs_the_previous_root_key_and_a_higher_version() {
         let trusted = trusted();
-        // Rotate both keys: version 2 signed by the old root key.
-        let next = root_json(2, &key(3), &key(4));
+        // Rotate both keys: the old root key signs version 2, which lists it
+        // and the new one.
+        let next = rotation_json(2, &[&key(1), &key(3)], &key(4));
         let rotated = trusted
             .update(
                 next.as_bytes(),
@@ -1102,6 +1170,17 @@ mod tests {
             )
             .unwrap();
         assert_eq!(rotated.version(), 2);
+        // A root that does not list its signer could not be accepted again.
+        let unlisted = root_json(2, &key(3), &key(4));
+        assert_eq!(
+            trusted
+                .update(
+                    unlisted.as_bytes(),
+                    &sign(&key(1), ROOT_DOMAIN, unlisted.as_bytes())
+                )
+                .err(),
+            Some(Error::Unauthorized)
+        );
         // The new root key alone cannot introduce itself.
         assert_eq!(
             trusted
@@ -1133,6 +1212,51 @@ mod tests {
                 )
                 .err(),
             Some(Error::InvalidSignature)
+        );
+    }
+
+    #[test]
+    fn saved_root_keys_follow_each_version_and_drop_a_removed_key() {
+        let public = |seed| SuitePublicKey::from_ed25519(key(seed).verifying_key().as_bytes());
+        let resume = |text: &str, by: u8, keys: &[SuitePublicKey], version| {
+            let signature = sign(&key(by), ROOT_DOMAIN, text.as_bytes());
+            let floor = PolicyFloor::default();
+            TrustedRoot::resume(text.as_bytes(), &signature, keys, version, floor)
+        };
+        let saved =
+            |trusted: &TrustedRoot| -> Vec<_> { trusted.root_keys().map(Result::unwrap).collect() };
+        let first = root_json(1, &key(1), &key(2));
+        let both = rotation_json(2, &[&key(1), &key(3)], &key(4));
+        let last = root_json(3, &key(3), &key(4));
+
+        // The first keys do not reach version 3 without version 2.
+        let keys = [public(1)];
+        assert!(resume(&first, 1, &keys, 1).is_ok());
+        assert_eq!(
+            resume(&last, 3, &keys, 1).err(),
+            Some(Error::InvalidSignature)
+        );
+        let keys = saved(&resume(&both, 1, &keys, 1).unwrap());
+        assert_eq!(keys, [public(1), public(3)]);
+        // The same version is accepted again, an older one is not.
+        assert!(resume(&both, 1, &keys, 2).is_ok());
+        assert_eq!(resume(&first, 1, &keys, 2).err(), Some(Error::Rollback));
+        let keys = saved(&resume(&last, 3, &keys, 2).unwrap());
+        assert_eq!(keys, [public(3)]);
+        // The removed key signs nothing more, at the same or a later version.
+        for version in [3, 4] {
+            let forged = rotation_json(version, &[&key(1), &key(3)], &key(5));
+            assert_eq!(
+                resume(&forged, 1, &keys, 3).err(),
+                Some(Error::InvalidSignature)
+            );
+        }
+        // A saved key cannot take the repository role.
+        let reused = root_json(4, &key(3), &key(1));
+        let keys = [public(1), public(3)];
+        assert_eq!(
+            resume(&reused, 3, &keys, 3).err(),
+            Some(Error::Unauthorized)
         );
     }
 

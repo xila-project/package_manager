@@ -90,8 +90,13 @@ for that role, and a policy can only be tightened, never relaxed.
   trusted root (`TrustedRoot::bootstrap` and `TrustedRoot::update` in
   `crates/manager/src/trust.rs`). The host writes it with
   `xila-package registry root` (`crates/builder/src/registry.rs`).
-- Verified by: the pinned root key, then the root keys of the current root.
-  The root version must strictly increase (`Error::Rollback` otherwise).
+- Verified by: the pinned root key, then the root keys of the last accepted
+  root (`TrustedRoot::resume`). The signer must also be in the `root_keys` of
+  the document (`Error::Unauthorized` otherwise). The version must not be lower
+  than the accepted one (`Error::Rollback` otherwise).
+- Published copies: `roots/<version>.json` and `.sig` hold the same bytes for
+  each version, the current one included ([decision
+  0029](decisions/0029-publish-each-root-version.md)).
 
 ### `index.json` (registry index, format version 3)
 

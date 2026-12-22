@@ -974,7 +974,7 @@ fn registry_publication_checks_ownership_and_key_rotations() {
     fs::remove_file(&second_rotation).unwrap();
     rejects(
         &["registry", "check", &path("registry")],
-        "rotation signature has no record",
+        "signature has no signed document",
     );
     fs::write(&second_rotation, record).unwrap();
 

@@ -364,8 +364,10 @@ xila-package registry sign ./registry ./root.pub ./repository.seed ./_site --exp
 xila-package registry verify-signed ./_site ./root.pub
 ```
 
-`registry root` writes `root.json` and `root.json.sig`. `registry sign`
-checks the registry, signs its entries, copies the package-signed rotations
+`registry root` writes `root.json` and `root.json.sig`. Before you write a new
+root, move the current one to `roots/<version>.json`; see [Changing the root
+key](../../documentation/registry-trust.md#changing-the-root-key). `registry sign`
+checks the registry, publishes each root version in `roots/`, signs its entries, copies the package-signed rotations
 and creates the signed index. The index uses the signing time unless you
 supply `--version`. `verify-signed` checks the published files and rotation
 chains from the pinned root. It checks expiry with the current time by

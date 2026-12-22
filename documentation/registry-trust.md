@@ -25,6 +25,7 @@ with directory separators. For example, the entry for
 | File | Format version | Signature domain |
 |---|---|---|
 | `root.json` | 3 | `XILA-REGISTRY-ROOT-V3\0` |
+| `roots/<version>.json` | 3 | `XILA-REGISTRY-ROOT-V3\0` |
 | `index.json` | 3 | `XILA-REGISTRY-INDEX-V3\0` |
 | `packages/<identifier>/<version>.json` | 5 | `XILA-REGISTRY-ENTRY-V5\0` |
 | `rotations/<identifier>/<generation>.json` | 2 | `XILA-PACKAGE-KEY-ROTATION-V2\0` |
@@ -141,6 +142,30 @@ The migration uses the new entry, index and origin formats and reverse-DNS
 identifiers for all packages. The old developer-key and namespace
 authorization formats are retired. Published releases and tags are preserved.
 
+## Changing the root key
+
+`roots/<version>.json` holds each version of `root.json` with its signature, the
+current version included. A device follows them when no root key that it saved
+signed the current `root.json`. The key that signs a root must be in the
+`root_keys` of that root, so a change of the root key takes two versions
+([decision 0029](decisions/0029-publish-each-root-version.md)):
+
+1. Move the current `root.json` and `root.json.sig` to `roots/<version>.json`
+   and `roots/<version>.json.sig` in the checkout. Do not change their bytes.
+2. Offline, sign the next version with the old root key. Name the new root key
+   with `registry root --next-root-public-key <file> --next-root-id <name>`.
+3. Move this version to `roots/` too. Offline, sign the version after it with
+   the new root key, without the two options.
+4. Replace `root.pub` with the new public key. New firmware pins this key.
+
+Do steps 1 and 2 in one publication. You can do steps 3 and 4 later. For a new
+root with the same root key, do step 1 and sign the next version.
+
+`registry check` refuses a gap in the versions and a version that the one before
+it did not authorize. With `--previous`, it also refuses a new root when the
+approved one is not in `roots/`. `registry sign` publishes the current version
+in `roots/`, so do not add that file to the checkout.
+
 ## Device verification
 
 1. Authenticate `root.json` with `TrustedRoot::bootstrap` from the pinned root.
@@ -148,9 +173,12 @@ authorization formats are retired. Published releases and tags are preserved.
    `TrustedRoot::policy_floor`. Use a default `PolicyFloor` only for first
    installation. Installer persistence of the policy floor beside the root
    version is migration step 2. If the stored floor requires a hybrid root,
-   bootstrap requires a hybrid pin. Apply later root versions in order with
-   `TrustedRoot::update`. Read detached signatures within the limit
-   derived from the trusted signing keys.
+   bootstrap requires a hybrid pin. Save the root keys of the accepted root.
+   At the next synchronization, use `TrustedRoot::resume` with the saved keys
+   in place of the pin. When it reports `InvalidSignature`, apply each file of
+   `roots/` in turn from the saved version (see
+   [Changing the root key](#changing-the-root-key)). Read detached signatures
+   within the limit derived from the trusted signing keys.
 2. Authenticate the index with `verify_index`. Pass the highest accepted
    index version and the current time if available. Persist the accepted
    versions and check each entry and rotation with `check_listed`.
@@ -259,8 +287,8 @@ each Xila release it supports.
 
 ## Limits and follow-ups
 
-- Root rotation needs every intermediate `root.json` version; the registry
-  publishes only the current one so far.
+- A device that did not yet see the root that removes a root key still trusts
+  this key.
 - Rollback protection depends on the device persisting versions; on unprotected
   flash this is best effort.
 - Signatures do not grant capabilities or permissions; installation policy is

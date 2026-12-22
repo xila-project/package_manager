@@ -51,9 +51,9 @@ pub use rotation::{
 };
 pub use trust::{
     ENTRY_DOMAIN, INDEX_DOMAIN, INDEX_FORMAT_VERSION, INDEX_PATH, INDEX_SCHEMA_URL, Index,
-    IndexFile, MAX_INDEX_BYTES, NamedKey, ROOT_DOMAIN, ROOT_PATH, ROOT_SCHEMA_URL, Root,
-    SIGNATURE_SUFFIX, SuitePolicy, TRUST_FORMAT_VERSION, decode_index, decode_root, encode_index,
-    encode_root, signed_message,
+    IndexFile, MAX_INDEX_BYTES, NamedKey, ROOT_DOMAIN, ROOT_PATH, ROOT_SCHEMA_URL, ROOTS_DIRECTORY,
+    Root, SIGNATURE_SUFFIX, SuitePolicy, TRUST_FORMAT_VERSION, decode_index, decode_root,
+    encode_index, encode_root, root_version_path, signed_message,
 };
 
 pub use target::target_compatible;
