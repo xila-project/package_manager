@@ -8,8 +8,8 @@ Shortcut descriptors are ordinary payload files under `shortcuts/`.
 The Shell reads them for launcher discovery. The inventory authenticates
 their bytes with the same rules as for executables and resources.
 
-Format version 3 requires `xila_version` as a `"major.minor"` string in the
-developer manifest, runtime manifest and registry entry. Both components
+The developer manifest (format 3), the runtime manifest (format 4) and the
+registry entry (format 5) require `xila_version` as a `"major.minor"` string. Both components
 are decimal integers from 0 through 65535 without leading zeros. Use
 `compatible(declared, running)` to apply the Xila version rule. Before 1.0, the
 major and minor versions must match. Starting at 1.0, the major versions must
@@ -29,7 +29,7 @@ file hashes, manifest/file reference consistency or publisher authorization.
 The format is **versioned but still experimental**. It uses Miniserde JSON,
 which allocates memory during decoding; it is not a zero-allocation MCU parser.
 The input limit is `MAX_MANIFEST_BYTES`, with additional file-count and
-content-size bounds. The v1 signature domain separator covers the **exact encoded
+content-size bounds. The V2 signature domain separator covers the **exact encoded
 manifest bytes**, not an arbitrary reserialization.
 
 `Manifest::file(path)` looks up the exact inventory entry for a bundle-relative

@@ -3,6 +3,7 @@
 - Status: Proposed
 - Date: 2026-12-18
 - Source: [Issue 115](https://github.com/xila-project/package_manager/issues/115)
+- Implementation: merged in [pull request 152](https://github.com/xila-project/package_manager/pull/152). Issue 115 is open.
 - Review trigger: a second firmware signature suite or a new firmware manifest format
 
 ## Context
