@@ -65,9 +65,9 @@ enum State {
 ///   file, not a decoded copy of the inventory. The heap use of the manifest
 ///   is therefore about its size, not twice its size. The signature check
 ///   feeds the domain separator, the tagged public key, length and the
-///   buffered bytes to the verifier in parts. The signed bytes and the
-///   decoded fields are the same bytes, so no gap exists between the check
-///   and the use.
+///   buffered bytes to the verifier in parts. With a trusted key, the JSON is
+///   decoded only after this check. The signed bytes and the decoded fields
+///   are the same bytes, so no gap exists between the check and the use.
 /// - Each payload is hashed with a constant-size SHA-256 state, independently
 ///   of its size; the caller owns the 512-byte I/O buffer.
 /// - When a trusted key is supplied, hold only one bounded detached signature.
@@ -91,7 +91,6 @@ pub struct StreamingVerifier<'a> {
     declared: Option<ManifestFile>,
     signature: Vec<u8>,
     has_signature: bool,
-    signature_verified: bool,
     file_index: usize,
     current_file: Option<ContentVerifier>,
     failed: bool,
@@ -108,7 +107,6 @@ impl<'a> StreamingVerifier<'a> {
             declared: None,
             signature: Vec::new(),
             has_signature: false,
-            signature_verified: false,
             file_index: 0,
             current_file: None,
             failed: false,
@@ -143,8 +141,8 @@ impl<'a> StreamingVerifier<'a> {
         result
     }
 
-    /// The manifest, once its TAR entry has been read. Its header
-    /// signature is verified only when the first file chunk is returned.
+    /// The manifest, once the header of the first declared file is accepted.
+    /// With a trusted key, the signature is verified at this point.
     pub fn manifest(&self) -> Option<&IndexedManifest> {
         self.manifest.as_ref()
     }
@@ -268,9 +266,6 @@ impl<'a> StreamingVerifier<'a> {
                     .ok_or(Error::InvalidManifest)?;
                 self.raw_manifest.extend_from_slice(bytes);
                 if next == size {
-                    let decoded = IndexedManifest::decode(core::mem::take(&mut self.raw_manifest))
-                        .map_err(Error::from_manifest)?;
-                    self.manifest = Some(decoded);
                     self.state = State::AfterManifest;
                 } else {
                     self.state = State::Manifest {
@@ -350,20 +345,22 @@ impl<'a> StreamingVerifier<'a> {
         Ok(())
     }
 
+    /// Verify the signature of the manifest when a key is trusted, then decode
+    /// it. The JSON decoder never reads bytes that the key did not sign.
     fn authenticate_header(&mut self) -> Result<(), Error> {
-        if self.signature_verified {
+        if self.manifest.is_some() {
             return Ok(());
         }
         if let Some(trusted) = self.trusted {
             if !self.has_signature {
                 return Err(Error::MissingSignature);
             }
-            let manifest = self.manifest.as_ref().ok_or(Error::InvalidManifest)?;
-            verify_signature(manifest.bytes(), &self.signature, trusted)
+            verify_signature(&self.raw_manifest, &self.signature, trusted)
                 .map_err(crate::bundle_signature_error)?;
             self.signature = Vec::new();
         }
-        self.signature_verified = true;
+        let raw_manifest = core::mem::take(&mut self.raw_manifest);
+        self.manifest = Some(IndexedManifest::decode(raw_manifest).map_err(Error::from_manifest)?);
         Ok(())
     }
 
@@ -970,17 +967,14 @@ mod tests {
         let mut verifier = StreamingVerifier::new(Some(&public));
         for (index, chunk) in archive.as_chunks::<BLOCKSIZE>().0.iter().enumerate() {
             if index == first_payload_block {
-                assert!(!verifier.signature_verified);
-                assert_eq!(verifier.manifest().unwrap().bytes().len(), manifest_len);
+                assert!(verifier.manifest().is_none());
+                assert_eq!(verifier.raw_manifest.len(), manifest_len);
             }
             verifier.push(chunk).unwrap();
             if index >= first_payload_block {
-                assert!(verifier.signature_verified);
-                assert!(verifier.signature.is_empty());
+                assert_eq!(verifier.manifest().unwrap().bytes().len(), manifest_len);
                 assert_eq!(verifier.signature.capacity(), 0);
-            }
-            // The buffer moves into the manifest. No second copy remains.
-            if index >= manifest_blocks {
+                // The buffer moves into the manifest. No second copy remains.
                 assert_eq!(verifier.raw_manifest.capacity(), 0);
             }
         }
@@ -995,17 +989,42 @@ mod tests {
             xila_package_manifest::encode(&crate::inspect_unsigned(&archive).unwrap())
                 .unwrap()
                 .len();
-        let manifest_end_block = manifest_len.div_ceil(BLOCKSIZE);
+        let first_payload_block = 1 + manifest_len.div_ceil(BLOCKSIZE);
 
         let mut verifier = StreamingVerifier::new(None);
         for (index, chunk) in archive.as_chunks::<BLOCKSIZE>().0.iter().enumerate() {
             verifier.push(chunk).unwrap();
-            if index >= manifest_end_block {
+            if index >= first_payload_block {
                 assert_eq!(verifier.raw_manifest.capacity(), 0);
                 assert_eq!(verifier.manifest().unwrap().bytes().len(), manifest_len);
             }
         }
         assert_eq!(verifier.finish().unwrap().file_count(), 2);
+    }
+
+    #[test]
+    fn no_reader_decodes_a_manifest_without_a_valid_signature() {
+        let (mut archive, public, _) = fixture(true);
+        // The manifest is no longer JSON, and the signature does not cover it.
+        assert_eq!(archive[BLOCKSIZE], b'{');
+        archive[BLOCKSIZE] = b'!';
+        assert_eq!(
+            from_bytes::<core::convert::Infallible>(&archive, Some(&public)),
+            Err(StreamError::Package(Error::InvalidSignature))
+        );
+        assert_eq!(
+            crate::verify_signed(&archive, &public),
+            Err(Error::InvalidSignature)
+        );
+        // Without a key, only the decoder can refuse it.
+        assert_eq!(
+            from_bytes::<core::convert::Infallible>(&archive, None),
+            Err(StreamError::Package(Error::InvalidManifest))
+        );
+        assert_eq!(
+            crate::inspect_unsigned(&archive),
+            Err(Error::InvalidManifest)
+        );
     }
 
     #[test]
