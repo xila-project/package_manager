@@ -35,8 +35,8 @@ file hashes.
 
 For a signed native archive, check it on the host with
 `xila-package verify <archive> <public-key>`.
-[Applications issue #283](https://github.com/xila-project/applications/issues/283)
-tracks support for native archives in the on-device installer.
+The on-device installer installs native archives too. See
+[Native packages](https://github.com/xila-project/applications/blob/main/executables/package/README.md#native-packages).
 
 ### Cargo projects
 

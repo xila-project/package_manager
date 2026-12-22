@@ -171,8 +171,8 @@ in `roots/`, so do not add that file to the checkout.
 1. Authenticate `root.json` with `TrustedRoot::bootstrap` from the pinned root.
    Pass the highest accepted root version and the suite policies returned by
    `TrustedRoot::policy_floor`. Use a default `PolicyFloor` only for first
-   installation. Installer persistence of the policy floor beside the root
-   version is migration step 2. If the stored floor requires a hybrid root,
+   installation. The installer saves the policy floor beside the root
+   version. If the stored floor requires a hybrid root,
    bootstrap requires a hybrid pin. Save the root keys of the accepted root.
    At the next synchronization, use `TrustedRoot::resume` with the saved keys
    in place of the pin. When it reports `InvalidSignature`, apply each file of

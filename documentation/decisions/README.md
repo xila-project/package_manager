@@ -6,7 +6,7 @@ This folder holds the decision records of this repository. Each record is one Ma
 | ------ | -------------------------------------------------------------------------------- | -------- | ---------- |
 | 0001   | Share one no_std verification library                                            | Accepted | 2026-10-26 |
 | 0002   | Use miniserde for JSON, with one owner for the canonical encodings               | Accepted | 2026-10-26 |
-| 0003   | Keep the crates private and release the binary with release-plz in git-only mode | Accepted | 2026-10-26 |
+| 0003   | Keep the crates private and release the binary with release-plz in git-only mode | Superseded in part by 0030 | 2026-10-26 |
 | 0004   | Use a restricted uncompressed USTAR container for .xpk packages                  | Accepted | 2026-10-26 |
 | 0005   | Keep two manifests and sign the complete file inventory                          | Accepted | 2026-10-28 |
 | 0006   | Share the no_std inventory, hash and signing code between host and device        | Accepted | 2026-10-28 |
@@ -33,3 +33,4 @@ This folder holds the decision records of this repository. Each record is one Ma
 | 0027   | Pin the package README in a registry document outside the device path | Accepted | 2026-12-20 |
 | 0028   | Sign TLS trust anchor files with a publisher key outside the package trust chain | Accepted | 2026-12-20 |
 | 0029   | Publish each root version and save the root keys on the device | Accepted | 2026-12-22 |
+| 0030   | Prepare the crates for crates.io | Accepted | 2026-11-22 |

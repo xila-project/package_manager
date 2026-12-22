@@ -1,6 +1,6 @@
 # 0003. Keep the crates private and release the binary with release-plz in git-only mode
 
-- Status: Accepted
+- Status: Superseded in part by [0030](0030-prepare-the-crates-for-crates-io.md) (the `publish = false` point)
 - Date: 2026-10-26
 - Source: Recorded (https://github.com/xila-project/package_manager/pull/10, https://github.com/xila-project/package_manager/pull/17, https://github.com/xila-project/package_manager/blob/main/release-plz.toml, README section "Versioning, GitHub releases and coverage")
 - Crates: all
