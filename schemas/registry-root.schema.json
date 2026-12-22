@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/registry-root.schema.json",
   "title": "Xila registry root (experimental v3)",
-  "description": "root.json in xila-project/registry, signed offline (root.json.sig) by a root key: the pinned key for the first version, then a root key of the previous version. Names the keys allowed to sign the next root and the repository keys that sign the index and entries. The firmware role signs update manifests. Roles must use separate keys.",
+  "description": "root.json in xila-project/registry, signed offline (root.json.sig) by a root key: the pinned key for the first version, then a root key of the previous version. The signer is also in root_keys. roots/<version>.json keeps each version. Names the keys allowed to sign the next root and the repository keys that sign the index and entries. The firmware role signs update manifests. Roles must use separate keys.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -33,7 +33,7 @@
     "version": {
       "type": "integer",
       "minimum": 1,
-      "description": "Strictly increasing; devices refuse a lower or equal version."
+      "description": "One more than the version before it. Devices refuse a lower version."
     },
     "root_policy": {
       "enum": ["ed25519", "ed25519-or-hybrid", "hybrid-required"]

@@ -18,10 +18,10 @@ use xila_package_manifest::SuitePolicy;
 use xila_package_manifest::{
     Archive, ENTRY_DOMAIN, INDEX_DOMAIN, INDEX_FORMAT_VERSION, INDEX_PATH, INDEX_SCHEMA_URL, Index,
     IndexFile, MAX_MANIFEST_BYTES, MAX_ROTATION_BYTES, NamedKey, PackageKey, ROOT_DOMAIN,
-    ROOT_PATH, ROOT_SCHEMA_URL, ROTATION_DOMAIN, ROTATION_FORMAT_VERSION, ROTATION_SCHEMA_URL,
-    RegistryEntry, Root, Rotation, SIGNATURE_SUFFIX, TRUST_FORMAT_VERSION, decode_namespace,
-    decode_registry_entry, decode_rotation, encode_index, encode_public_key, encode_registry_entry,
-    encode_root, encode_rotation,
+    ROOT_PATH, ROOT_SCHEMA_URL, ROOTS_DIRECTORY, ROTATION_DOMAIN, ROTATION_FORMAT_VERSION,
+    ROTATION_SCHEMA_URL, RegistryEntry, Root, Rotation, SIGNATURE_SUFFIX, TRUST_FORMAT_VERSION,
+    decode_namespace, decode_registry_entry, decode_root, decode_rotation, encode_index,
+    encode_public_key, encode_registry_entry, encode_root, encode_rotation, root_version_path,
 };
 use xila_package_manifest::{
     PRESENTATION_DOMAIN, Presentation, decode_presentation,
@@ -129,18 +129,18 @@ fn sorted_entries(directory: &Path) -> Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-fn collect_json(directory: &Path, output: &mut Vec<PathBuf>, rotations: bool) -> Result<()> {
+fn collect_json(directory: &Path, output: &mut Vec<PathBuf>, signed: bool) -> Result<()> {
     for path in sorted_entries(directory)? {
         let metadata = fs::symlink_metadata(&path)?;
         if metadata.is_dir() {
-            collect_json(&path, output, rotations)?;
+            collect_json(&path, output, signed)?;
         } else if metadata.is_file()
             && path
                 .extension()
                 .is_some_and(|extension| extension == "json")
         {
             output.push(path);
-        } else if rotations
+        } else if signed
             && metadata.is_file()
             && path
                 .file_name()
@@ -152,7 +152,7 @@ fn collect_json(directory: &Path, output: &mut Vec<PathBuf>, rotations: bool) ->
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                     return Err(error.into());
                 }
-                _ => return Err(failure(&path, "rotation signature has no record")),
+                _ => return Err(failure(&path, "signature has no signed document")),
             }
         } else if !(metadata.is_file() && path.file_name().is_some_and(|name| name == ".gitkeep")) {
             return Err(invalid(&format!("unexpected registry file: {}", path.display())).into());
@@ -318,8 +318,13 @@ fn relative_path<'a>(root: &Path, path: &'a Path) -> Result<&'a str> {
         .ok_or_else(|| failure(path, "invalid registry path"))
 }
 
+/// Whether the documents of a checkout directory have detached signatures.
+fn is_signed(directory: &str) -> bool {
+    directory == "rotations" || directory == ROOTS_DIRECTORY
+}
+
 fn registry_files(root: &Path, directory: &str) -> Result<Vec<PathBuf>> {
-    let rotations = directory == "rotations";
+    let signed = is_signed(directory);
     let directory = root.join(directory);
     match fs::symlink_metadata(&directory) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -328,8 +333,89 @@ fn registry_files(root: &Path, directory: &str) -> Result<Vec<PathBuf>> {
         Err(error) => return Err(error.into()),
     }
     let mut files = Vec::new();
-    collect_json(&directory, &mut files, rotations)?;
+    collect_json(&directory, &mut files, signed)?;
     Ok(files)
+}
+
+/// One version of `root.json` and its detached signature.
+#[derive(PartialEq)]
+struct RootFile {
+    version: u64,
+    bytes: Vec<u8>,
+    signature: Vec<u8>,
+}
+
+impl RootFile {
+    fn read(path: &Path) -> Result<Self> {
+        let bytes = read_bounded(path, MAX_MANIFEST_BYTES)?;
+        let signature_file = signature_path(path);
+        let signature = read_bounded(&signature_file, MAX_SIGNATURE_BYTES)
+            .map_err(|error| failure(&signature_file, &error.to_string()))?;
+        let root = decode_root(&bytes)
+            .map_err(|error| failure(path, &manifest_error("invalid root", error).to_string()))?;
+        Ok(Self {
+            version: root.version,
+            bytes,
+            signature,
+        })
+    }
+
+    fn write(&self, path: &Path) -> Result<()> {
+        write_new_file(path, &self.bytes)?;
+        write_new_file(&signature_path(path), &self.signature)
+    }
+}
+
+/// Read each file of `roots/`, in version order.
+fn read_root_versions(directory: &Path) -> Result<Vec<RootFile>> {
+    let mut versions = Vec::new();
+    for path in registry_files(directory, ROOTS_DIRECTORY)? {
+        let root = RootFile::read(&path)?;
+        if relative_path(directory, &path)? != root_version_path(root.version) {
+            return Err(failure(&path, "root version is not at its own path"));
+        }
+        versions.push(root);
+    }
+    versions.sort_by_key(|root| root.version);
+    Ok(versions)
+}
+
+/// Read the retired root versions of a checkout and then its `root.json`.
+/// Without a `root.json`, the result is empty.
+fn read_checkout_roots(registry: &Path) -> Result<Vec<RootFile>> {
+    let mut versions = read_root_versions(registry)?;
+    let current = registry.join(ROOT_PATH);
+    if current.try_exists()? {
+        versions.push(RootFile::read(&current)?);
+    } else if !versions.is_empty() {
+        return Err(failure(&current, "roots/ needs the current root"));
+    }
+    check_root_chain(&versions)?;
+    Ok(versions)
+}
+
+/// Check that a device can go from each root version to the next one: no
+/// version is missing, and a root key of the version before signed each one.
+fn check_root_chain(versions: &[RootFile]) -> Result<()> {
+    let mut trusted: Option<TrustedRoot> = None;
+    for root in versions {
+        let next = match &trusted {
+            None => TrustedRoot::first_use(&root.bytes, &root.signature).map(|(root, _)| root),
+            Some(previous) if previous.version().checked_add(1) != Some(root.version) => {
+                return Err(invalid(&format!(
+                    "root version {} must follow version {}",
+                    root.version,
+                    previous.version()
+                ))
+                .into());
+            }
+            Some(previous) => previous.update(&root.bytes, &root.signature),
+        };
+        trusted = Some(
+            next.map_err(|error| invalid(&format!("root version {}: {error}", root.version)))?,
+        );
+    }
+    Ok(())
 }
 
 /// A canonical presentation document at its own registry path
@@ -419,6 +505,7 @@ pub fn check(root: &Path, archives: Option<&Path>, previous: Option<&Path>) -> R
         history.add_rotation(relative_path(root, path)?, RotationFile::read(path)?)?;
     }
     history.verify(None)?;
+    read_checkout_roots(root)?;
     let presentations = read_presentations(root)?;
     for document in &presentations {
         let presentation = &document.presentation;
@@ -451,7 +538,8 @@ pub fn check(root: &Path, archives: Option<&Path>, previous: Option<&Path>) -> R
 }
 
 /// Compare with an approved checkout. A new version must use the current key,
-/// and existing entries and rotations must remain byte-for-byte identical.
+/// and existing entries, rotations and root versions must remain byte-for-byte
+/// identical. A new root needs the approved one in `roots/`.
 fn check_publication(root: &Path, previous: &Path, history: &RegistryHistory) -> Result<()> {
     if !fs::metadata(previous)?.is_dir() {
         return Err(failure(
@@ -464,6 +552,7 @@ fn check_publication(root: &Path, previous: &Path, history: &RegistryHistory) ->
         ("packages", MAX_MANIFEST_BYTES),
         ("rotations", MAX_ROTATION_BYTES),
         ("presentation", MAX_PRESENTATION_BYTES),
+        (ROOTS_DIRECTORY, MAX_MANIFEST_BYTES),
     ] {
         for old in registry_files(previous, directory)? {
             let relative = relative_path(previous, &old)?;
@@ -472,7 +561,7 @@ fn check_publication(root: &Path, previous: &Path, history: &RegistryHistory) ->
                 Ok(read_bounded(old, limit)? != read_bounded(new, limit)?)
             };
             if changed(limit, &old, &new)?
-                || (directory == "rotations"
+                || (is_signed(directory)
                     && changed(
                         MAX_SIGNATURE_BYTES,
                         &signature_path(&old),
@@ -481,6 +570,18 @@ fn check_publication(root: &Path, previous: &Path, history: &RegistryHistory) ->
             {
                 return Err(failure(&new, "published registry file changed"));
             }
+        }
+    }
+    let approved = previous.join(ROOT_PATH);
+    if approved.try_exists()? {
+        let approved = RootFile::read(&approved)?;
+        if !read_checkout_roots(root)?.contains(&approved) {
+            return Err(invalid(&format!(
+                "published root version {0} changed or is missing; keep it as {1}",
+                approved.version,
+                root_version_path(approved.version)
+            ))
+            .into());
         }
     }
     for (name, package) in &history.packages {
@@ -586,17 +687,19 @@ fn now() -> Result<u64> {
 }
 
 /// Write `output` (`root.json`) and its signature: version `version`, signed by
-/// `root_seed`. Delegate registry signing to the supplied repository
+/// `root_key`. With `next_root_key`, list this public key too, so that it can
+/// sign the version after this one. Delegate registry signing to the supplied repository
 /// key and optionally authorize firmware keys. Run offline. Refuse existing files.
 pub fn root(
-    root_seed: &Path,
-    root_id: &str,
+    root_key: (&Path, &str),
+    next_root_key: Option<(&Path, &str)>,
     repository: (&Path, &str),
     firmware_keys: Option<&Path>,
     version: u64,
     output: &Path,
     package_policy: SuitePolicy,
 ) -> Result<()> {
+    let (root_seed, root_id) = root_key;
     let root_key = crate::key::read_seed(root_seed)?;
     let (repository_public_key, repository_id) = repository;
     let repository_key = read_public_key(repository_public_key)?;
@@ -632,15 +735,27 @@ pub fn root(
         Suite::Ed25519SlhDsaSha2_128s => Ok(SuitePolicy::HybridRequired),
         _ => Err(invalid("unsupported suite for a registry role")),
     };
+    let mut root_policy = policy(&root_key.public_key())?;
+    let mut root_keys = vec![NamedKey {
+        id: root_id.into(),
+        public_key: encode_public_key(&root_key.public_key()),
+    }];
+    if let Some((public_key, id)) = next_root_key {
+        let public_key = read_public_key(public_key)?;
+        if policy(&public_key)? != root_policy {
+            root_policy = SuitePolicy::Ed25519OrHybrid;
+        }
+        root_keys.push(NamedKey {
+            id: id.into(),
+            public_key: encode_public_key(&public_key),
+        });
+    }
     let root = Root {
         schema: Some(ROOT_SCHEMA_URL.into()),
         format_version: TRUST_FORMAT_VERSION,
         version,
-        root_keys: vec![NamedKey {
-            id: root_id.into(),
-            public_key: encode_public_key(&root_key.public_key()),
-        }],
-        root_policy: policy(&root_key.public_key())?,
+        root_keys,
+        root_policy,
         repository_keys: vec![NamedKey {
             id: repository_id.into(),
             public_key: encode_public_key(&repository_key),
@@ -665,7 +780,7 @@ pub fn root(
 }
 
 /// Sign a checked registry into the new directory `output`: copy `root.json`
-/// (already root-signed), sign every entry, copy the signed rotations and
+/// (already root-signed), publish each root version in `roots/`, sign every entry, copy the signed rotations and
 /// write a signed `index.json` valid for `expires_in_days`. `version` defaults to the
 /// current Unix time, so successive publications increase.
 pub fn sign(
@@ -734,6 +849,11 @@ fn write_signed_site(
     fs::create_dir(output)?;
     write_new_file(&output.join(ROOT_PATH), &root_bytes)?;
     write_new_file(&signature_path(&output.join(ROOT_PATH)), &root_signature)?;
+    // A device with older root keys reads every version, the current one too.
+    fs::create_dir(output.join(ROOTS_DIRECTORY))?;
+    for root in read_checkout_roots(registry)? {
+        root.write(&output.join(root_version_path(root.version)))?;
+    }
 
     let mut files = Vec::new();
     let mut catalog_entries = Vec::new();
@@ -1001,8 +1121,8 @@ fn create_registry(
     created.push(root_json.clone());
     created.push(signature_path(&root_json));
     root(
-        &root_seed,
-        root_id,
+        (&root_seed, root_id),
+        None,
         (&repository_public, repository_id),
         None,
         1,
@@ -1056,6 +1176,15 @@ pub fn verify_signed(site: &Path, root_public_key: &Path, now: Option<u64>) -> R
     let trusted =
         TrustedRoot::bootstrap(&root, &root_signature, &pinned, 0, PolicyFloor::default())
             .map_err(|error| invalid(&format!("{ROOT_PATH}: {error}")))?;
+    let versions = read_root_versions(site)?;
+    check_root_chain(&versions)?;
+    if versions.last() != Some(&RootFile::read(&site.join(ROOT_PATH))?) {
+        return Err(invalid(&format!(
+            "{} must be the same as {ROOT_PATH}",
+            root_version_path(trusted.version())
+        ))
+        .into());
+    }
     let (index, index_signature) = read_signed(
         INDEX_PATH,
         xila_package_manifest::MAX_INDEX_BYTES,
@@ -1235,8 +1364,8 @@ mod tests {
         fs::create_dir(&directory).unwrap();
         let delegate = || {
             root(
-                &keys.root_seed,
-                "root",
+                (&keys.root_seed, "root"),
+                None,
                 (&keys.repository_public, "online"),
                 Some(&directory),
                 2,
@@ -1285,8 +1414,8 @@ mod tests {
         for suite in [Suite::SlhDsaSha2_128s, Suite::Ed25519SlhDsaSha2_128s] {
             crate::key::generate(&temp.path().join("release.seed"), &release, suite).unwrap();
             let result = root(
-                &keys.root_seed,
-                "root",
+                (&keys.root_seed, "root"),
+                None,
                 (&keys.repository_public, "online"),
                 Some(&directory),
                 2,
@@ -1307,8 +1436,8 @@ mod tests {
         let registry = temp.path().join("registry");
         write_registry(&registry);
         root(
-            &keys.root_seed,
-            "root-test",
+            (&keys.root_seed, "root-test"),
+            None,
             (&keys.repository_public, "repository-test"),
             None,
             1,
@@ -1319,8 +1448,8 @@ mod tests {
         // Never overwrites.
         assert!(
             root(
-                &keys.root_seed,
-                "root-test",
+                (&keys.root_seed, "root-test"),
+                None,
                 (&keys.repository_public, "repository-test"),
                 None,
                 2,
@@ -1482,6 +1611,109 @@ mod tests {
     }
 
     #[test]
+    fn publication_keeps_every_root_version() {
+        let old = new_keys();
+        let new = new_keys();
+        let temp = tempfile::tempdir().unwrap();
+        let registry = temp.path().join("registry");
+        write_registry(&registry);
+        let current = registry.join(ROOT_PATH);
+        let write_root = |key: (&Path, &str), next, version| {
+            let repository = (old.repository_public.as_path(), "online");
+            let policy = SuitePolicy::Ed25519OrHybrid;
+            root(key, next, repository, None, version, &current, policy).unwrap();
+        };
+        let retire = |from: &Path, version| {
+            let retired = registry.join(root_version_path(version));
+            fs::create_dir_all(retired.parent().unwrap()).unwrap();
+            fs::rename(from, &retired).unwrap();
+            fs::rename(signature_path(from), signature_path(&retired)).unwrap();
+        };
+        let publish = |public_key: &Path, name: &str| {
+            let site = temp.path().join(name);
+            let seed = &old.repository_seed;
+            sign(&registry, public_key, seed, &site, Some(1_000), 30).map(|()| site)
+        };
+        // The approved checkout of the previous publication.
+        let approve = |name: &str| {
+            let previous = temp.path().join(name);
+            fs::create_dir(&previous).unwrap();
+            RootFile::read(&current)
+                .unwrap()
+                .write(&previous.join(ROOT_PATH))
+                .unwrap();
+            previous
+        };
+
+        let old_key = (old.root_seed.as_path(), "old");
+        write_root(old_key, None, 1);
+        let site = publish(&old.root_public, "first").unwrap();
+        assert_eq!(
+            fs::read(site.join("roots/1.json")).unwrap(),
+            fs::read(site.join(ROOT_PATH)).unwrap()
+        );
+        assert!(site.join("roots/1.json.sig").is_file());
+
+        // The old key announces the new one. The approved root must stay.
+        let previous = approve("approved-1");
+        let kept = temp.path().join("kept.json");
+        fs::rename(&current, &kept).unwrap();
+        fs::rename(signature_path(&current), signature_path(&kept)).unwrap();
+        write_root(old_key, Some((&new.root_public, "new")), 2);
+        check(&registry, None, None).unwrap();
+        assert!(check(&registry, None, Some(&previous)).is_err());
+        retire(&kept, 1);
+        check(&registry, None, Some(&previous)).unwrap();
+
+        // The new key signs alone. Without version 2, no device gets there.
+        let previous = approve("approved-2");
+        fs::rename(&current, &kept).unwrap();
+        fs::rename(signature_path(&current), signature_path(&kept)).unwrap();
+        write_root((&new.root_seed, "new"), None, 3);
+        assert!(check(&registry, None, None).is_err());
+        assert!(publish(&new.root_public, "gap").is_err());
+        retire(&kept, 2);
+        check(&registry, None, Some(&previous)).unwrap();
+        let site = publish(&new.root_public, "third").unwrap();
+
+        // A device with the old key follows the published files.
+        let mut keys = vec![read_public_key(&old.root_public).unwrap()];
+        for version in 1..=3 {
+            let file = RootFile::read(&site.join(root_version_path(version))).unwrap();
+            let floor = PolicyFloor::default();
+            let trusted =
+                TrustedRoot::resume(&file.bytes, &file.signature, &keys, version, floor).unwrap();
+            keys = trusted
+                .root()
+                .root_keys
+                .iter()
+                .map(|key| key.public_key_bytes().unwrap())
+                .collect();
+        }
+        assert_eq!(keys, [read_public_key(&new.root_public).unwrap()]);
+
+        // The site needs the whole chain, and its end is root.json.
+        let verify = || verify_signed(&site, &new.root_public, None);
+        verify().unwrap();
+        for version in [2, 3] {
+            let path = site.join(root_version_path(version));
+            let aside = temp.path().join("aside.json");
+            fs::rename(&path, &aside).unwrap();
+            assert!(verify().is_err(), "without version {version}");
+            fs::rename(&aside, &path).unwrap();
+        }
+        verify().unwrap();
+        // A published version never changes.
+        let previous = approve("approved-3");
+        let retired = previous.join("roots/1.json");
+        fs::create_dir(retired.parent().unwrap()).unwrap();
+        let mut file = RootFile::read(&registry.join("roots/1.json")).unwrap();
+        file.bytes.push(b'\n');
+        file.write(&retired).unwrap();
+        assert!(check(&registry, None, Some(&previous)).is_err());
+    }
+
+    #[test]
     fn sign_requires_a_listed_repository_key() {
         let keys = new_keys();
         let other = new_keys();
@@ -1489,8 +1721,8 @@ mod tests {
         let registry = temp.path().join("registry");
         write_registry(&registry);
         root(
-            &keys.root_seed,
-            "root-test",
+            (&keys.root_seed, "root-test"),
+            None,
             (&keys.repository_public, "repository-test"),
             None,
             1,
@@ -1519,8 +1751,8 @@ mod tests {
         // One key may not hold both roles.
         assert!(
             root(
-                &keys.root_seed,
-                "root-test",
+                (&keys.root_seed, "root-test"),
+                None,
                 (&keys.root_public, "repository-test"),
                 None,
                 1,
@@ -1538,8 +1770,8 @@ mod tests {
         let registry = temp.path().join("registry");
         fs::create_dir(&registry).unwrap();
         root(
-            &keys.root_seed,
-            "root-test",
+            (&keys.root_seed, "root-test"),
+            None,
             (&keys.repository_public, "repository-test"),
             None,
             1,
@@ -1575,8 +1807,8 @@ mod tests {
         let registry = temp.path().join("registry");
         fs::create_dir(&registry).unwrap();
         root(
-            &keys.root_seed,
-            "root-test",
+            (&keys.root_seed, "root-test"),
+            None,
             (&keys.repository_public, "repository-test"),
             None,
             1,

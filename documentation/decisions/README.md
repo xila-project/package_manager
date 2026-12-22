@@ -32,3 +32,4 @@ This folder holds the decision records of this repository. Each record is one Ma
 | 0026   | Delegate firmware signing to a separate role | Proposed | 2026-12-18 |
 | 0027   | Pin the package README in a registry document outside the device path | Accepted | 2026-12-20 |
 | 0028   | Sign TLS trust anchor files with a publisher key outside the package trust chain | Accepted | 2026-12-20 |
+| 0029   | Publish each root version and save the root keys on the device | Accepted | 2026-12-22 |

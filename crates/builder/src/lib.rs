@@ -456,6 +456,13 @@ pub enum RegistryOperation<'a> {
         /// Directory of one to four tagged firmware public keys named `<identifier>.pub`.
         #[arg(long)]
         firmware_keys: Option<&'a str>,
+        /// Tagged public key that will sign the next root version. Use it to
+        /// replace the root key; needs --next-root-id.
+        #[arg(long)]
+        next_root_public_key: Option<&'a str>,
+        /// Identifier of the next root key.
+        #[arg(long)]
+        next_root_id: Option<&'a str>,
     },
     /// Check a registry, then write it signed by the repository key into a
     /// new directory with signed entries and index, and the existing signed rotations.
@@ -961,9 +968,20 @@ pub fn execute(command_line: CommandLine<'_>) -> Result<()> {
                 output,
                 package_policy,
                 firmware_keys,
+                next_root_public_key,
+                next_root_id,
             } => registry::root(
-                Path::new(root_seed),
-                root_id,
+                (Path::new(root_seed), root_id),
+                match (next_root_public_key, next_root_id) {
+                    (Some(key), Some(id)) => Some((Path::new(key), id)),
+                    (None, None) => None,
+                    _ => {
+                        return Err(invalid(
+                            "use --next-root-public-key and --next-root-id together",
+                        )
+                        .into());
+                    }
+                },
                 (Path::new(repository_public_key), repository_id),
                 firmware_keys.map(Path::new),
                 version,

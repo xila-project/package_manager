@@ -18,6 +18,8 @@ pub const INDEX_FORMAT_VERSION: u32 = 3;
 /// Registry file names, relative to the registry root.
 pub const ROOT_PATH: &str = "root.json";
 pub const INDEX_PATH: &str = "index.json";
+/// Directory of the published versions of `root.json`.
+pub const ROOTS_DIRECTORY: &str = "roots";
 /// Detached signatures live next to the signed file, with this suffix.
 pub const SIGNATURE_SUFFIX: &str = ".sig";
 
@@ -32,6 +34,12 @@ pub const MAX_ROLE_KEYS: usize = 4;
 /// and verify a single entry's own signature instead (without freshness).
 pub const MAX_INDEX_BYTES: usize = 1024 * 1024;
 pub const MAX_INDEX_FILES: usize = 8192;
+
+/// Registry-relative path of version `version` of `root.json`. A device that
+/// does not know the signer of the current root follows these files.
+pub fn root_version_path(version: u64) -> String {
+    alloc::format!("{ROOTS_DIRECTORY}/{version}.json")
+}
 
 /// Export the exact message for an external signer.
 pub fn signed_message(domain: &[u8], key: &SuitePublicKey, bytes: &[u8]) -> Result<Vec<u8>, Error> {
@@ -98,15 +106,16 @@ impl NamedKey {
 }
 
 /// `root.json`: signed by a root key listed in the previously trusted root
-/// (or, for the first root, by a key pinned on the device).
+/// (or, for the first root, by a key pinned on the device) and in itself.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Root {
     #[serde(rename = "$schema")]
     pub schema: Option<String>,
     pub format_version: u32,
-    /// Strictly increasing; devices refuse a lower or equal version.
+    /// One more than the version before it. Devices refuse a lower version.
     pub version: u64,
-    /// Keys allowed to sign the **next** root version (rotation and revocation).
+    /// Keys allowed to sign the **next** root version (rotation and
+    /// revocation). The key that signed this version is one of them.
     pub root_keys: Vec<NamedKey>,
     pub root_policy: SuitePolicy,
     /// Online keys allowed to sign the index and entries.
