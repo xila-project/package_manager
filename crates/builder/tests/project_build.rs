@@ -391,7 +391,7 @@ fn cargo_leaves_the_c_flags_of_some_projects_alone() {
         let metadata = fs::read_to_string(&manifest).unwrap();
         fs::write(
             manifest,
-            format!("{metadata}\n[dependencies]\ncc = {{ path = \"../cc\" }}\n"),
+            format!("{metadata}\n[build-dependencies]\ncc = {{ path = \"../cc\" }}\n"),
         )
         .unwrap();
         fs::create_dir(project.join(".cargo")).unwrap();
@@ -399,7 +399,7 @@ fn cargo_leaves_the_c_flags_of_some_projects_alone() {
         fs::write(
             project.join("build.rs"),
             format!(
-                "fn main() {{ std::fs::write(\"c-flags\", \
+                "use cc as _;\nfn main() {{ std::fs::write(\"c-flags\", \
                  std::env::var(\"{variable}\").unwrap_or_default()).unwrap(); }}\n"
             ),
         )
