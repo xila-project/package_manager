@@ -175,8 +175,10 @@ fn prefixes(
         .or_else(|| env::home_dir().map(|home| home.join(".cargo")))
         .ok_or_else(|| invalid("cannot find the Cargo home directory"))?;
     let workspace = PathBuf::from(metadata.workspace_root);
-    // The standard library that the toolchain ships already uses this form. The
-    // same form for `rust-src` gives the same bytes with and without it.
+    // The standard library that the toolchain ships already uses the form with
+    // the commit. The same form for `rust-src` gives the same bytes with and
+    // without it. A `build-std` build always compiles `rust-src`, so it takes
+    // the shorter form, as Platforms does for firmware.
     let compiler_sources = if commit.is_empty() {
         "/rustc".into()
     } else {
@@ -284,13 +286,7 @@ fn probe(
         .arg("--target-dir")
         .arg(directory.join("target"));
     let messages = output(command, "cargo check of the compiler flag probe")?;
-    // With `build-std`, the standard library has build scripts too.
-    let variables: Vec<_> = messages
-        .lines()
-        .filter_map(|line| json::from_str::<Message>(line).ok())
-        .filter(|message| message.reason == "build-script-executed")
-        .flat_map(|message| message.env.unwrap_or_default())
-        .collect();
+    let (variables, builds_standard_library) = build_scripts(&messages);
     let variable = |name: &str| {
         variables
             .iter()
@@ -307,13 +303,33 @@ fn probe(
             .map(String::from)
             .collect(),
         sysroot: variable("XILA_SYSROOT")?,
-        commit: variable("XILA_COMMIT")?,
+        // Without the commit, the standard library maps to `/rustc`.
+        commit: if builds_standard_library {
+            String::new()
+        } else {
+            variable("XILA_COMMIT")?
+        },
         c_flags: [
             ("CFLAGS", variable("XILA_CFLAGS")?),
             ("CXXFLAGS", variable("XILA_CXXFLAGS")?),
         ],
         maps_c_prefixes: variable("XILA_MAPS_PREFIXES")? == "true",
     })
+}
+
+/// The variables that the build scripts of the probe report, and whether the
+/// build compiles the standard library. The probe has no dependency, so a
+/// second build script is one of the standard library (`build-std`).
+fn build_scripts(messages: &str) -> (Vec<Vec<String>>, bool) {
+    let mut scripts = 0;
+    let variables = messages
+        .lines()
+        .filter_map(|line| json::from_str::<Message>(line).ok())
+        .filter(|message| message.reason == "build-script-executed")
+        .inspect(|_| scripts += 1)
+        .flat_map(|message| message.env.unwrap_or_default())
+        .collect();
+    (variables, scripts > 1)
 }
 
 /// A Cargo command that reads the same configuration as the build.
@@ -340,6 +356,21 @@ fn output(mut command: Command, description: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_build_script_besides_the_probe_means_that_the_build_compiles_std() {
+        let script = r#"{"reason":"build-script-executed","env":[["XILA_COMMIT","abc"]]}"#;
+        let (variables, builds_standard_library) = build_scripts(script);
+        assert_eq!(variables, [["XILA_COMMIT", "abc"]]);
+        assert!(!builds_standard_library);
+
+        let core = r#"{"reason":"build-script-executed","env":[]}"#;
+        let artifact = r#"{"reason":"compiler-artifact"}"#;
+        let (variables, builds_standard_library) =
+            build_scripts(&[artifact, core, script].join("\n"));
+        assert_eq!(variables, [["XILA_COMMIT", "abc"]]);
+        assert!(builds_standard_library);
+    }
 
     #[test]
     fn compares_versions_with_the_limit() {
