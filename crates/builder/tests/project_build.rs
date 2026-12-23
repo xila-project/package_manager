@@ -295,7 +295,7 @@ fn main() {
 "#;
 
 #[test]
-fn cargo_removes_local_paths_from_c_code() {
+fn cargo_removes_local_paths_from_c_code_and_debug_information() {
     if !toolchain_available("ar") {
         return;
     }
@@ -303,6 +303,13 @@ fn cargo_removes_local_paths_from_c_code() {
     let directory = TempDir::new().unwrap();
     let project = directory.path().canonicalize().unwrap().join("project");
     copy_fixture("cargo", &project);
+    let manifest = project.join("Cargo.toml");
+    let metadata = fs::read_to_string(&manifest).unwrap();
+    fs::write(
+        manifest,
+        format!("{metadata}\n[profile.release]\ndebug = true\n"),
+    )
+    .unwrap();
     // A flag of the project must stay.
     fs::create_dir(project.join(".cargo")).unwrap();
     let variable = format!("CFLAGS_{}", target.replace(['-', '.'], "_"));

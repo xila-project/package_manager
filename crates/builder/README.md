@@ -68,7 +68,7 @@ to Cargo with `--config`.
 
 ### Source paths in Cargo builds
 
-Panic locations and `file!()` hold absolute source paths. The builder replaces
+Panic locations, `file!()` and debug information hold absolute source paths. The builder replaces
 them, so that the executable holds no local directory and the same sources give
 the same package on each machine.
 
@@ -90,9 +90,11 @@ whose name contains a space, a quotation mark or a backslash gets no flag of its
 own, so a parent directory replaces it. A build script that does not read these
 variables is not covered.
 
-The builder adds `--remap-path-prefix` flags and `--remap-path-scope=macro` to
-the flags that Cargo uses for the project. Debug information and diagnostics keep
-the real paths. If the project sets a `--remap-path-*` flag, the builder adds
+The builder adds `--remap-path-prefix` flags and `--remap-path-scope=object` to
+the flags that Cargo uses for the project. The flags apply to
+macros, debug information and coverage data. Diagnostics keep the real paths.
+To keep the real paths in debug information, set your own `--remap-path-*`
+flag. If the project sets a `--remap-path-*` flag, the builder adds
 nothing. This needs Rust 1.95 or later. To find the flags of the project, the
 builder first runs `cargo check` on a small package that it writes in
 `xila-package/probe` in the Cargo target directory.

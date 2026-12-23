@@ -4,7 +4,7 @@
 //! the device, publish the home directory of the developer and make the package
 //! hash depend on the machine. See xila-project/workspace#59.
 //!
-//! The scope is `macro`: debug information and diagnostics keep the real paths.
+//! The scope is `object`: diagnostics keep the real paths.
 //!
 //! The C compiler gets `-ffile-prefix-map` flags. Make and CMake builds receive
 //! them from `project.rs`. A Cargo build passes them to the `cc` crate in
@@ -98,7 +98,8 @@ pub(crate) fn environment(
         let from = utf8(from)?;
         flags.push(format!("--remap-path-prefix={from}={to}"));
     }
-    flags.push("--remap-path-scope=macro".into());
+    // Macros, debug information and coverage data. Diagnostics keep real paths.
+    flags.push("--remap-path-scope=object".into());
     let mut environment = vec![(
         "CARGO_ENCODED_RUSTFLAGS".into(),
         flags.join(&SEPARATOR.to_string()),
