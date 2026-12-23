@@ -44,6 +44,15 @@ pub fn validate_bundle(root: &Path, manifest: &Manifest) -> Result<()> {
         return Err(invalid("a package can ship at most 8 services").into());
     }
     for file in services {
+        // The installer writes `<package identifier>.<name>.json`. The last
+        // period separates the name from the identifier.
+        if file.path.matches('.').count() > 1 {
+            return Err(invalid(&format!(
+                "{}: a service name cannot have a period",
+                file.path
+            ))
+            .into());
+        }
         let path = safe_file(root, &file.path)?;
         let mut bytes = Vec::new();
         std::fs::File::open(path)?
@@ -220,6 +229,14 @@ mod tests {
             assert!(error.contains("services/sensor.json"), "{error}");
             assert!(error.contains(message), "{service}: {error}");
         }
+    }
+
+    #[test]
+    fn a_service_name_has_no_period() {
+        let error = build(&[("sensor.main.json", r#"{"executable":"/a"}"#)], &[])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("cannot have a period"), "{error}");
     }
 
     #[test]
