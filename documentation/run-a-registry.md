@@ -1,20 +1,13 @@
 # Run a package registry
 
-This guide is for a device maker that wants its own package registry. It starts
-with the creation of the keys and ends with an update on a device. It also
-covers the periodic signature and the replacement of a key.
+This guide is for a device maker that wants its own package registry: a
+directory of signed files on an HTTPS server, with no program on the server.
+[Registry trust model](registry-trust.md) describes the files and the checks of a
+device.
 
-A registry is a directory of signed files on an HTTPS server. It needs no
-program on the server. [Registry trust model](registry-trust.md) describes the
-files and the checks of a device.
-
-The guide applies to `xila-package` 0.8.0 and to the `package` command of
-[Applications](https://github.com/xila-project/applications/blob/main/executables/package/README.md)
-at commit `0cc912c`. Read [Limits](#limits) before you start: of the published
-board images, only the WT32-SC01 Plus can install packages over HTTPS.
-
-The commands need Linux, `curl`, `jq`, the GNU core utilities, and Rust 1.95 or
-later for the example package.
+Read [Limits](#limits) before you start. Of the published board images, only the
+WT32-SC01 Plus can install packages over HTTPS, and its installer is older than
+the one that this guide describes: Applications commit `ebae352f`.
 
 ## Keys
 
@@ -32,17 +25,13 @@ This guide uses the suite `ed25519+slh-dsa-sha2-128s` (hybrid) for all the keys.
 A device needs the Cargo feature `slh-dsa-sha2-128s` of the installer to verify
 it. The Espressif board images that contain the installer enable it.
 
-`xila-package registry init <directory> <key directory>` creates a registry in
-one command, but with Ed25519 keys only. It has no option for the suite
-([package_manager#176](https://github.com/xila-project/package_manager/issues/176)).
-Use the commands of this guide for hybrid keys. Select the suite before the first device
-trusts the root key, because a new root key needs an action on each device.
-
 ## 1. Install the builder
 
-Download `xila-package` 0.8.0 from the
-[release](https://github.com/xila-project/package_manager/releases/tag/xila-package-builder-v0.8.0)
-and verify its SHA-256. This example is for Linux on x86-64.
+The commands need Linux, `curl`, `jq`, the GNU core utilities, and Rust 1.95 or
+later for the example package. Run all of them in one working directory.
+
+Download `xila-package` 0.8.0 and verify its SHA-256. This example is for Linux
+on x86-64.
 
 ```sh
 release=https://github.com/xila-project/package_manager/releases/download/xila-package-builder-v0.8.0
@@ -54,9 +43,16 @@ tar -xzf "$archive"
 
 Move `xila-package` to a directory of your `PATH`.
 
-All the commands below run in one working directory. In production, keep
-`offline/` on the computer without a network connection. Copy only `root.pub`,
-`root.json` and `root.json.sig` from it, and only `repository.pub` to it.
+Two commands in [step 8](#8-add-the-registry-on-a-device) are later than this
+release. They need a build of `main`, with Rust 1.100:
+
+```sh
+cargo install --locked --git https://github.com/xila-project/package_manager --rev 4e98729d --root builder-main xila-package-builder
+```
+
+In this guide, `xila-package` is the release 0.8.0 and
+`builder-main/bin/xila-package` is the build of `main`. The two programs print
+the same version number.
 
 ## 2. Create the keys
 
@@ -68,6 +64,10 @@ xila-package key generate package-keys/hello.seed package-keys/hello.pub --suite
 ```
 
 The command never replaces an existing file. Make a backup of `offline/` now.
+
+In production, keep `offline/` on the computer without a network connection.
+Copy only `root.pub`, `root.json` and `root.json.sig` from it, and only the public
+keys to it.
 
 ## 3. Create the registry
 
@@ -87,17 +87,14 @@ devices refuse a package key that is not hybrid.
 
 The last command prints the fingerprint of the root key, for example
 `f30a ed3e 44ad 81e9 6a0d 47e4 f232 10c0`. Give this value to the persons who
-configure the devices, through a channel other than the registry server. For
-example, print it in the manual of the device.
+configure the devices, through a channel other than the registry server.
 
 ## 4. Add a package
 
 A package identifier has at least three components. Start it with a domain that
-you own, in reverse order. This example uses `com.example.hello`.
-
-Create a small Cargo project with the package metadata. The
+you own, in reverse order. The
 [builder README](../crates/builder/README.md#build-from-a-project) describes the
-other fields, launcher shortcuts and C projects.
+other fields of the package metadata, launcher shortcuts and C projects.
 
 ```sh
 rustup target add wasm32-wasip1
@@ -114,41 +111,28 @@ shortcuts = []
 TOML
 ```
 
-Build the archive and sign it with the package key.
+Build the archive, sign it with the package key and write the registry entry.
 
 ```sh
-mkdir -p archives
+mkdir -p archives registry/packages/com/example/hello
 xila-package build hello --signing-key package-keys/hello.seed --output archives/com.example.hello-1.0.0.xpk
-```
-
-Write the registry entry. The path contains the identifier, with a directory
-separator in place of each dot, and the version. The URL is the final address of
-the archive. Its last component must be the name of the file in `archives/`.
-
-```sh
-mkdir -p registry/packages/com/example/hello
 xila-package registry entry archives/com.example.hello-1.0.0.xpk package-keys/hello.pub https://packages.example.com/archives/com.example.hello-1.0.0.xpk registry/packages/com/example/hello/1.0.0.json
 xila-package registry check registry --archives archives
 ```
 
-`registry check` reads the archives from the local directory. It does not
-download them.
+The path of the entry contains the identifier, with a directory separator in
+place of each dot, and the version. The URL is the final address of the archive.
+Its last component must be the name of the file in `archives/`. `registry check`
+reads this directory and downloads nothing.
 
-A published entry is immutable. To correct a package, publish a new version. If
-`registry/` is a Git repository, compare your changes with the last published
-commit before you commit them:
-
-```sh
-mkdir previous
-git -C registry archive HEAD | tar -x -C previous
-xila-package registry check registry --archives archives --previous previous
-```
+A published entry is immutable. To correct a package, publish a new version.
+`registry check` finds a change to a published file when you add
+`--previous <directory>` with a copy of the last published `registry/`.
 
 ## 5. Sign the registry
 
-Write this script to `sign-registry.sh`. It makes a new signed site and then
-moves the symbolic link `current` to it, so the server never serves a part of a
-publication.
+This script makes a new signed site and then moves the symbolic link `current`
+to it, so the server never serves a part of a publication.
 
 ```sh
 cat > sign-registry.sh <<'SCRIPT'
@@ -164,13 +148,9 @@ SCRIPT
 sh sign-registry.sh
 ```
 
-`registry sign` checks the registry, signs the entries and the index, and
-verifies the result from `root.pub`. The version of the index is the time of the
-signature. A device refuses an index with a lower version than the last one that
-it accepted. Do not sign with a clock that is wrong, and do not publish an older
-site again.
-
-The script keeps the older sites. Delete them when you do not need them.
+The version of the index is the time of the signature. A device refuses an index
+with a lower version than the last one that it accepted. Do not sign with a clock
+that is wrong, and do not publish an older site again. The script keeps the older sites. Delete them when you do not need them.
 
 ## 6. Publish the site
 
@@ -186,11 +166,9 @@ the file `current/root.json`. The devices need these properties of the server:
 - It needs no password. The installer cannot send credentials, so each person
   who knows the URL can read the registry and the packages.
 
-If a cache is in front of the server, clear it at each publication. A device
-refuses an `index.json` that does not agree with its `index.json.sig`.
-
-An upload that replaces the files one at a time also causes this error for a
-short time. Use a host that replaces the site in one step. The
+A device refuses an `index.json` that does not agree with its `index.json.sig`.
+Thus, clear each cache in front of the server at each publication, and use a host
+that replaces the site in one step. The
 [publication workflow of the Xila registry](https://github.com/xila-project/registry/blob/main/.github/workflows/publish.yml)
 is an example for GitHub Pages.
 
@@ -211,64 +189,55 @@ the index expires. This `cron` line runs it each Monday at 04:17:
 17 4 * * 1  cd /srv/registry && sh sign-registry.sh
 ```
 
-Give `cron` a `PATH` that contains `xila-package`. The repository seed must be on
-the computer that signs. The root seed is not necessary. If the server is a
-different computer, add the upload to the script.
+Give `cron` a `PATH` that contains `xila-package`. The computer that signs needs
+the repository seed, but not the root seed. If the server is a different
+computer, add the upload to the script.
 
-Monitor the expiry on a different schedule. This command fails when the index
-expires in less than 14 days:
+Monitor the expiry on a different schedule. This command fails when the index of
+the local site expires in less than 14 days:
 
 ```sh
 xila-package registry verify-signed current registry/root.pub --now "$(($(date +%s) + 14 * 86400))"
 ```
 
-It reads the local site. Also check the expiry date of the published index, as in
-step 6, because a signature without an upload does not help the devices.
+Also check the date of the published index, as in step 6, because a signature
+without an upload does not help the devices.
 
-If you use a scheduled GitHub Actions workflow in a public repository, GitHub
-disables the schedule after 60 days without activity in the repository.
-
-### If the signature stops
-
-After the expiry date, the installer refuses the index:
+After the expiry date, the devices cannot add the registry, and they cannot find,
+install or upgrade its packages. The installed packages continue to operate:
 
 ```text
 package: example: index.json rejected: registry index has expired; compare the clock of this device with `date`
 ```
 
-The devices cannot add the registry, and they cannot find, install or upgrade
-its packages. The installed packages continue to operate. To correct the
-problem, run `sign-registry.sh` and publish the site. No action on the devices is
-necessary.
-
-An installer older than Applications commit `0cc912c` does not check the expiry.
-It continues to accept the old index.
+To correct the problem, sign and publish the site. The devices need no action.
 
 ## 8. Add the registry on a device
 
 Only root can change the repositories. Use one of these three methods. The name
 `example` is a local name that you select.
 
-**Compare the fingerprint.** Run this command on the device:
+### Compare the fingerprint
 
 ```text
 sudo package repository add example https://packages.example.com
 ```
 
 The device prints the root key and its fingerprint, then asks for a
-confirmation. Compare the fingerprint with the value of step 3, all eight
-groups. Do not use a fingerprint that comes from the registry server. Answer `y`
-only if the two values are equal. The device keeps this root key. It does not
-ask again.
+confirmation. Answer `y` only if all eight groups are equal to the value of
+step 3. Do not use a fingerprint that comes from the registry server.
 
-**Give the root key.** The device then asks no question. It refuses a registry
-with another root key. Print the key as text on your computer:
+### Give the root key
+
+The device then asks no question. It refuses a registry with another root key.
+Print the key as text on your computer, with the build of `main`:
 
 ```sh
-printf 'ed25519+slh-dsa-sha2-128s:%s\n' "$(tail -c +2 registry/root.pub | base64 -w0)"
+builder-main/bin/xila-package key print registry/root.pub
 ```
 
-Then give this text to the device:
+Without this build, `jq -r '.root_keys[0].public_key' registry/root.json` prints
+the same text for the registry of step 3. Give the text to the device:
 
 ```text
 sudo package repository add example https://packages.example.com --root-key <key>
@@ -277,22 +246,38 @@ sudo package repository add example https://packages.example.com --root-key <key
 Do not use `--yes` in place of the key. It accepts each root key that the server
 sends.
 
-**Put the registry in the storage image.** If you build the image of the device,
-add the file `/configuration/system/packages/repositories/example.json`. Its
-format is [repository.schema.json](../schemas/repository.schema.json). The name
-of the file and the field `name` must be equal. The image tool of Platforms has no
-option for this file, so you must change its source
-([platforms#653](https://github.com/xila-project/platforms/issues/653)). This
-command writes the file:
+### Put the registry in the storage image
+
+Write the repository file with the build of `main`, then record the version of
+the current root in it:
 
 ```sh
-printf '{"format_version":2,"name":"example","url":"https://packages.example.com","root_key":"%s","root_version":0,"index_version":0}\n' "$(jq -r '.root_keys[0].public_key' registry/root.json)" > example.json
+builder-main/bin/xila-package registry repository example https://packages.example.com registry/root.pub repositories
+jq --slurpfile root registry/root.json '.root_version = $root[0].version' repositories/example.json > example.json
 ```
 
-The registry `xila` of the project is in the published images. If a package
+The first command writes the root version 0 and never replaces a file. With
+version 0, a device refuses the registry if you replace the root key before its
+first connection
+([package_manager#182](https://github.com/xila-project/package_manager/issues/182)).
+
+Give the file to the image task of your board, in a checkout of
+[Platforms](https://github.com/xila-project/platforms/blob/main/tools/fs_image/README.md)
+at commit `928727dc` or later. The path is absolute or relative to this checkout:
+
+```text
+mise run image:wt32-sc01-plus -- --repository /path/to/example.json
+```
+
+The tasks `image:wt32-sc01` and `image:headless-seed <board>` take the same
+option. Keep the name of the file: it must be the field `name` with `.json`.
+
+### Remove the Xila registry
+
+The published images contain the registry `xila` of the project. If a package
 identifier is in two registries, the installer refuses it until you give
-`--repository`. To use only your registry, run
-`sudo package repository remove xila`.
+`--repository`. To use only your registry, add `--no-xila-repository` to the image
+task, or run `sudo package repository remove xila` on the device.
 
 ## 9. Install and update
 
@@ -302,10 +287,10 @@ package search hello
 sudo package install com.example.hello
 ```
 
-To publish an update, increase `version` in `[package.metadata.xila]`. Build a new
-archive with the same package key, and write a new entry. Use the new version in
-the names of the two files and in the URL. Do not change the older entry and its
-archive. Then sign and publish the site, and upgrade the package on the device:
+To publish an update, increase `version` in `[package.metadata.xila]`. Do step 4
+again from the build, with the same package key and the new version in the names
+of the two files and in the URL. Do not change the older entry and its archive.
+Then sign and publish the site, and upgrade the package on the device:
 
 ```text
 sudo package upgrade com.example.hello
@@ -313,9 +298,7 @@ package list
 ```
 
 A package upgrades only from the registry that installed it. The device does not
-search for updates by itself. The commands `package list --upgradable` and
-`package upgrade --all` need the Cargo feature `package-updates`, which no
-published image enables.
+search for updates by itself.
 
 To replace a package key, follow
 [the rotation steps of the builder README](../crates/builder/README.md#4-publish-a-package-entry).
@@ -335,29 +318,17 @@ xila-package registry root offline/root.seed root-1 signing/repository-2.pub rep
 ```
 
 Change the name of the seed in `sign-registry.sh` to `repository-2.seed`, run the
-script and publish the site. The root key is the same, so the devices accept
-the new repository key. No action on the devices is necessary.
+script and publish the site. The devices need no action, even if the old key
+signed an index with a very high version.
 
 A device trusts the old repository key until a `sudo package install` or
-`sudo package upgrade` command reads the new root. The commands that change
-nothing, such as `package search`, do not save the new version of the root.
-
-A person with the old seed can sign an index with a very high version. A device
-that accepted such an index refuses your correct index with the message
-`metadata version is older than an accepted one`. Remove the registry on this
-device and add it again.
+`sudo package upgrade` command reads the new root. `package search` does not save
+the new root.
 
 ## Replace the root key
 
-The installer of Applications commit `0cc912c` cannot follow a new root key. It accepts
-only the root key that it saved when you added the registry.
-[Applications#589](https://github.com/xila-project/applications/pull/589) adds
-this function. It is not merged, and no board image contains it. It also refuses
-the registries that an older installer saved: remove each registry and add it
-again after that update.
-
-The registry side is available in `xila-package` 0.8.0. The change takes two
-versions of the root, because the old key must authorize the new key.
+The change takes two versions of the root, because the old key must authorize the
+new key ([Changing the root key](registry-trust.md#changing-the-root-key)).
 
 **First version.** Sign it with the old root key, and name the new root key in
 it. If the current version is 2:
@@ -369,9 +340,6 @@ xila-package key generate offline/root-2.seed offline/root-2.pub --suite ed25519
 xila-package registry root offline/root.seed root-1 signing/repository-2.pub repository-2 3 registry/root.json --package-policy hybrid-required --next-root-public-key offline/root-2.pub --next-root-id root-2
 ```
 
-Sign and publish the site. The current installer accepts this version, because
-the old root key signed it. Do not change `registry/root.pub`.
-
 **Second version.** Sign it with the new root key only:
 
 ```sh
@@ -381,52 +349,43 @@ xila-package registry root offline/root-2.seed root-2 signing/repository-2.pub r
 cp offline/root-2.pub registry/root.pub
 ```
 
-Do not publish the second version while a device has an installer without
-Applications#589. This device refuses it with the message
-`example: root.json rejected: signature not made by a trusted key`. If you must
-publish it, for example because the old root seed is stolen, do these steps on
-each device, with the fingerprint of the new root key:
+Sign and publish the site, one time for the two versions. Keep all the files of
+`registry/roots/`.
 
-```text
-sudo package repository remove example
-sudo package repository add example https://packages.example.com
-```
+At the next `sudo package install` or `sudo package upgrade`, a device follows
+`roots/<version>.json` from the version that it saved, then trusts only the new
+root key. It needs no other action. If a version is missing, it refuses the
+registry. An installer older than Applications commit `ebae352f` refuses the
+second version: see [Limits](#limits).
 
-Use the same local name. The installed packages stay, and they can upgrade from
-the registry with this name.
-
-Keep all the files of `registry/roots/`. `registry sign` adds the current version
-to the site, and it refuses a missing version.
+Give the new fingerprint to the persons who configure devices. For new images,
+write the repository file of step 8 again, in a new directory.
 
 ## Limits
 
-These facts are correct on 23 December 2026, for Platforms commit `08dc2d36`.
+These facts are correct on 23 December 2026, for Platforms commit `981dd1d8`.
 
-| Board image | Installation over HTTPS |
-|---|---|
-| WT32-SC01 Plus, `development-*` pre-releases | Yes, if the certificate chain of the server ends at ISRG Root X1 or Sectigo Public Server Authentication Root E46 |
-| WT32-SC01 Plus, your own build | Yes, with your own [trust store publisher key and anchors](https://github.com/xila-project/platforms/blob/main/examples/boards/wt32-sc01-plus/README.md#verified-https) |
-| ESP32-S3 generic | No: it has the installer and Wi-Fi, but no HTTPS client |
-| WT32-SC01, ESP32 generic, ESP32-C6 generic | No: they have the installer, but no Wi-Fi and no HTTPS client |
-| ESP32-C3 generic, Nano 33 BLE | No: they do not contain the installer |
-
-- The [trust store of the development pre-releases](https://github.com/xila-project/platforms/blob/main/trust/README.md)
-  has these two roots only. A certificate of a private authority needs your own
-  build. A server that the trust store does not cover gives the message
-  `response from <host> failed: Permission denied`.
-- The device needs a network time synchronization before the first HTTPS
-  connection. Network time is not authenticated
+- **Boards.** Only the WT32-SC01 Plus can install over HTTPS. The images of the
+  other boards do not contain an HTTPS client, and those of the ESP32-C3 generic
+  and the Nano 33 BLE do not contain the installer.
+- **Trust store.** The
+  [development pre-releases](https://github.com/xila-project/platforms/blob/main/trust/README.md)
+  trust two roots only: ISRG Root X1 and Sectigo Public Server Authentication
+  Root E46. A server with another root gives the message
+  `response from <host> failed: Permission denied`. It needs your own build, with
+  your own
+  [publisher key and anchors](https://github.com/xila-project/platforms/blob/main/examples/boards/wt32-sc01-plus/README.md#verified-https).
+- **Older installer.** Platforms uses Applications commit `fbcfc480`. This
+  installer does not check the expiry of the index, and it refuses the second
+  version of a root key change. After an update to `ebae352f` or later, a device
+  refuses the registries that the older installer saved. In the two cases, run
+  `sudo package repository remove example`, then add the registry again with the
+  same name. The installed packages stay.
+- **Clock.** The device needs a network time synchronization before the first
+  HTTPS connection. Network time is not authenticated
   ([core#1008](https://github.com/xila-project/core/issues/1008)).
-- `package install <file>.xpk` also reads the registry over HTTPS. Without a
-  network connection, only `--public-key` verifies the publisher
-  ([applications#516](https://github.com/xila-project/applications/issues/516)).
-- The images up to `development-2026-12-22-55a8ca2d63` contain an installer that
-  does not check the expiry of the index.
-- The commands of this guide were tested on Linux, with the `package` command in
-  its host test environment. A local server without TLS replaced the HTTPS server.
-  An installation from a private registry was not tested on a board or over
-  HTTPS.
-- `xila-package` has no command that withdraws a published version
+- **Withdrawal.** No command withdraws a published version
   ([package_manager#169](https://github.com/xila-project/package_manager/issues/169)).
-- No template and no reusable workflow exist for a new registry
-  ([package_manager#78](https://github.com/xila-project/package_manager/issues/78)).
+- **Tests.** The commands of this guide were tested on Linux, with the `package`
+  command in its host test environment and a local server without TLS. An
+  installation from a private registry was not tested on a board or over HTTPS.
