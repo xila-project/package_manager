@@ -46,4 +46,5 @@ the value in its cache.
 ## Consequences
 
 Cargo builds need Rust 1.95 or later. A Makefile recipe that does not pass
-`$(CPPFLAGS)` to the compiler keeps the local paths.
+`$(CPPFLAGS)` to the compiler keeps the local paths. A `CPPFLAGS ?=` default of
+a Makefile is lost, because the environment value replaces it.

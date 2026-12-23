@@ -97,8 +97,9 @@ need GCC 8 or later, or Clang 10 or later.
 For Make, the builder adds the flags to the `CPPFLAGS` environment variable. The
 implicit rules of Make use this variable. A recipe of your own must pass
 `$(CPPFLAGS)` to the compiler, and a Makefile must extend the variable
-(`CPPFLAGS +=`), not replace it. The builder does not set `CFLAGS`, because that
-would replace a `CFLAGS ?=` default.
+(`CPPFLAGS +=`), not replace it. A `CPPFLAGS ?=` default of a Makefile is lost,
+because the environment value replaces it. The builder does not set `CFLAGS`,
+because a `CFLAGS ?=` default is more frequent.
 
 For CMake, the builder adds the flags through `CMAKE_PROJECT_INCLUDE`, for the
 GCC and Clang compilers. It replaces a `CMAKE_PROJECT_INCLUDE` value of the
