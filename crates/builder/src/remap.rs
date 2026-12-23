@@ -67,7 +67,9 @@ pub(crate) fn rustflags(
     target: &str,
     configuration: Option<&Path>,
 ) -> Result<Option<String>> {
-    let toolchain = probe(root, target, configuration)?;
+    // Without dependencies, so that the probe reports an invalid target.
+    let target_directory = metadata(root, target, configuration, &["--no-deps"])?.target_directory;
+    let toolchain = probe(root, target, configuration, Path::new(&target_directory))?;
     if toolchain
         .flags
         .iter()
@@ -102,16 +104,7 @@ fn prefixes(
     sysroot: &str,
     commit: &str,
 ) -> Result<Vec<(PathBuf, String)>> {
-    let mut command = cargo(root, target, configuration);
-    command.args([
-        "metadata",
-        "--format-version",
-        "1",
-        "--filter-platform",
-        target,
-    ]);
-    let metadata: Metadata = json::from_str(&output(command, "cargo metadata")?)
-        .map_err(|_| invalid("invalid cargo metadata output"))?;
+    let metadata = metadata(root, target, configuration, &["--filter-platform", target])?;
 
     let cargo_home = env::var_os("CARGO_HOME")
         .map(PathBuf::from)
@@ -127,7 +120,13 @@ fn prefixes(
     };
     let mut prefixes = vec![
         (
-            Path::new(sysroot).join("lib/rustlib/src/rust"),
+            // One component at a time: rustc compares text, so the separators
+            // must be those of the host.
+            Path::new(sysroot)
+                .join("lib")
+                .join("rustlib")
+                .join("src")
+                .join("rust"),
             compiler_sources,
         ),
         (root.join(cargo_home), "/cargo".into()),
@@ -147,6 +146,12 @@ fn prefixes(
             ));
         }
     }
+    Ok(longest_last(prefixes))
+}
+
+/// Add the directory behind each symbolic link, then sort: the compiler applies
+/// the last match, so the longest directory comes last.
+fn longest_last(mut prefixes: Vec<(PathBuf, String)>) -> Vec<(PathBuf, String)> {
     // Build tools can report a directory through a symbolic link or its target.
     let resolved: Vec<_> = prefixes
         .iter()
@@ -157,11 +162,30 @@ fn prefixes(
         .collect();
     prefixes.extend(resolved);
     prefixes.sort_by_key(|(from, _)| from.as_os_str().len());
-    Ok(prefixes)
+    prefixes
 }
 
-fn probe(root: &Path, target: &str, configuration: Option<&Path>) -> Result<Toolchain> {
-    let directory = root.join("target/xila-package/probe");
+fn metadata(
+    root: &Path,
+    target: &str,
+    configuration: Option<&Path>,
+    arguments: &[&str],
+) -> Result<Metadata> {
+    let mut command = cargo(root, target, configuration);
+    command
+        .args(["metadata", "--format-version", "1"])
+        .args(arguments);
+    json::from_str(&output(command, "cargo metadata")?)
+        .map_err(|_| invalid("invalid cargo metadata output").into())
+}
+
+fn probe(
+    root: &Path,
+    target: &str,
+    configuration: Option<&Path>,
+    target_directory: &Path,
+) -> Result<Toolchain> {
+    let directory = target_directory.join("xila-package").join("probe");
     fs::create_dir_all(directory.join("src"))?;
     for (path, content) in PROBE_FILES {
         let path = directory.join(path);

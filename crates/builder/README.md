@@ -85,7 +85,7 @@ the flags that Cargo uses for the project. Debug information and diagnostics kee
 the real paths. If the project sets a `--remap-path-*` flag, the builder adds
 nothing. This needs Rust 1.95 or later. To find the flags of the project, the
 builder first runs `cargo check` on a small package that it writes in
-`target/xila-package/probe`. Make and CMake builds do not remap paths.
+`xila-package/probe` in the Cargo target directory.
 
 ### C projects
 

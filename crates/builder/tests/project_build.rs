@@ -166,6 +166,9 @@ fn main() {
             .output()
             .unwrap(),
     );
+    // The compiler flag probe uses the target directory of the project.
+    assert!(external_target.join("xila-package/probe").is_dir());
+    assert!(!project.join("target/xila-package/probe").exists());
     let executable = fs::read(external_target.join(format!("{target}/release/greeting"))).unwrap();
     let archive = default_archive(&project);
     let manifest = xila_package_reader::inspect_unsigned(&archive).unwrap();
@@ -187,10 +190,12 @@ fn cargo_keeps_project_flags_and_removes_local_paths() {
     let flag = "\"--cfg=project_flag\"";
     // A project with its own remap flag keeps full control of the paths.
     let remapped = format!("{flag}, \"--remap-path-prefix=/nowhere=/elsewhere\"");
-    for (section, flags, keeps_local_paths) in [
-        ("build".to_owned(), flag, false),
-        (format!("target.{target}"), flag, false),
-        ("build".to_owned(), remapped.as_str(), true),
+    for (section, flags, keeps_local_paths, environment) in [
+        ("build".to_owned(), flag, false, None),
+        (format!("target.{target}"), flag, false, None),
+        ("build".to_owned(), remapped.as_str(), true, None),
+        // `RUSTFLAGS` replaces the flags of the configuration.
+        ("build".to_owned(), "", false, Some("--cfg=project_flag")),
     ] {
         let directory = TempDir::new().unwrap();
         let project = directory.path().join("project");
@@ -235,14 +240,15 @@ fn main() {
         )
         .unwrap();
 
-        success(
-            package_command(&project)
-                .env_remove("RUSTFLAGS")
-                .env_remove("CARGO_ENCODED_RUSTFLAGS")
-                .args(["build", ".", "--target", &target])
-                .output()
-                .unwrap(),
-        );
+        let mut command = package_command(&project);
+        command
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .args(["build", ".", "--target", &target]);
+        if let Some(flags) = environment {
+            command.env("RUSTFLAGS", flags);
+        }
+        success(command.output().unwrap());
         let executable =
             fs::read(project.join(format!("target/{target}/release/greeting"))).unwrap();
         let contains = |text: &str| {
