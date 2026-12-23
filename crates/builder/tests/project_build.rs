@@ -166,6 +166,9 @@ fn main() {
             .output()
             .unwrap(),
     );
+    // The compiler flag probe uses the target directory of the project.
+    assert!(external_target.join("xila-package/probe").is_dir());
+    assert!(!project.join("target/xila-package/probe").exists());
     let executable = fs::read(external_target.join(format!("{target}/release/greeting"))).unwrap();
     let archive = default_archive(&project);
     let manifest = xila_package_reader::inspect_unsigned(&archive).unwrap();
@@ -187,10 +190,12 @@ fn cargo_keeps_project_flags_and_removes_local_paths() {
     let flag = "\"--cfg=project_flag\"";
     // A project with its own remap flag keeps full control of the paths.
     let remapped = format!("{flag}, \"--remap-path-prefix=/nowhere=/elsewhere\"");
-    for (section, flags, keeps_local_paths) in [
-        ("build".to_owned(), flag, false),
-        (format!("target.{target}"), flag, false),
-        ("build".to_owned(), remapped.as_str(), true),
+    for (section, flags, keeps_local_paths, environment) in [
+        ("build".to_owned(), flag, false, None),
+        (format!("target.{target}"), flag, false, None),
+        ("build".to_owned(), remapped.as_str(), true, None),
+        // `RUSTFLAGS` replaces the flags of the configuration.
+        ("build".to_owned(), "", false, Some("--cfg=project_flag")),
     ] {
         let directory = TempDir::new().unwrap();
         let project = directory.path().join("project");
@@ -235,14 +240,15 @@ fn main() {
         )
         .unwrap();
 
-        success(
-            package_command(&project)
-                .env_remove("RUSTFLAGS")
-                .env_remove("CARGO_ENCODED_RUSTFLAGS")
-                .args(["build", ".", "--target", &target])
-                .output()
-                .unwrap(),
-        );
+        let mut command = package_command(&project);
+        command
+            .env_remove("RUSTFLAGS")
+            .env_remove("CARGO_ENCODED_RUSTFLAGS")
+            .args(["build", ".", "--target", &target]);
+        if let Some(flags) = environment {
+            command.env("RUSTFLAGS", flags);
+        }
+        success(command.output().unwrap());
         let executable =
             fs::read(project.join(format!("target/{target}/release/greeting"))).unwrap();
         let contains = |text: &str| {
@@ -366,6 +372,71 @@ fn cmake_override_uses_the_requested_output_and_preserves_it() {
     assert_eq!(manifest.files[0].path, "executables/greeting");
     assert!(!package(directory.path(), &arguments).status.success());
     assert_eq!(fs::read(output).unwrap(), original);
+}
+
+#[test]
+fn c_builds_remove_local_paths() {
+    for (build_system, fixture) in [("make", "c-make"), ("cmake", "c-cmake")] {
+        if !toolchain_available(build_system) {
+            continue;
+        }
+        let directory = TempDir::new().unwrap();
+        let home = directory.path().canonicalize().unwrap();
+        // The characters need quotes in a shell command and in Make.
+        let project = home.join("a $project's copy");
+        copy_fixture(fixture, &project);
+        // A header of a toolchain or library in the home directory.
+        let library = home.join("library");
+        fs::create_dir(&library).unwrap();
+        fs::write(
+            library.join("location.h"),
+            "static const char *library_location(void) { return __FILE__; }\n",
+        )
+        .unwrap();
+        fs::write(
+            project.join("main.c"),
+            "#include <stdio.h>\n#include \"location.h\"\n\
+             int main(void) { puts(__FILE__); puts(library_location()); return 0; }\n",
+        )
+        .unwrap();
+        if build_system == "make" {
+            fs::write(
+                project.join("Makefile"),
+                "all:\n\tmkdir -p target\n\
+                 \t$(CC) $(CPPFLAGS) -I\"$$HOME/library\" \"$$PWD/main.c\" -o target/greeting\n",
+            )
+            .unwrap();
+        } else {
+            let lists = project.join("CMakeLists.txt");
+            let content = fs::read_to_string(&lists).unwrap();
+            fs::write(
+                lists,
+                format!("{content}target_include_directories(greeting PRIVATE \"$ENV{{HOME}}/library\")\n"),
+            )
+            .unwrap();
+        }
+
+        success(
+            package_command(&project)
+                .env("HOME", &home)
+                .args(["build", ".", "--output", "greeting.xpk"])
+                .output()
+                .unwrap(),
+        );
+        let artifact = if build_system == "make" {
+            "target/greeting"
+        } else {
+            "target/xila-package/cmake/x86_64-unknown-linux-gnu/greeting"
+        };
+        let executable = fs::read(project.join(artifact)).unwrap();
+        let contains = |text: &str| {
+            executable
+                .windows(text.len())
+                .any(|window| window == text.as_bytes())
+        };
+        assert!(!contains(home.to_str().unwrap()), "{build_system}");
+        assert!(contains("~/library/location.h"), "{build_system}");
+    }
 }
 
 #[test]

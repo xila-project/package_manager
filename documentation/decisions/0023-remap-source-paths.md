@@ -1,4 +1,4 @@
-# 0023. Remap local source paths in Cargo package builds
+# 0023. Remap local source paths in package builds
 
 - Status: Accepted
 - Date: 2026-12-10
@@ -21,6 +21,13 @@ Cargo for the effective flags with the build script of a probe package, and pass
 them back with the remap flags in `CARGO_ENCODED_RUSTFLAGS`. Add nothing when
 the project sets its own remap flags.
 
+Pass `-ffile-prefix-map` to Make builds in `CPPFLAGS` and to CMake builds
+through `CMAKE_PROJECT_INCLUDE` (2026-12-23,
+https://github.com/xila-project/package_manager/issues/133). `CFLAGS` in the
+environment would replace the `CFLAGS ?=` default of a Makefile.
+`CMAKE_C_FLAGS` would replace the flags of the toolchain file, and CMake keeps
+the value in its cache.
+
 ## Impact on the design priorities
 
 - RAM. The calculator guest is 304 bytes smaller (2026-12-10, Rust 1.100.0).
@@ -38,4 +45,6 @@ the project sets its own remap flags.
 
 ## Consequences
 
-Cargo builds need Rust 1.95 or later. Make and CMake builds do not remap paths.
+Cargo builds need Rust 1.95 or later. A Makefile recipe that does not pass
+`$(CPPFLAGS)` to the compiler keeps the local paths. A `CPPFLAGS ?=` default of
+a Makefile is lost, because the environment value replaces it.

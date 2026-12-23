@@ -1,6 +1,7 @@
 //! Build a project with its own toolchain and stage its declared package files.
 
 use std::{
+    env,
     ffi::OsString,
     fs::{self, OpenOptions},
     io::ErrorKind,
@@ -56,7 +57,7 @@ impl BuildSystem {
     ) -> Result<PathBuf> {
         match self {
             Self::Cargo => return cargo_build(root, target, inputs, artifact),
-            Self::Make => run(&mut Command::new("make"), root, target, "make")?,
+            Self::Make => run(&mut make(root)?, root, target, "make")?,
             Self::CMake => {
                 let directory = root.join("target/xila-package/cmake").join(target);
                 let mut configure = Command::new("cmake");
@@ -75,6 +76,11 @@ impl BuildSystem {
                     argument.push(toolchain);
                     configure.arg(argument);
                 }
+                let include = directory.join("xila-package-remap.cmake");
+                fs::write(&include, cmake_remap(&remap::prefix_map_flags(root)?))?;
+                let mut argument = OsString::from("-DCMAKE_PROJECT_INCLUDE=");
+                argument.push(include);
+                configure.arg(argument);
                 run(&mut configure, root, target, "CMake configuration")?;
                 run(
                     Command::new("cmake")
@@ -89,6 +95,36 @@ impl BuildSystem {
         }
         project_file(root, artifact)
     }
+}
+
+/// A `make` command with the path mapping in `CPPFLAGS`. `CFLAGS` stays as it
+/// is: an environment value would replace a `CFLAGS ?=` default of the project.
+fn make(root: &Path) -> Result<Command> {
+    let mut flags = env::var_os("CPPFLAGS").unwrap_or_default();
+    for flag in remap::prefix_map_flags(root)? {
+        // Make expands `$`, then the shell reads the quoted word.
+        flags.push(format!(
+            " '{}'",
+            flag.replace('$', "$$").replace('\'', "'\\''")
+        ));
+    }
+    let mut make = Command::new("make");
+    make.env("CPPFLAGS", flags);
+    Ok(make)
+}
+
+/// CMake code that runs at each `project()` call. It adds the path mapping after
+/// the flags of the project and of its toolchain, also with an existing cache.
+fn cmake_remap(flags: &[String]) -> String {
+    let mut code = String::new();
+    for language in ["C", "CXX"] {
+        for flag in flags {
+            code.push_str(&format!(
+                "add_compile_options([==[$<$<COMPILE_LANG_AND_ID:{language},GNU,Clang,AppleClang>:{flag}>]==])\n"
+            ));
+        }
+    }
+    code
 }
 
 /// File in the CMake build directory that records the toolchain file the
