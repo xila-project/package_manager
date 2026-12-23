@@ -31,6 +31,24 @@ executable with different arguments. The Shell discovers installed descriptors
 at `/applications/bundles/<package-id>/shortcuts/<name>.json`. It grants no
 execution permissions or capabilities from shortcut content.
 
+## Services
+
+A package can ship services that Xila starts at boot. Add each one as
+`services/<name>.json` in the
+[service file format of Core](https://github.com/xila-project/core/tree/main/subsystems/services#service-files).
+The builder refuses a file that Core would ignore, and an unknown key.
+
+- `executable` is an absolute path or `@bundle/<path>` of a declared payload file.
+  An argument can use `@bundle/` too.
+- Each right in `network` needs the manifest capability `network.connect`,
+  `network.listen` or `network.resolve`.
+- A package ships at most 8 services.
+- The installed file, with each `@bundle/` replaced by
+  `/applications/bundles/<package-id>/`, must fit in 512 bytes.
+
+The installer does not install services yet. It must write each file to
+`/system/services/` and replace the `@bundle/` references.
+
 ## Migrate from format 2
 
 The current versions are 3 for the developer manifest, 4 for the runtime

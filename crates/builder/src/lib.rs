@@ -19,6 +19,7 @@ mod presentation;
 mod project;
 mod registry;
 mod remap;
+mod service;
 mod shortcut;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
