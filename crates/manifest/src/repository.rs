@@ -66,7 +66,10 @@ impl Repository {
         }
         if !valid_key_identifier(&self.name)
             || !is_https_url(&self.url)
+            || self.url.starts_with("https:///")
             || self.url.ends_with('/')
+            // A query or a fragment would take the paths of the registry files.
+            || self.url.contains(['?', '#'])
             || decode_public_key(&self.root_key)
                 .is_none_or(|key| !crate::SuitePolicy::Ed25519OrHybrid.allows(key.suite()))
         {
@@ -322,6 +325,9 @@ mod tests {
             ("Xila", "https://registry.xila.dev", KEY),
             ("xila", "http://registry.xila.dev", KEY),
             ("xila", "https://registry.xila.dev/", KEY),
+            ("xila", "https:///registry", KEY),
+            ("xila", "https://registry.xila.dev?branch=main", KEY),
+            ("xila", "https://registry.xila.dev/#main", KEY),
             ("xila", "https://registry.xila.dev", "AAAA"),
         ] {
             assert_eq!(

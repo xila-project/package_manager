@@ -28,7 +28,7 @@
     },
     "format_version": {
       "const": 4,
-      "description": "Experimental wire format version 3. Breaking changes may occur before the format is frozen."
+      "description": "Experimental wire format version 4. Breaking changes may occur before the format is frozen."
     },
     "name": {
       "type": "string",

@@ -21,6 +21,11 @@ on:
         required: false
         type: string
         default: ""
+      data-directory:
+        description: "Optional directory of data files relative to the manifest input; its files are copied to data/ in the package"
+        required: false
+        type: string
+        default: ""
       manifest-artifact:
         description: "Optional Actions artifact name containing a generated manifest"
         required: false
@@ -32,7 +37,7 @@ on:
         type: string
         default: "main"
       builder-release:
-        description: "Optional xila-package-builder release tag (for example xila-package-builder-v0.4.0) used to download a published Linux x86_64 executable instead of compiling from source; requires builder-sha256"
+        description: "Optional xila-package-builder release tag (for example xila-package-builder-v0.8.0) used to download a published Linux x86_64 executable instead of compiling from source; requires builder-sha256"
         required: false
         type: string
         default: ""
@@ -175,6 +180,7 @@ jobs:
           INPUT_WASM_PATH: ${{ inputs.wasm-path }}
           INPUT_MANIFEST_PATH: ${{ inputs.manifest-path }}
           INPUT_SHORTCUTS_DIRECTORY: ${{ inputs.shortcuts-directory }}
+          INPUT_DATA_DIRECTORY: ${{ inputs.data-directory }}
           INPUT_MANIFEST_ARTIFACT: ${{ inputs.manifest-artifact }}
           BUILDER_BINARY: ${{ inputs.builder-release != '' && format('{0}/xila-package-builder/xila-package', runner.temp) || format('{0}/package-manager/target/release/xila-package', github.workspace) }}
         run: |
@@ -183,12 +189,18 @@ jobs:
           if [[ -n "$INPUT_MANIFEST_ARTIFACT" ]]; then
             manifest_root="$RUNNER_TEMP/xila-manifest-input"
           fi
+          # A builder-ref older than this input does not know the argument.
+          data_arguments=()
+          if [[ -n "$INPUT_DATA_DIRECTORY" ]]; then
+            data_arguments=(--data-directory "$INPUT_DATA_DIRECTORY")
+          fi
           python3 package-manager/tools/package_wasm.py \
             --wasm-root "$RUNNER_TEMP/xila-wasm-input" \
             --wasm-path "$INPUT_WASM_PATH" \
             --manifest-root "$manifest_root" \
             --manifest-path "$INPUT_MANIFEST_PATH" \
             --shortcuts-directory "$INPUT_SHORTCUTS_DIRECTORY" \
+            "${data_arguments[@]}" \
             --staging "$RUNNER_TEMP/xila-package-payload" \
             --manifest-output "$RUNNER_TEMP/xila-package-manifest.json" \
             --output "$RUNNER_TEMP/xila-package-dist" \

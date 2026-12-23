@@ -40,34 +40,38 @@ jobs:
       publish-release: true
       publish-pages: true
       release-tag: ${{ github.ref_name }}
+    secrets:
+      XILA_DEV_SIGNING_SEED_B64: ${{ secrets.XILA_DEV_SIGNING_SEED_B64 }}
 ```
 
 For a pull request, set `publish-release: false` and grant only
 `contents: read`. For a production release, pin the reusable workflow
-revision to an immutable Git commit, and optionally set `builder-ref` to
-that same reviewed revision rather than the default `main`.
+revision to an immutable Git commit, and set `builder-ref` to that same
+commit rather than the default `main`.
 
 To reuse a published Linux x86_64 `xila-package` executable instead of
 installing Rust and compiling `xila-package-builder` in every `package` and
 `sign` job, set both `builder-release` (for example
-`xila-package-builder-v0.4.0`) and `builder-sha256` (the lowercase hexadecimal
+`xila-package-builder-v0.8.0`) and `builder-sha256` (the lowercase hexadecimal
 SHA-256 digest of `xila-package-x86_64-unknown-linux-gnu.tar.gz`). When set,
 both `package` and `sign` download that release archive, verify its SHA-256
 digest, check that `xila-package --version` matches the release tag, and skip
 compiling from source. When omitted, the workflow compiles
 `xila-package-builder` from `builder-ref`. Keep `builder-ref` pinned so the
 Python staging and signing helper scripts come from a reviewed commit. The
-release must be compatible with those scripts: pin `builder-ref` to the commit
-that `builder-release` points to, otherwise an older release that lacks a
-command the scripts call would only fail in `sign`, on `main`.
+release must be compatible with those scripts: use the latest release that the
+history of `builder-ref` contains. An older release that lacks a command that
+the scripts call would only fail in `sign`, on `main`. The input
+`data-directory` needs a `builder-ref` that is later than the 0.8.0 release
+commit, because the script of that commit does not copy data files.
 
 ```yaml
     with:
       wasm-artifact: weather-wasm
       manifest-path: packaging/manifest.json
       builder-ref: <pinned-commit>
-      builder-release: xila-package-builder-v0.4.0
-      builder-sha256: 02905040ef0c241c0cb6b006b729a0ee255b66b7e38ff938c8c12dac5df18554
+      builder-release: xila-package-builder-v0.8.0
+      builder-sha256: 49c09a6706437153ed4602930bb0d9725698530b22a248830923b43e3d15ea38
 ```
 
 A **previous job must upload** the Wasm file using
@@ -96,6 +100,13 @@ The workflow stages the selected Wasm file in `executables/`. Set
 `shortcuts-directory` to a directory relative to the manifest input to
 include its shortcut descriptors. The workflow preserves the Wasm and
 shortcut filenames. The builder generates and verifies the file inventory.
+
+Set `data-directory` to a directory relative to the manifest input to include
+data files, for example a model. The workflow copies its files to `data/` in
+the package. The application opens them with the `@bundle/data/` paths that its
+shortcut passes. The directory holds regular files only: the workflow refuses
+symbolic links and subdirectories. A file name starts with an ASCII letter or
+digit and contains only ASCII letters, digits, `.`, `_` and `-`.
 
 ## Publication behavior
 
@@ -134,9 +145,22 @@ that secret is rotated. The Actions artifact contains:
 - `<name>-<version>-<target>.xpk.pub`
 
 Verify locally with `xila-package verify archive.xpk archive.xpk.pub`.
-Generate a key with `xila-package key generate` for each release package.
-Store the Base64-encoded tagged seed file as `XILA_DEV_SIGNING_SEED_B64`
-in the repository that calls the workflow. Forward the secret explicitly.
+
+Generate one key pair for each package identifier, on your computer and outside
+the repository:
+
+```sh
+xila-package key generate package.seed package.pub --suite ed25519+slh-dsa-sha2-128s
+base64 < package.seed | tr -d '\n'
+```
+
+Always give `--suite`. Without it, the command makes an `ed25519` key, and the
+official registry refuses a package that this key signed. Store the Base64 text
+as the secret `XILA_DEV_SIGNING_SEED_B64` in the repository that calls the
+workflow. Forward the secret explicitly, as the caller example shows. Keep an
+offline copy of the seed file: each later version of the package needs the same
+key, or a [rotation record](registry-trust.md).
+
 Pull request artifacts remain unsigned. Devices obtain the package public key
 from the signed registry entry and check it against their installed key on an
 upgrade. See the [registry trust model](registry-trust.md).

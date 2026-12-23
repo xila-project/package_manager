@@ -30,7 +30,10 @@ fn verify_from_blocks(
 ```
 
 The reader verifies the suite-tagged signature over the canonical runtime
-manifest and its signed message prefix before hashing the first payload.
+manifest and its signed message prefix before hashing the first payload. With
+a trusted key, it decodes the JSON of the manifest only after this check, so
+the decoder never reads bytes that the key did not sign. `inspect_unsigned`
+and a streaming reader without a key decode unauthenticated JSON.
 Enable `slh-dsa-sha2-128s` for hybrid or standalone SLH-DSA verification.
 
 Every declared payload is then checked with

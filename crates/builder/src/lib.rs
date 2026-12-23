@@ -34,7 +34,9 @@ use std::{
     path::{Path, PathBuf},
 };
 use xila_package_bundle::FileHasher;
-use xila_package_manifest::{FORMAT_VERSION, Manifest, ManifestFile, XilaVersion};
+use xila_package_manifest::{
+    FORMAT_VERSION, Manifest, ManifestFile, Suite, SuitePolicy, XilaVersion,
+};
 use xila_package_writer::SourceFile;
 
 /// Result of a command: any failure is reported as a boxed error.
@@ -498,12 +500,31 @@ pub enum RegistryOperation<'a> {
         /// Identifier of the repository key (default repository).
         #[arg(long)]
         repository_id: Option<&'a str>,
+        /// Suite name of the root and repository keys. Defaults to ed25519.
+        #[arg(long)]
+        suite: Option<&'a str>,
+        /// Package suite policy: ed25519, ed25519-or-hybrid (default) or
+        /// hybrid-required.
+        #[arg(long)]
+        package_policy: Option<&'a str>,
     },
     /// Print the fingerprint of a raw public key, as devices show it before
     /// trusting a repository's root key.
     Fingerprint {
         /// Tagged public key file.
         public_key: &'a str,
+    },
+    /// Write the file that configures a registry in the storage image of a
+    /// device, with its root key. Never overwrites.
+    Repository {
+        /// Name of the registry on the device, e.g. community.
+        name: &'a str,
+        /// HTTPS base URL of the registry.
+        url: &'a str,
+        /// Tagged public key that signed the current root.json.
+        root_public_key: &'a str,
+        /// Directory of the new file `<name>.json` (created if absent).
+        directory: &'a str,
     },
     /// Verify a signed registry from the pinned root key, as a device would.
     VerifySigned {
@@ -525,6 +546,23 @@ fn parse_number(value: Option<&str>, name: &str) -> Result<Option<u64>> {
                 .map_err(|_| invalid(&format!("--{name} must be a non-negative integer")).into())
         })
         .transpose()
+}
+
+/// The suite of a new key. Without a name, Ed25519.
+fn parse_suite(name: Option<&str>) -> Result<Suite> {
+    Ok(name
+        .map(Suite::from_name)
+        .transpose()?
+        .unwrap_or(Suite::Ed25519))
+}
+
+fn parse_package_policy(name: Option<&str>) -> Result<SuitePolicy> {
+    match name {
+        Some("ed25519") => Ok(SuitePolicy::Ed25519),
+        None | Some("ed25519-or-hybrid") => Ok(SuitePolicy::Ed25519OrHybrid),
+        Some("hybrid-required") => Ok(SuitePolicy::HybridRequired),
+        Some(_) => Err(invalid("unknown package suite policy").into()),
+    }
 }
 
 #[derive(Debug, GetArgs)]
@@ -612,6 +650,12 @@ pub enum KeyOperation<'a> {
         /// Existing tagged private seed file.
         seed: &'a str,
         /// New suite-tagged public key file.
+        public_key: &'a str,
+    },
+    /// Print a public key file as `<suite>:<base64>`, the text that registry
+    /// documents and `package repository add --root-key` on a device use.
+    Print {
+        /// Suite-tagged public key file.
         public_key: &'a str,
     },
 }
@@ -892,16 +936,11 @@ pub fn execute(command_line: CommandLine<'_>) -> Result<()> {
                 seed,
                 public_key,
                 suite,
-            } => {
-                let suite = suite
-                    .map(xila_package_manifest::Suite::from_name)
-                    .transpose()?
-                    .unwrap_or(xila_package_manifest::Suite::Ed25519);
-                key::generate(Path::new(seed), Path::new(public_key), suite)
-            }
+            } => key::generate(Path::new(seed), Path::new(public_key), parse_suite(suite)?),
             KeyOperation::Public { seed, public_key } => {
                 key::public(Path::new(seed), Path::new(public_key))
             }
+            KeyOperation::Print { public_key } => key::print(Path::new(public_key)),
         },
         #[cfg(feature = "trust-anchors")]
         Command::Anchors(command) => anchors::execute(command),
@@ -986,12 +1025,7 @@ pub fn execute(command_line: CommandLine<'_>) -> Result<()> {
                 firmware_keys.map(Path::new),
                 version,
                 Path::new(output),
-                match package_policy.unwrap_or("ed25519-or-hybrid") {
-                    "ed25519" => xila_package_manifest::SuitePolicy::Ed25519,
-                    "ed25519-or-hybrid" => xila_package_manifest::SuitePolicy::Ed25519OrHybrid,
-                    "hybrid-required" => xila_package_manifest::SuitePolicy::HybridRequired,
-                    _ => return Err(invalid("unknown package suite policy").into()),
-                },
+                parse_package_policy(package_policy)?,
             ),
             RegistryOperation::Sign {
                 registry: directory,
@@ -1015,15 +1049,25 @@ pub fn execute(command_line: CommandLine<'_>) -> Result<()> {
                 key_directory,
                 root_id,
                 repository_id,
+                suite,
+                package_policy,
             } => registry::init(
                 Path::new(directory),
                 Path::new(key_directory),
                 root_id.unwrap_or("root"),
                 repository_id.unwrap_or("repository"),
+                parse_suite(suite)?,
+                parse_package_policy(package_policy)?,
             ),
             RegistryOperation::Fingerprint { public_key } => {
                 registry::fingerprint(Path::new(public_key))
             }
+            RegistryOperation::Repository {
+                name,
+                url,
+                root_public_key,
+                directory,
+            } => registry::repository(name, url, Path::new(root_public_key), Path::new(directory)),
             RegistryOperation::VerifySigned {
                 site,
                 root_public_key,
