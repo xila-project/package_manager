@@ -471,6 +471,127 @@ fn upgrade_requires_a_newer_version_from_the_same_repository() {
     assert_eq!(assert_consistent(&mut memory).as_deref(), Some("0.2.0"));
 }
 
+/// A local installation that pins the developer key of its archive.
+fn installed_with_developer_key(repository: Option<&str>) -> Memory {
+    let mut memory = Memory::new();
+    memory.staged("0.1.0");
+    let mut pinned = origin("0.1.0", Some("xila"));
+    pinned.repository = repository.map(Into::into);
+    block_on(installation::activate(
+        &mut memory,
+        &LAYOUT,
+        STAGING,
+        pinned,
+        Mode::Install,
+        &[],
+    ))
+    .unwrap();
+    memory.staged("0.2.0");
+    memory
+}
+
+fn offer(memory: &mut Memory, offered: Origin, mode: Mode) -> Result<Activated, Error<Failure>> {
+    block_on(installation::activate(
+        memory,
+        &LAYOUT,
+        STAGING,
+        offered,
+        mode,
+        &[],
+    ))
+}
+
+#[test]
+fn only_an_explicit_request_discards_the_developer_key_of_a_local_installation() {
+    use xila_package_manager::trust;
+    let unauthorized = Err(Error::PackageKey(trust::Error::Unauthorized));
+
+    let mut memory = installed_with_developer_key(None);
+    let pinned = installed_origin(&mut memory).unwrap();
+    assert!(pinned.package_key.is_some());
+    assert_eq!(
+        offer(&mut memory, origin("0.2.0", None), Mode::Upgrade),
+        unauthorized
+    );
+    assert_eq!(installed_origin(&mut memory), Some(pinned.clone()));
+    assert_eq!(
+        offer(
+            &mut memory,
+            origin("0.2.0", None),
+            Mode::UpgradeDiscardingKey
+        ),
+        Ok(Activated::Upgraded {
+            previous: Some(pinned)
+        })
+    );
+    assert_eq!(assert_consistent(&mut memory).as_deref(), Some("0.2.0"));
+    assert_eq!(installed_origin(&mut memory).unwrap().package_key, None);
+}
+
+#[test]
+fn discarding_the_developer_key_keeps_the_other_upgrade_rules() {
+    let mut memory = installed_with_developer_key(None);
+    assert!(matches!(
+        offer(
+            &mut memory,
+            origin("0.1.0", None),
+            Mode::UpgradeDiscardingKey
+        ),
+        Err(Error::NotNewer { .. })
+    ));
+    assert!(matches!(
+        offer(
+            &mut memory,
+            origin("0.2.0", Some("xila")),
+            Mode::UpgradeDiscardingKey
+        ),
+        Err(Error::OtherRepository { .. })
+    ));
+
+    // An offered developer key must still continue the pinned one.
+    let mut other_key = origin("0.2.0", Some("xila"));
+    other_key.repository = None;
+    other_key.package_key = Some(
+        xila_package_manifest::PackageKey::new(
+            1,
+            &xila_package_manifest::SuitePublicKey::from_ed25519(
+                &ed25519_dalek::SigningKey::from_bytes(&[43; 32])
+                    .verifying_key()
+                    .to_bytes(),
+            ),
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        offer(&mut memory, other_key, Mode::UpgradeDiscardingKey),
+        Err(Error::PackageKey(
+            xila_package_manager::trust::Error::Unauthorized
+        ))
+    );
+
+    // A repository installation never becomes a local one.
+    let mut memory = installed_with_developer_key(Some("xila"));
+    assert!(matches!(
+        offer(
+            &mut memory,
+            origin("0.2.0", None),
+            Mode::UpgradeDiscardingKey
+        ),
+        Err(Error::OtherRepository { .. })
+    ));
+}
+
+#[test]
+fn an_interrupted_upgrade_that_discards_the_key_keeps_one_consistent_origin() {
+    let outcomes = interrupt_everywhere(
+        || installed_with_developer_key(None),
+        |memory| offer(memory, origin("0.2.0", None), Mode::UpgradeDiscardingKey).is_ok(),
+        &[Some("0.1.0"), Some("0.2.0")],
+    );
+    assert!(outcomes.contains(&Some("0.1.0".into())));
+    assert!(outcomes.contains(&Some("0.2.0".into())));
+}
+
 #[test]
 fn bundles_seeded_without_an_origin_can_be_upgraded_and_removed() {
     let mut memory = Memory::new();
