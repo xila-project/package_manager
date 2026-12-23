@@ -215,6 +215,15 @@ fn distinct(seed: &Path, public_key: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Print a public key file as the text that JSON documents and devices use.
+pub fn print(path: &Path) -> Result<()> {
+    println!(
+        "{}",
+        xila_package_manifest::encode_public_key(&read_public_key(path)?)
+    );
+    Ok(())
+}
+
 /// Generate a fresh key pair from the operating system's CSPRNG.
 pub fn generate(seed_path: &Path, public_key_path: &Path, suite: Suite) -> Result<()> {
     generate_encoded(seed_path, public_key_path, suite, SEED_HEADER, |key| {

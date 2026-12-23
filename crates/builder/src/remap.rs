@@ -1,10 +1,13 @@
-//! Keep local paths out of the executable of a Cargo project.
+//! Keep local paths out of the executable of a project.
 //!
 //! Panic locations and `file!()` hold absolute source paths. They cost memory on
 //! the device, publish the home directory of the developer and make the package
 //! hash depend on the machine. See xila-project/workspace#59.
 //!
 //! The scope is `macro`: debug information and diagnostics keep the real paths.
+//!
+//! For Make and CMake projects, the C compiler gets `-ffile-prefix-map` flags,
+//! which also apply to debug information.
 //!
 //! Cargo reads compiler flags from only one of several sources. A flag that the
 //! builder adds to the wrong source is either ignored or replaces the flags of
@@ -67,7 +70,9 @@ pub(crate) fn rustflags(
     target: &str,
     configuration: Option<&Path>,
 ) -> Result<Option<String>> {
-    let toolchain = probe(root, target, configuration)?;
+    // Without dependencies, so that the probe reports an invalid target.
+    let target_directory = metadata(root, target, configuration, &["--no-deps"])?.target_directory;
+    let toolchain = probe(root, target, configuration, Path::new(&target_directory))?;
     if toolchain
         .flags
         .iter()
@@ -84,17 +89,37 @@ pub(crate) fn rustflags(
         &toolchain.sysroot,
         &toolchain.commit,
     )? {
-        let from = from
-            .to_str()
-            .ok_or_else(|| invalid("a source directory path is not UTF-8"))?;
+        let from = utf8(&from)?;
         flags.push(format!("--remap-path-prefix={from}={to}"));
     }
     flags.push("--remap-path-scope=macro".into());
     Ok(Some(flags.join(&SEPARATOR.to_string())))
 }
 
-/// Source directories and their replacements. The compiler applies the last
-/// match, so the longest directory comes last.
+/// C compiler flags that replace the local directories of a Make or CMake
+/// project. The home directory covers a toolchain or a library outside of it.
+pub(crate) fn prefix_map_flags(root: &Path) -> Result<Vec<String>> {
+    // The target directory can be a symbolic link to a place outside the project.
+    let mut prefixes = vec![
+        (root.to_path_buf(), ".".into()),
+        (root.join("target"), "target".into()),
+    ];
+    // A home directory of `/` would replace every absolute path.
+    if let Some(home) = env::home_dir().filter(|home| home.parent().is_some()) {
+        prefixes.push((home, "~".into()));
+    }
+    longest_last(prefixes)
+        .into_iter()
+        .map(|(from, to)| Ok(format!("-ffile-prefix-map={}={to}", utf8(&from)?)))
+        .collect()
+}
+
+fn utf8(path: &Path) -> Result<&str> {
+    path.to_str()
+        .ok_or_else(|| invalid("a source directory path is not UTF-8").into())
+}
+
+/// Source directories of a Cargo project and their replacements.
 fn prefixes(
     root: &Path,
     target: &str,
@@ -102,16 +127,7 @@ fn prefixes(
     sysroot: &str,
     commit: &str,
 ) -> Result<Vec<(PathBuf, String)>> {
-    let mut command = cargo(root, target, configuration);
-    command.args([
-        "metadata",
-        "--format-version",
-        "1",
-        "--filter-platform",
-        target,
-    ]);
-    let metadata: Metadata = json::from_str(&output(command, "cargo metadata")?)
-        .map_err(|_| invalid("invalid cargo metadata output"))?;
+    let metadata = metadata(root, target, configuration, &["--filter-platform", target])?;
 
     let cargo_home = env::var_os("CARGO_HOME")
         .map(PathBuf::from)
@@ -127,7 +143,13 @@ fn prefixes(
     };
     let mut prefixes = vec![
         (
-            Path::new(sysroot).join("lib/rustlib/src/rust"),
+            // One component at a time: rustc compares text, so the separators
+            // must be those of the host.
+            Path::new(sysroot)
+                .join("lib")
+                .join("rustlib")
+                .join("src")
+                .join("rust"),
             compiler_sources,
         ),
         (root.join(cargo_home), "/cargo".into()),
@@ -147,6 +169,12 @@ fn prefixes(
             ));
         }
     }
+    Ok(longest_last(prefixes))
+}
+
+/// Add the directory behind each symbolic link, then sort: the compiler applies
+/// the last match, so the longest directory comes last.
+fn longest_last(mut prefixes: Vec<(PathBuf, String)>) -> Vec<(PathBuf, String)> {
     // Build tools can report a directory through a symbolic link or its target.
     let resolved: Vec<_> = prefixes
         .iter()
@@ -157,11 +185,30 @@ fn prefixes(
         .collect();
     prefixes.extend(resolved);
     prefixes.sort_by_key(|(from, _)| from.as_os_str().len());
-    Ok(prefixes)
+    prefixes
 }
 
-fn probe(root: &Path, target: &str, configuration: Option<&Path>) -> Result<Toolchain> {
-    let directory = root.join("target/xila-package/probe");
+fn metadata(
+    root: &Path,
+    target: &str,
+    configuration: Option<&Path>,
+    arguments: &[&str],
+) -> Result<Metadata> {
+    let mut command = cargo(root, target, configuration);
+    command
+        .args(["metadata", "--format-version", "1"])
+        .args(arguments);
+    json::from_str(&output(command, "cargo metadata")?)
+        .map_err(|_| invalid("invalid cargo metadata output").into())
+}
+
+fn probe(
+    root: &Path,
+    target: &str,
+    configuration: Option<&Path>,
+    target_directory: &Path,
+) -> Result<Toolchain> {
+    let directory = target_directory.join("xila-package").join("probe");
     fs::create_dir_all(directory.join("src"))?;
     for (path, content) in PROBE_FILES {
         let path = directory.join(path);

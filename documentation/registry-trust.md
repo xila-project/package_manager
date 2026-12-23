@@ -171,17 +171,18 @@ in `roots/`, so do not add that file to the checkout.
 1. Authenticate `root.json` with `TrustedRoot::bootstrap` from the pinned root.
    Pass the highest accepted root version and the suite policies returned by
    `TrustedRoot::policy_floor`. Use a default `PolicyFloor` only for first
-   installation. Installer persistence of the policy floor beside the root
-   version is migration step 2. If the stored floor requires a hybrid root,
-   bootstrap requires a hybrid pin. Save the root keys of the accepted root.
+   installation. The installer saves the policy floor and the root version in
+   one state record. If the stored floor requires a hybrid root, bootstrap
+   requires a hybrid pin. Save the root keys of the accepted root.
    At the next synchronization, use `TrustedRoot::resume` with the saved keys
    in place of the pin. When it reports `InvalidSignature`, apply each file of
    `roots/` in turn from the saved version (see
    [Changing the root key](#changing-the-root-key)). Read detached signatures
    within the limit derived from the trusted signing keys.
 2. Authenticate the index with `verify_index`. Pass the highest accepted
-   index version and the current time if available. Persist the accepted
-   versions and check each entry and rotation with `check_listed`.
+   index version and the current time. Without a time, the function does not
+   check the expiry. Persist the accepted versions and check each entry and
+   rotation with `check_listed`.
 3. Authenticate the selected entry with `verify_entry`. Check that the
    requested identifier and version match the entry. Obtain its signing key
    with `package_key`.
@@ -236,7 +237,11 @@ them for other catalogs, such as `MemoryCatalog`.
 A device can use several registries. Each configured repository
 ([repository.schema.json](../schemas/repository.schema.json)) has a local
 `name`, an HTTPS `url`, the `root_key` trusted for it and the highest
-`root_version` and `index_version` accepted.
+`root_version` and `index_version` accepted. The state file of the installer
+holds this object in its field `repository`. The installer defines the other
+fields: the policy floor, the root keys and the repository keys. The schema does
+not describe them, and the state file has no format version of its own
+([applications#420](https://github.com/xila-project/applications/issues/420)).
 
 - **Adding a repository** pins its root key. Pass the key obtained out of band,
   or accept it on first use: `TrustedRoot::first_use` checks that `root.json` is

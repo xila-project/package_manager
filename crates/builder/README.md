@@ -35,8 +35,8 @@ file hashes.
 
 For a signed native archive, check it on the host with
 `xila-package verify <archive> <public-key>`.
-[Applications issue #283](https://github.com/xila-project/applications/issues/283)
-tracks support for native archives in the on-device installer.
+The on-device installer installs native archives too. See
+[Native packages](https://github.com/xila-project/applications/blob/main/executables/package/README.md#native-packages).
 
 ### Cargo projects
 
@@ -85,7 +85,25 @@ the flags that Cargo uses for the project. Debug information and diagnostics kee
 the real paths. If the project sets a `--remap-path-*` flag, the builder adds
 nothing. This needs Rust 1.95 or later. To find the flags of the project, the
 builder first runs `cargo check` on a small package that it writes in
-`target/xila-package/probe`. Make and CMake builds do not remap paths.
+`xila-package/probe` in the Cargo target directory.
+
+### Source paths in Make and CMake builds
+
+The builder passes `-ffile-prefix-map` to the C and C++ compiler. It replaces
+the project directory with `.`, the target directory with `target` and the home
+directory with `~`. The flags apply to `__FILE__` and to debug information. They
+need GCC 8 or later, or Clang 10 or later.
+
+For Make, the builder adds the flags to the `CPPFLAGS` environment variable. The
+implicit rules of Make use this variable. A recipe of your own must pass
+`$(CPPFLAGS)` to the compiler, and a Makefile must extend the variable
+(`CPPFLAGS +=`), not replace it. A `CPPFLAGS ?=` default of a Makefile is lost,
+because the environment value replaces it. The builder does not set `CFLAGS`,
+because a `CFLAGS ?=` default is more frequent.
+
+For CMake, the builder adds the flags through `CMAKE_PROJECT_INCLUDE`, for the
+GCC and Clang compilers. It replaces a `CMAKE_PROJECT_INCLUDE` value of the
+project.
 
 ### C projects
 
@@ -349,10 +367,19 @@ generates the root and repository keys, and lists the repository key in
 registry, created owner-only (`0600` files); keep the root seed offline:
 
 ```sh
-xila-package registry init ./registry ~/.xila-registry-keys
+xila-package registry init ./registry ~/.xila-registry-keys \
+  --suite ed25519+slh-dsa-sha2-128s --package-policy hybrid-required
 ```
 
-The steps below do the same by hand, which is also how a root is rotated.
+`--suite` selects the suite of the root key and the repository key. It takes the
+same names as `key generate` and also defaults to `ed25519`. `--package-policy`
+names the suites that the registry accepts for package keys. It defaults to
+`ed25519-or-hybrid`. A device verifies the hybrid suite only when its installer
+has the feature `slh-dsa-sha2-128s`. Select the suite before the first device
+trusts the root key, because a change needs a new root key.
+
+The steps below do the same by hand, with Ed25519 keys, which is also how a root
+is rotated.
 
 ```sh
 # Offline, with the root key: name the online repository key (version must increase).
@@ -374,6 +401,22 @@ and creates the signed index. The index uses the signing time unless you
 supply `--version`. `verify-signed` checks the published files and rotation
 chains from the pinned root. It checks expiry with the current time by
 default. Pass `--now 0` to skip the expiry check.
+
+A device asks a person to compare the fingerprint of the root key when it adds a
+registry. `registry fingerprint` prints this value. To give the key without a
+question, use one of these commands:
+
+```sh
+# Print the text for `package repository add <name> <url> --root-key <key>`.
+xila-package key print ./root.pub
+# Write community.json for the storage image of a device.
+xila-package registry repository community https://registry.example ./root.pub ./repositories
+```
+
+Put `community.json` in `/configuration/system/packages/repositories/` of the
+image and keep its name. The format is
+[repository.schema.json](../../schemas/repository.schema.json). Use the root key
+that signed the current `root.json`.
 
 `registry sign` also writes `catalog.json` into the publication directory from
 the registry entries (schema:
@@ -498,4 +541,4 @@ Neither feature is part of this host-side build implementation.
 - [0012. Expose the xila-package command line as a library](../../documentation/decisions/0012-xila-package-command-line-as-library.md)
 - [0013. Declare the minimum Xila version in packages instead of an ABI number](../../documentation/decisions/0013-xila-version-instead-of-abi-number.md)
 - [0014. Use reverse-DNS identifiers with signed namespace files](../../documentation/decisions/0014-reverse-dns-identifiers-and-namespace-files.md)
-- [0023. Remap local source paths in Cargo package builds](../../documentation/decisions/0023-remap-source-paths.md)
+- [0023. Remap local source paths in package builds](../../documentation/decisions/0023-remap-source-paths.md)

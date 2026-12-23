@@ -82,6 +82,9 @@ class RegistryTrustSchemaTests(unittest.TestCase):
             ("name", "Xila"),
             ("url", "http://registry.xila.dev"),
             ("url", "https://registry.xila.dev/"),
+            ("url", "https:///registry"),
+            ("url", "https://registry.xila.dev?branch=main"),
+            ("url", "https://registry.xila.dev/#main"),
             ("root_key", "AAAA"),
             ("index_version", -1),
         ]:
