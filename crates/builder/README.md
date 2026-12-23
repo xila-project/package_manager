@@ -80,6 +80,16 @@ the same package on each machine.
 | Standard library sources of the toolchain | `/rustc/<commit>` |
 | Path dependency outside the workspace | `<name>-<version>` |
 
+C code that a build script compiles with the `cc` crate also needs flags. The
+builder appends `-ffile-prefix-map` flags to `CFLAGS_<target>` and
+`CXXFLAGS_<target>`, with the directories of this table and the home directory
+as `~`. The C compiler must be GCC 8 or later, or Clang 10 or later. The builder
+does not set these variables if a C flag variable of the project contains
+`-prefix-map`, or if the project locks `cc` before version 1.2.15. A directory
+whose name contains a space, a quotation mark or a backslash gets no flag of its
+own, so a parent directory replaces it. A build script that does not read these
+variables is not covered.
+
 The builder adds `--remap-path-prefix` flags and `--remap-path-scope=macro` to
 the flags that Cargo uses for the project. Debug information and diagnostics keep
 the real paths. If the project sets a `--remap-path-*` flag, the builder adds

@@ -207,9 +207,7 @@ fn cargo_build(root: &Path, target: &str, inputs: &BuildInputs, artifact: &str) 
     if let Some(configuration) = &configuration {
         cargo.arg("--config").arg(configuration);
     }
-    if let Some(flags) = remap::rustflags(root, target, configuration.as_deref())? {
-        cargo.env("CARGO_ENCODED_RUSTFLAGS", flags);
-    }
+    cargo.envs(remap::environment(root, target, configuration.as_deref())?);
     let output = cargo
         .current_dir(root)
         .env("XILA_PACKAGE_TARGET", target)

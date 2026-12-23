@@ -6,8 +6,9 @@
 //!
 //! The scope is `macro`: debug information and diagnostics keep the real paths.
 //!
-//! For Make and CMake projects, the C compiler gets `-ffile-prefix-map` flags,
-//! which also apply to debug information.
+//! The C compiler gets `-ffile-prefix-map` flags. Make and CMake builds receive
+//! them from `project.rs`. A Cargo build passes them to the `cc` crate in
+//! `CFLAGS_<target>` and `CXXFLAGS_<target>`.
 //!
 //! Cargo reads compiler flags from only one of several sources. A flag that the
 //! builder adds to the wrong source is either ignored or replaces the flags of
@@ -61,15 +62,19 @@ struct Toolchain {
     flags: Vec<String>,
     sysroot: String,
     commit: String,
+    /// The values of `CFLAGS_<target>` and `CXXFLAGS_<target>`.
+    c_flags: [(&'static str, String); 2],
+    /// The project passes its own `-*-prefix-map` flags to the C compiler.
+    maps_c_prefixes: bool,
 }
 
-/// The value of `CARGO_ENCODED_RUSTFLAGS` for the build, or `None` if the
-/// project sets its own path remapping.
-pub(crate) fn rustflags(
+/// The environment variables that remove local paths from a Cargo build. The
+/// list is empty if the project sets its own path remapping.
+pub(crate) fn environment(
     root: &Path,
     target: &str,
     configuration: Option<&Path>,
-) -> Result<Option<String>> {
+) -> Result<Vec<(String, String)>> {
     // Without dependencies, so that the probe reports an invalid target.
     let target_directory = metadata(root, target, configuration, &["--no-deps"])?.target_directory;
     let toolchain = probe(root, target, configuration, Path::new(&target_directory))?;
@@ -78,36 +83,70 @@ pub(crate) fn rustflags(
         .iter()
         .any(|flag| flag.contains("remap-path-"))
     {
-        return Ok(None);
+        return Ok(Vec::new());
     }
 
     let mut flags = toolchain.flags;
-    for (from, to) in prefixes(
+    let (prefixes, old_cc) = prefixes(
         root,
         target,
         configuration,
         &toolchain.sysroot,
         &toolchain.commit,
-    )? {
-        let from = utf8(&from)?;
+    )?;
+    for (from, to) in &prefixes {
+        let from = utf8(from)?;
         flags.push(format!("--remap-path-prefix={from}={to}"));
     }
     flags.push("--remap-path-scope=macro".into());
-    Ok(Some(flags.join(&SEPARATOR.to_string())))
+    let mut environment = vec![(
+        "CARGO_ENCODED_RUSTFLAGS".into(),
+        flags.join(&SEPARATOR.to_string()),
+    )];
+    if !(toolchain.maps_c_prefixes || old_cc) {
+        let c_flags = c_prefix_map_flags(prefixes).join(" ");
+        let target = target.replace(['-', '.'], "_");
+        for (name, value) in toolchain.c_flags {
+            environment.push((format!("{name}_{target}"), format!("{value} {c_flags}")));
+        }
+    }
+    Ok(environment)
+}
+
+/// The C compiler flags for the build scripts of a Cargo project.
+fn c_prefix_map_flags(mut prefixes: Vec<(PathBuf, String)>) -> Vec<String> {
+    prefixes.extend(home_prefix());
+    longest_last(prefixes)
+        .into_iter()
+        .filter_map(|(from, to)| {
+            let from = from.to_str()?;
+            // The `cc` crate splits the variable at spaces, and reads quotes
+            // only on request. A parent directory still covers such a path.
+            let splits = |character: char| character.is_whitespace() || "'\"\\".contains(character);
+            (!from.contains(splits)).then(|| format!("-ffile-prefix-map={from}={to}"))
+        })
+        .collect()
+}
+
+/// The home directory, which covers a toolchain or a library outside of a
+/// project. A home directory of `/` would replace every absolute path.
+fn home_directory() -> Option<PathBuf> {
+    env::home_dir().filter(|home| home.parent().is_some())
+}
+
+fn home_prefix() -> Option<(PathBuf, String)> {
+    home_directory().map(|home| (home, "~".into()))
 }
 
 /// C compiler flags that replace the local directories of a Make or CMake
-/// project. The home directory covers a toolchain or a library outside of it.
+/// project.
 pub(crate) fn prefix_map_flags(root: &Path) -> Result<Vec<String>> {
     // The target directory can be a symbolic link to a place outside the project.
     let mut prefixes = vec![
         (root.to_path_buf(), ".".into()),
         (root.join("target"), "target".into()),
     ];
-    // A home directory of `/` would replace every absolute path.
-    if let Some(home) = env::home_dir().filter(|home| home.parent().is_some()) {
-        prefixes.push((home, "~".into()));
-    }
+    prefixes.extend(home_prefix());
     longest_last(prefixes)
         .into_iter()
         .map(|(from, to)| Ok(format!("-ffile-prefix-map={}={to}", utf8(&from)?)))
@@ -119,14 +158,15 @@ fn utf8(path: &Path) -> Result<&str> {
         .ok_or_else(|| invalid("a source directory path is not UTF-8").into())
 }
 
-/// Source directories of a Cargo project and their replacements.
+/// Source directories of a Cargo project and their replacements. Also tells if
+/// the project uses a `cc` crate that reads only one flag variable.
 fn prefixes(
     root: &Path,
     target: &str,
     configuration: Option<&Path>,
     sysroot: &str,
     commit: &str,
-) -> Result<Vec<(PathBuf, String)>> {
+) -> Result<(Vec<(PathBuf, String)>, bool)> {
     let metadata = metadata(root, target, configuration, &["--filter-platform", target])?;
 
     let cargo_home = env::var_os("CARGO_HOME")
@@ -156,6 +196,11 @@ fn prefixes(
         (metadata.target_directory.into(), "target".into()),
         (workspace.clone(), ".".into()),
     ];
+    // Before 1.2.15, `cc` ignores `CFLAGS` if `CFLAGS_<target>` exists.
+    let old_cc = metadata
+        .packages
+        .iter()
+        .any(|package| package.name == "cc" && version_before(&package.version, [1, 2, 15]));
     // Path dependencies outside the workspace have absolute paths.
     for package in metadata.packages {
         let directory = Path::new(&package.manifest_path).parent();
@@ -169,7 +214,16 @@ fn prefixes(
             ));
         }
     }
-    Ok(longest_last(prefixes))
+    Ok((longest_last(prefixes), old_cc))
+}
+
+fn version_before(version: &str, limit: [u64; 3]) -> bool {
+    let numbers: Vec<u64> = version
+        .split(['.', '-', '+'])
+        .take(3)
+        .filter_map(|number| number.parse().ok())
+        .collect();
+    numbers[..] < limit[..]
 }
 
 /// Add the directory behind each symbolic link, then sort: the compiler applies
@@ -253,6 +307,11 @@ fn probe(
             .collect(),
         sysroot: variable("XILA_SYSROOT")?,
         commit: variable("XILA_COMMIT")?,
+        c_flags: [
+            ("CFLAGS", variable("XILA_CFLAGS")?),
+            ("CXXFLAGS", variable("XILA_CXXFLAGS")?),
+        ],
+        maps_c_prefixes: variable("XILA_MAPS_PREFIXES")? == "true",
     })
 }
 

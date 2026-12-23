@@ -271,6 +271,86 @@ fn main() {
     }
 }
 
+/// The build script compiles C code as the `cc` crate does, without the crate:
+/// the test must not need the network.
+const C_BUILD_SCRIPT: &str = r#"
+use std::{env, process::Command};
+
+fn main() {
+    let target = env::var("TARGET").unwrap().replace(['-', '.'], "_");
+    let flags = env::var(format!("CFLAGS_{target}")).unwrap();
+    let source = format!("{}/location.c", env::var("CARGO_MANIFEST_DIR").unwrap());
+    let output = env::var("OUT_DIR").unwrap();
+    let run = |program: &str, arguments: Vec<&str>| {
+        assert!(Command::new(program).args(arguments).status().unwrap().success());
+    };
+    let object = format!("{output}/location.o");
+    let mut arguments: Vec<_> = flags.split_ascii_whitespace().collect();
+    arguments.extend(["-fPIC", "-c", &source, "-o", &object]);
+    run("cc", arguments);
+    run("ar", vec!["crs", &format!("{output}/liblocation.a"), &object]);
+    println!("cargo::rustc-link-search={output}");
+    println!("cargo::rustc-link-lib=static=location");
+}
+"#;
+
+#[test]
+fn cargo_removes_local_paths_from_c_code() {
+    if !toolchain_available("ar") {
+        return;
+    }
+    let target = host_target();
+    let directory = TempDir::new().unwrap();
+    let project = directory.path().canonicalize().unwrap().join("project");
+    copy_fixture("cargo", &project);
+    // A flag of the project must stay.
+    fs::create_dir(project.join(".cargo")).unwrap();
+    let variable = format!("CFLAGS_{}", target.replace(['-', '.'], "_"));
+    fs::write(
+        project.join(".cargo/config.toml"),
+        format!("[env]\n{variable} = \"-DPROJECT_FLAG\"\n"),
+    )
+    .unwrap();
+    fs::write(project.join("build.rs"), C_BUILD_SCRIPT).unwrap();
+    fs::write(
+        project.join("location.c"),
+        "#ifndef PROJECT_FLAG\n#error \"the project flags are required\"\n#endif\n\
+         const char *location(void) { return __FILE__; }\n",
+    )
+    .unwrap();
+    fs::write(
+        project.join("src/main.rs"),
+        r#"
+unsafe extern "C" {
+    fn location() -> *const core::ffi::c_char;
+}
+
+fn main() {
+    let location = unsafe { core::ffi::CStr::from_ptr(location()) };
+    println!("{location:?}");
+}
+"#,
+    )
+    .unwrap();
+
+    let output = package_command(&project)
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .args(["build", ".", "--target", &target])
+        .output()
+        .unwrap();
+    success(output);
+    let executable = fs::read(project.join(format!("target/{target}/release/greeting"))).unwrap();
+    let contains = |text: &str| {
+        executable
+            .windows(text.len())
+            .any(|window| window == text.as_bytes())
+    };
+    // Clang removes a leading `./`, GCC keeps it.
+    assert!(contains("location.c"));
+    assert!(!contains(project.to_str().unwrap()));
+}
+
 #[test]
 fn cargo_reports_a_failing_compiler_flag_probe() {
     let directory = TempDir::new().unwrap();
