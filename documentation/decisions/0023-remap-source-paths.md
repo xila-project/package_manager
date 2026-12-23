@@ -26,6 +26,14 @@ debug information of a release profile with `debug = true`
 (https://github.com/xila-project/package_manager/issues/174). The scope `object`
 also covers debug information and coverage data. Diagnostics keep the real paths.
 
+A `build-std` build maps the standard library sources to `/rustc`, without the
+commit of the compiler (2026-12-23,
+https://github.com/xila-project/package_manager/issues/136). Platforms uses the
+same rule for firmware. The commit form costs 41 bytes more for each standard
+library path. Other builds keep `/rustc/<commit>`, so the bytes do not depend on
+the `rust-src` component. The probe detects `build-std` from the build scripts of
+the standard library.
+
 Pass `-ffile-prefix-map` to the C code that a Cargo build script compiles with
 the `cc` crate, in `CFLAGS_<target>` and `CXXFLAGS_<target>` (2026-12-23, same
 issue). After each build, print a warning if a file of the package still holds
