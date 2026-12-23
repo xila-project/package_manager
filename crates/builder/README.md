@@ -70,9 +70,9 @@ to Cargo with `--config`.
 
 ### Source paths in Cargo builds
 
-Panic locations and `file!()` hold absolute source paths. The builder replaces
-them, so that the executable holds no local directory and the same sources give
-the same package on each machine.
+Panic locations, `file!()` and debug information hold absolute source paths. The
+builder replaces them, so that the executable holds no local directory and the
+same sources give the same package on each machine.
 
 | Source directory | Replacement |
 | --- | --- |
@@ -82,9 +82,21 @@ the same package on each machine.
 | Standard library sources of the toolchain | `/rustc/<commit>` |
 | Path dependency outside the workspace | `<name>-<version>` |
 
-The builder adds `--remap-path-prefix` flags and `--remap-path-scope=macro` to
-the flags that Cargo uses for the project. Debug information and diagnostics keep
-the real paths. If the project sets a `--remap-path-*` flag, the builder adds
+C code that a build script compiles with the `cc` crate also needs flags. The
+builder appends `-ffile-prefix-map` flags to `CFLAGS_<target>` and
+`CXXFLAGS_<target>`, with the directories of this table and the home directory
+as `~`. The C compiler must be GCC 8 or later, or Clang 10 or later. The builder
+does not set these variables if a C flag variable of the project contains
+`-prefix-map`, or if the project locks `cc` before version 1.2.15. A directory
+whose name contains a space, a quotation mark or a backslash gets no flag of its
+own, so a parent directory replaces it. A build script that does not read these
+variables is not covered.
+
+The builder adds `--remap-path-prefix` flags and `--remap-path-scope=object` to
+the flags that Cargo uses for the project. The flags apply to
+macros, debug information and coverage data. Diagnostics keep the real paths.
+To keep the real paths in debug information, set your own `--remap-path-*`
+flag. If the project sets a `--remap-path-*` flag, the builder adds
 nothing. This needs Rust 1.95 or later. To find the flags of the project, the
 builder first runs `cargo check` on a small package that it writes in
 `xila-package/probe` in the Cargo target directory.
@@ -106,6 +118,14 @@ because a `CFLAGS ?=` default is more frequent.
 For CMake, the builder adds the flags through `CMAKE_PROJECT_INCLUDE`, for the
 GCC and Clang compilers. It replaces a `CMAKE_PROJECT_INCLUDE` value of the
 project.
+
+### Local path warning
+
+Some paths pass every flag. Examples are `env!("CARGO_MANIFEST_DIR")`, a project
+with its own remap flags and a tool that ignores the flag variables. After the
+build, the builder searches the executable, the shortcuts and the resources for
+the project directory and the home directory. It prints a warning with the file
+name and still writes the package. It cannot find a path in compressed data.
 
 ### C projects
 

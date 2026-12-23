@@ -271,6 +271,179 @@ fn main() {
     }
 }
 
+/// The build script compiles C code as the `cc` crate does, without the crate:
+/// the test must not need the network.
+const C_BUILD_SCRIPT: &str = r#"
+use std::{env, process::Command};
+
+fn main() {
+    let target = env::var("TARGET").unwrap().replace(['-', '.'], "_");
+    let flags = env::var(format!("CFLAGS_{target}")).unwrap();
+    let source = format!("{}/location.c", env::var("CARGO_MANIFEST_DIR").unwrap());
+    let output = env::var("OUT_DIR").unwrap();
+    let run = |program: &str, arguments: Vec<&str>| {
+        assert!(Command::new(program).args(arguments).status().unwrap().success());
+    };
+    let object = format!("{output}/location.o");
+    let mut arguments: Vec<_> = flags.split_ascii_whitespace().collect();
+    arguments.extend(["-fPIC", "-c", &source, "-o", &object]);
+    run("cc", arguments);
+    run("ar", vec!["crs", &format!("{output}/liblocation.a"), &object]);
+    println!("cargo::rustc-link-search={output}");
+    println!("cargo::rustc-link-lib=static=location");
+}
+"#;
+
+#[test]
+fn cargo_removes_local_paths_from_c_code_and_debug_information() {
+    if !toolchain_available("ar") {
+        return;
+    }
+    let target = host_target();
+    let directory = TempDir::new().unwrap();
+    let project = directory.path().canonicalize().unwrap().join("project");
+    copy_fixture("cargo", &project);
+    let manifest = project.join("Cargo.toml");
+    let metadata = fs::read_to_string(&manifest).unwrap();
+    fs::write(
+        manifest,
+        format!("{metadata}\n[profile.release]\ndebug = true\n"),
+    )
+    .unwrap();
+    // A flag of the project must stay.
+    fs::create_dir(project.join(".cargo")).unwrap();
+    let variable = format!("CFLAGS_{}", target.replace(['-', '.'], "_"));
+    fs::write(
+        project.join(".cargo/config.toml"),
+        format!("[env]\n{variable} = \"-DPROJECT_FLAG\"\n"),
+    )
+    .unwrap();
+    fs::write(project.join("build.rs"), C_BUILD_SCRIPT).unwrap();
+    fs::write(
+        project.join("location.c"),
+        "#ifndef PROJECT_FLAG\n#error \"the project flags are required\"\n#endif\n\
+         const char *location(void) { return __FILE__; }\n",
+    )
+    .unwrap();
+    fs::write(
+        project.join("src/main.rs"),
+        r#"
+unsafe extern "C" {
+    fn location() -> *const core::ffi::c_char;
+}
+
+fn main() {
+    let location = unsafe { core::ffi::CStr::from_ptr(location()) };
+    println!("{location:?}");
+}
+"#,
+    )
+    .unwrap();
+
+    let output = package_command(&project)
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .args(["build", ".", "--target", &target])
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&output.stderr).into_owned();
+    success(output);
+    assert!(!errors.contains("contains a path below"), "{errors}");
+    let executable = fs::read(project.join(format!("target/{target}/release/greeting"))).unwrap();
+    let contains = |text: &str| {
+        executable
+            .windows(text.len())
+            .any(|window| window == text.as_bytes())
+    };
+    // Clang removes a leading `./`, GCC keeps it.
+    assert!(contains("location.c"));
+    assert!(!contains(project.to_str().unwrap()));
+}
+
+#[test]
+fn cargo_leaves_the_c_flags_of_some_projects_alone() {
+    let target = host_target();
+    let variable = format!("CFLAGS_{}", target.replace(['-', '.'], "_"));
+    for (cc_version, configuration, sets_flags) in [
+        ("1.2.15", "", true),
+        // This version ignores `CFLAGS` if the builder sets `CFLAGS_<target>`.
+        ("1.2.14", "", false),
+        // The project maps the paths itself.
+        (
+            "1.2.15",
+            "[env]\nCFLAGS = \"-ffile-prefix-map=/nowhere=/elsewhere\"\n",
+            false,
+        ),
+    ] {
+        let directory = TempDir::new().unwrap();
+        let project = directory.path().join("project");
+        copy_fixture("cargo", &project);
+        // A local package with the name and the version of the `cc` crate.
+        let library = directory.path().join("cc");
+        fs::create_dir_all(library.join("src")).unwrap();
+        fs::write(
+            library.join("Cargo.toml"),
+            format!("[package]\nname = \"cc\"\nversion = \"{cc_version}\"\nedition = \"2024\"\n"),
+        )
+        .unwrap();
+        fs::write(library.join("src/lib.rs"), "").unwrap();
+        let manifest = project.join("Cargo.toml");
+        let metadata = fs::read_to_string(&manifest).unwrap();
+        fs::write(
+            manifest,
+            format!("{metadata}\n[build-dependencies]\ncc = {{ path = \"../cc\" }}\n"),
+        )
+        .unwrap();
+        fs::create_dir(project.join(".cargo")).unwrap();
+        fs::write(project.join(".cargo/config.toml"), configuration).unwrap();
+        fs::write(
+            project.join("build.rs"),
+            format!(
+                "use cc as _;\nfn main() {{ std::fs::write(\"c-flags\", \
+                 std::env::var(\"{variable}\").unwrap_or_default()).unwrap(); }}\n"
+            ),
+        )
+        .unwrap();
+
+        success(
+            package_command(&project)
+                .env_remove("RUSTFLAGS")
+                .env_remove("CARGO_ENCODED_RUSTFLAGS")
+                .env_remove(&variable)
+                .args(["build", ".", "--target", &target])
+                .output()
+                .unwrap(),
+        );
+        let flags = fs::read_to_string(project.join("c-flags")).unwrap();
+        assert_eq!(
+            flags.contains("-ffile-prefix-map="),
+            sets_flags,
+            "{cc_version} {configuration}: {flags}"
+        );
+    }
+}
+
+#[test]
+fn warns_about_a_local_path_that_no_flag_removes() {
+    let directory = TempDir::new().unwrap();
+    let project = directory.path().canonicalize().unwrap().join("project");
+    copy_fixture("cargo", &project);
+    fs::write(
+        project.join("src/main.rs"),
+        "fn main() { println!(\"{}/data\", env!(\"CARGO_MANIFEST_DIR\")); \
+         println!(\"{}\", concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/data\")); }\n",
+    )
+    .unwrap();
+
+    let output = package(&project, &["build", ".", "--target", &host_target()]);
+    let errors = String::from_utf8_lossy(&output.stderr).into_owned();
+    success(output);
+    assert!(
+        errors.contains("warning: executables/greeting contains a path below"),
+        "{errors}"
+    );
+}
+
 #[test]
 fn cargo_reports_a_failing_compiler_flag_probe() {
     let directory = TempDir::new().unwrap();
