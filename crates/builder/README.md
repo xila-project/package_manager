@@ -257,6 +257,8 @@ a signature. No trust policy or key-distribution service is implemented here.
 
 ### 4. Publish a package entry
 
+To create and operate your own registry, follow [Run a package registry](../../documentation/run-a-registry.md).
+
 Generate the entry from the signed archive and its raw public key.
 
 ```sh
