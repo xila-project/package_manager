@@ -71,12 +71,13 @@ See the [builder instructions](../crates/builder/README.md) for build commands.
    release the matching device update after the replacement archives are
    available.
 
-A system update leaves installed format 2 files on disk. The current
-installer rejects format 2 and format 3 manifests, the Wasm loader rejects their
-executables, and the Shell skips bundle-root shortcuts. Before the update,
-back up user data and remove the old bundles with the current installer.
-After the update, install the trusted format 4 releases. See the
-[device migration instructions](https://github.com/xila-project/applications/blob/main/executables/package/README.md#move-installed-packages-from-format-2-to-format-3).
+A system update leaves installed format 2 and format 3 files on disk. The
+current installer rejects these manifests, and the Wasm loader rejects their
+executables. The Shell also skips the bundle-root shortcuts of format 2. Before
+the update, back up user data, and remove the old bundles and the repository
+configuration with the installer of the old system. After the update, install
+the trusted format 4 releases. See the
+[device migration instructions](https://github.com/xila-project/applications/blob/main/executables/package/README.md#move-installed-packages-from-format-2-or-3-to-format-4).
 
 ## Authentication and installation
 
