@@ -13,7 +13,9 @@ in the workspace and [registry trust](registry-trust.md) in this repository.
 
 ## The signed message
 
-Every signed object uses the same framing, built by
+The objects below use the same framing, except the firmware update manifest and
+the TLS trust anchor file. Their sections describe their own framing. The
+common framing is built by
 `SuitePublicKey::document` and `SignedDocument::parts` in
 [`crates/verification/src/suite.rs`](../crates/verification/src/suite.rs):
 
@@ -105,9 +107,10 @@ for that role, and a policy can only be tightened, never relaxed.
 - Stored signature: `index.json.sig`.
 - Signed by: a repository key listed in `root.json` (`repository_keys`).
 - Verified by: those same repository keys (`TrustedRoot::verify_index`).
-  The index version must not decrease and must not be expired when the
-  device has a clock. The host signs it in `registry sign`
-  (`crates/builder/src/registry.rs`).
+  The index version must not decrease. `verify_index` checks the expiry only
+  when the caller gives the time. The installer gives the time of the system
+  clock, and refuses the index when the clock is not set. The host signs the
+  index in `registry sign` (`crates/builder/src/registry.rs`).
 - The index lists every entry and rotation file by path, SHA-256 and size,
   sorted by path; the device checks each fetched file against its listing
   (`check_listed` in `crates/manager/src/trust.rs`).
@@ -126,6 +129,20 @@ for that role, and a policy can only be tightened, never relaxed.
   generated from a verified archive with `RegistryEntry::from_manifest`
   (`crates/manifest/src/registry.rs`), and the installer requires the copied
   identity fields to equal the signed manifest (`check_manifest`).
+
+### Presentation document `presentation/<identifier>/<version>.json` (format version 1)
+
+- Exact bytes signed: the exact document file bytes, at most 1024 bytes.
+- Domain: `XILA-REGISTRY-PRESENTATION-V1\0` (`PRESENTATION_DOMAIN`,
+  `crates/manifest/src/presentation.rs`).
+- Stored signature: the same path plus `.sig`.
+- Signed by: a repository key. The host signs each document during
+  `registry sign`.
+- Verified by: the repository keys (`TrustedRoot::verify_presentation`, manager
+  feature `presentation`). It also requires the expected package identifier and
+  version. The index does not list the document, so the signature proves the
+  origin and not the freshness. The device installer does not read this document
+  ([decision 0027](decisions/0027-pin-the-package-readme-outside-the-device-path.md)).
 
 ### Rotation record `rotations/<identifier>/<generation>.json` (format version 2)
 
@@ -175,6 +192,22 @@ for that role, and a policy can only be tightened, never relaxed.
 - Verified by: those firmware keys (`xila_firmware_manifest::verify`), then
   the image SHA-256 (`Manifest::image_verifier`). The [firmware update specification](https://github.com/xila-project/workspace/blob/d5af934d399789cf9e294d66c637be5de1b3fd14/documentation/specifications/firmware-update.md)
   defines the format.
+
+### TLS trust anchor file `<SHA-256 of the subject>` (`XILA-TLS-ANCHORS-V1`)
+
+- Exact bytes signed: all the bytes of the file after the signature. They are
+  the domain `XILA-TLS-ANCHORS-V1\0`, then one to eight records (`DOMAIN` and
+  the module documentation in `crates/verification/src/anchors.rs`).
+- Framing exception: the message has no suite byte, no signer key and no
+  document length. The domain selects Ed25519, and a new suite needs a new
+  domain. The signature does not cover the file name. The reader compares the
+  file name with the SHA-256 of the subject of each record.
+- Stored signature: a raw 64-byte Ed25519 signature at the start of the file.
+- Signed by: the TLS trust anchor publisher key, with `xila-package anchors sign`.
+  This key is outside the package trust chain, and `root.json` does not list it.
+- Verified by: the publisher public key that the firmware pins at build time.
+  Core has its own reader. `xila-package anchors verify` does the same checks on
+  the host ([decision 0028](decisions/0028-sign-tls-trust-anchor-files-with-a-publisher-key.md)).
 
 ### File inventory (payload files of a package)
 
