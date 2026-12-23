@@ -410,13 +410,18 @@ question, use one of these commands:
 # Print the text for `package repository add <name> <url> --root-key <key>`.
 xila-package key print ./root.pub
 # Write community.json for the storage image of a device.
-xila-package registry repository community https://registry.example ./root.pub ./repositories
+xila-package registry repository community https://registry.example \
+  ./registry/root.json ./root.pub ./repositories
 ```
 
 Put `community.json` in `/configuration/system/packages/repositories/` of the
 image and keep its name. The format is
-[repository.schema.json](../../schemas/repository.schema.json). Use the root key
-that signed the current `root.json`.
+[repository.schema.json](../../schemas/repository.schema.json). The command reads
+the signature from `root.json.sig` and refuses a root that the given key did not
+sign. It writes the version of this root as `root_version`. If the root key
+changes before the first connection of the device, the device follows the
+published `roots/` from this version. With `root_version` 0, it would refuse the
+registry.
 
 `registry sign` also writes `catalog.json` into the publication directory from
 the registry entries (schema:

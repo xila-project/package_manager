@@ -515,13 +515,17 @@ pub enum RegistryOperation<'a> {
         public_key: &'a str,
     },
     /// Write the file that configures a registry in the storage image of a
-    /// device, with its root key. Never overwrites.
+    /// device, with its root key and the version of the root that this key
+    /// signed. Never overwrites.
     Repository {
         /// Name of the registry on the device, e.g. community.
         name: &'a str,
         /// HTTPS base URL of the registry.
         url: &'a str,
-        /// Tagged public key that signed the current root.json.
+        /// Current root.json of the registry. Its signature must be the
+        /// sibling .sig file.
+        root: &'a str,
+        /// Tagged public key that signed this root.
         root_public_key: &'a str,
         /// Directory of the new file `<name>.json` (created if absent).
         directory: &'a str,
@@ -1065,9 +1069,16 @@ pub fn execute(command_line: CommandLine<'_>) -> Result<()> {
             RegistryOperation::Repository {
                 name,
                 url,
+                root,
                 root_public_key,
                 directory,
-            } => registry::repository(name, url, Path::new(root_public_key), Path::new(directory)),
+            } => registry::repository(
+                name,
+                url,
+                Path::new(root),
+                Path::new(root_public_key),
+                Path::new(directory),
+            ),
             RegistryOperation::VerifySigned {
                 site,
                 root_public_key,

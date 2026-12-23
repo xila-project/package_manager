@@ -1,6 +1,9 @@
 use std::{fs, process::Command};
 use tempfile::tempdir;
-use xila_package_manifest::{Repository, SuitePublicKey, decode_repository, encode_public_key};
+use xila_package_manager::trust::{self, PolicyFloor, TrustedRoot};
+use xila_package_manifest::{
+    Repository, SuitePublicKey, decode_public_key, decode_repository, encode_public_key,
+};
 
 #[test]
 fn command_generates_updates_and_packs() {
@@ -1149,6 +1152,14 @@ fn a_device_reads_the_printed_root_key_and_the_repository_file() {
             String::from_utf8_lossy(&output.stderr).into_owned(),
         )
     };
+    let sign_root = |seed: &str, online: &str, version: &str, output: &str, next: &[&str]| {
+        let command = [
+            "registry", "root", seed, "root", online, "online", version, output,
+        ];
+        let (success, _, stderr) = run(&[&command[..], next].concat());
+        assert!(success, "{stderr}");
+    };
+    assert!(run(&["key", "generate", &path("online.seed"), &path("online.pub")]).0);
     let url = "https://registry.example/devices";
     for (name, suite) in [
         ("classical", "ed25519"),
@@ -1162,15 +1173,26 @@ fn a_device_reads_the_printed_root_key_and_the_repository_file() {
         let key = text.strip_suffix('\n').unwrap();
         assert!(key.starts_with(&format!("{suite}:")), "{key}");
         // `package repository add --root-key` parses the text with this function.
-        let expected = Repository::new(name, url, key).unwrap();
+        let mut expected = Repository::new(name, url, key).unwrap();
         assert_eq!(
             expected.root_key_bytes().unwrap().as_bytes(),
             fs::read(&public).unwrap()
         );
 
+        let root = path(&format!("{name}.json"));
+        sign_root(&seed, &path("online.pub"), "7", &root, &[]);
+        expected.root_version = 7;
         let directory = path("image/repositories");
         let slash = format!("{url}/");
-        let command = ["registry", "repository", name, &slash, &public, &directory];
+        let command = [
+            "registry",
+            "repository",
+            name,
+            &slash,
+            &root,
+            &public,
+            &directory,
+        ];
         let (success, written, stderr) = run(&command);
         assert!(success, "{stderr}");
         let bytes = fs::read(written.trim_end()).unwrap();
@@ -1183,6 +1205,7 @@ fn a_device_reads_the_printed_root_key_and_the_repository_file() {
     }
 
     // Nothing is written for a value that the device refuses, or a private seed.
+    let root = path("hybrid.json");
     let public = path("hybrid.pub");
     let seed = path("hybrid.seed");
     for (name, url, key) in [
@@ -1193,9 +1216,84 @@ fn a_device_reads_the_printed_root_key_and_the_repository_file() {
         ("community", url, &seed),
     ] {
         let directory = path("refused");
-        assert!(!run(&["registry", "repository", name, url, key, &directory]).0);
+        let command = ["registry", "repository", name, url, &root, key, &directory];
+        assert!(!run(&command).0);
         assert!(!temp.path().join("refused").exists());
     }
     let (success, text, _) = run(&["key", "print", &seed]);
     assert!(!success && text.is_empty());
+
+    // Nothing is written for a root that the given key did not sign.
+    let changed = path("changed.json");
+    let text = fs::read_to_string(&root).unwrap();
+    let new_text = text.replace("\"version\":7", "\"version\":8");
+    assert_ne!(new_text, text);
+    fs::write(&changed, new_text).unwrap();
+    fs::copy(format!("{root}.sig"), format!("{changed}.sig")).unwrap();
+    let unsigned = path("unsigned.json");
+    fs::copy(&root, &unsigned).unwrap();
+    let not_trusted = "signature not made by a trusted key";
+    for (root, message) in [
+        (&path("classical.json"), not_trusted),
+        (&changed, not_trusted),
+        (&unsigned, "unsigned.json.sig: "),
+        (&path("absent.json"), "absent.json: "),
+    ] {
+        let directory = path("refused");
+        let command = [
+            "registry",
+            "repository",
+            "community",
+            url,
+            root,
+            &public,
+            &directory,
+        ];
+        let (success, _, stderr) = run(&command);
+        assert!(!success && stderr.contains(message), "{root}: {stderr}");
+        assert!(!temp.path().join("refused").exists());
+    }
+
+    // The root key changes before the first connection. A device follows the
+    // roots after the one of the file, which was the current one at that time.
+    let (old, new) = (path("classical.seed"), path("next.seed"));
+    let next = path("next.pub");
+    assert!(run(&["key", "generate", &new, &next]).0);
+    let [step, current] = [path("8.json"), path("9.json")];
+    let options = ["--next-root-public-key", &next, "--next-root-id", "next"];
+    sign_root(&old, &path("online.pub"), "8", &step, &options);
+    sign_root(&new, &path("online.pub"), "9", &current, &[]);
+
+    let bytes = fs::read(path("image/repositories/classical.json")).unwrap();
+    let repository = decode_repository(&bytes).unwrap();
+    let pin = [repository.root_key_bytes().unwrap()];
+    let read = |path: &str| {
+        let signature = fs::read(format!("{path}.sig")).unwrap();
+        (fs::read(path).unwrap(), signature)
+    };
+    let (mut version, floor) = (repository.root_version, PolicyFloor::default());
+    let accept = |path: &str, version| {
+        let (root, signature) = read(path);
+        TrustedRoot::bootstrap(&root, &signature, &pin, version, floor)
+    };
+    assert_eq!(
+        accept(&current, version).err(),
+        Some(trust::Error::InvalidSignature)
+    );
+    let mut trusted = accept(&path("classical.json"), version).unwrap();
+    assert_eq!(trusted.version(), version);
+    for path in [&step, &current] {
+        let keys: Vec<_> = trusted
+            .root()
+            .root_keys
+            .iter()
+            .map(|key| decode_public_key(&key.public_key).unwrap())
+            .collect();
+        let (root, signature) = read(path);
+        trusted =
+            TrustedRoot::resume(&root, &signature, &keys, version, trusted.policy_floor()).unwrap();
+        version += 1;
+        assert_eq!(trusted.version(), version);
+    }
+    assert_eq!(version, 9);
 }
