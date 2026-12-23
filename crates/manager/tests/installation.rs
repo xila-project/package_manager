@@ -41,6 +41,7 @@ enum Failure {
     AlreadyExists,
     NotADirectory,
     NoSpace,
+    Unreadable,
 }
 
 /// Files (`Some`) and directories (`None`) by absolute path.
@@ -54,6 +55,13 @@ struct Memory {
     /// No file can be written while this path exists: the disk is full until
     /// it is deleted.
     full_while: Option<String>,
+    /// File writes left before the disk is full; `None` never fills it. The
+    /// disk then stays full, whatever is deleted.
+    space: Option<usize>,
+    /// The rename between these paths has no space for its directory entry.
+    refused_rename: Option<(String, String)>,
+    /// Inspections left before one of them fails once.
+    failed_inspection: Option<usize>,
 }
 
 fn parent(path: &str) -> &str {
@@ -146,6 +154,19 @@ impl Memory {
         }
     }
 
+    /// Count one inspection or read, and fail the one that the test selects.
+    fn inspect(&mut self) -> Result<(), Failure> {
+        match self.failed_inspection {
+            Some(0) => {
+                self.failed_inspection = None;
+                return Err(Failure::Unreadable);
+            }
+            Some(left) => self.failed_inspection = Some(left - 1),
+            None => {}
+        }
+        Ok(())
+    }
+
     fn restart(&mut self) {
         self.off = false;
         self.budget = None;
@@ -165,6 +186,7 @@ impl Storage for Memory {
 
     async fn exists(&mut self, path: &str) -> Result<bool, Failure> {
         self.power()?;
+        self.inspect()?;
         Ok(self.entries.contains_key(path))
     }
 
@@ -177,6 +199,13 @@ impl Storage for Memory {
             return Err(Failure::AlreadyExists);
         }
         self.require_directory(parent(to))?;
+        if self
+            .refused_rename
+            .as_ref()
+            .is_some_and(|(refused_from, refused_to)| refused_from == from && refused_to == to)
+        {
+            return Err(Failure::NoSpace);
+        }
         if self.lose_power() {
             return Err(Failure::PowerLoss);
         }
@@ -206,6 +235,7 @@ impl Storage for Memory {
 
     async fn read(&mut self, path: &str, limit: usize) -> Result<Option<Vec<u8>>, Failure> {
         self.power()?;
+        self.inspect()?;
         match self.entries.get(path) {
             None => Ok(None),
             Some(None) => Err(Failure::NotADirectory),
@@ -220,6 +250,15 @@ impl Storage for Memory {
             && self.entries.contains_key(path)
         {
             return Err(Failure::NoSpace);
+        }
+        match &mut self.space {
+            Some(0) => {
+                // The file exists, but only the first half has space.
+                self.file(path, &bytes[..bytes.len() / 2]);
+                return Err(Failure::NoSpace);
+            }
+            Some(space) => *space -= 1,
+            None => {}
         }
         if self.lose_power() {
             // Torn write: only the first half reached the storage.
@@ -739,6 +778,253 @@ fn a_full_disk_does_not_block_an_upgrade_or_its_recovery() {
     memory.full_while = Some(previous);
     block_on(installation::recover(&mut memory, &LAYOUT)).unwrap();
     assert_eq!(assert_consistent(&mut memory).as_deref(), Some("0.2.0"));
+}
+
+/// Activate a staged `version`; after a failure, recover as the next command does.
+fn activate_or_recover(memory: &mut Memory, version: &str, mode: Mode) -> bool {
+    activate(memory, version, mode).is_ok()
+        || block_on(installation::recover(memory, &LAYOUT)).is_ok()
+}
+
+#[test]
+fn a_full_disk_rolls_back_an_installation_at_every_write() {
+    const OTHER: &str = "dev.xila.other";
+    // The writes are the journal and the origin record.
+    for space in 0..2 {
+        let mut memory = Memory::new();
+        memory.bundle(&LAYOUT.bundle(OTHER), "0.1.0");
+        memory.staged("0.1.0");
+        memory.space = Some(space);
+        assert_eq!(
+            activate(&mut memory, "0.1.0", Mode::Install),
+            Err(Error::Storage(Failure::NoSpace))
+        );
+        let recovery = block_on(installation::recover(&mut memory, &LAYOUT)).unwrap();
+        assert_eq!(
+            recovery.transaction.map(|(_, outcome)| outcome),
+            (space == 1).then_some(Outcome::RolledBack)
+        );
+        assert_eq!(assert_consistent(&mut memory), None);
+
+        // The disk is still full, and a removal is the way to free space.
+        block_on(installation::remove(&mut memory, &LAYOUT, OTHER)).unwrap();
+        assert!(!memory.entries.contains_key(&LAYOUT.bundle(OTHER)));
+        memory.space = None;
+        memory.staged("0.1.0");
+        activate(&mut memory, "0.1.0", Mode::Install).unwrap();
+        assert_eq!(assert_consistent(&mut memory).as_deref(), Some("0.1.0"));
+    }
+}
+
+#[test]
+fn an_interrupted_installation_on_a_full_disk_leaves_all_or_nothing() {
+    for space in 0..3 {
+        let outcomes = interrupt_everywhere(
+            || {
+                let mut memory = Memory::new();
+                memory.staged("0.1.0");
+                memory.space = Some(space);
+                memory
+            },
+            |memory| activate_or_recover(memory, "0.1.0", Mode::Install),
+            &[None, Some("0.1.0")],
+        );
+        assert!(outcomes.contains(&None));
+    }
+}
+
+#[test]
+fn a_refused_rename_rolls_back_an_installation_or_upgrade() {
+    let staging = LAYOUT.bundle(STAGING);
+    let previous = LAYOUT.bundle(&format!(".previous-{NAME}"));
+    let record = LAYOUT.origin(NAME);
+    for (version, mode, from, to) in [
+        (None, Mode::Install, staging.as_str(), BUNDLE),
+        (None, Mode::Install, &format!("{record}.new"), &record),
+        (Some("0.1.0"), Mode::Upgrade, BUNDLE, previous.as_str()),
+        (Some("0.1.0"), Mode::Upgrade, &staging, BUNDLE),
+    ] {
+        let prepare = || {
+            let mut memory = version.map_or_else(Memory::new, installed);
+            memory.staged("0.2.0");
+            memory.refused_rename = Some((from.into(), to.into()));
+            memory
+        };
+        let mut memory = prepare();
+        assert_eq!(
+            activate(&mut memory, "0.2.0", mode),
+            Err(Error::Storage(Failure::NoSpace))
+        );
+        let recovery = block_on(installation::recover(&mut memory, &LAYOUT)).unwrap();
+        assert_eq!(recovery.transaction.unwrap().1, Outcome::RolledBack);
+        assert_eq!(assert_consistent(&mut memory).as_deref(), version);
+
+        interrupt_everywhere(
+            prepare,
+            |memory| activate_or_recover(memory, "0.2.0", mode),
+            &[version],
+        );
+    }
+}
+
+/// Every state that a power loss leaves during the activation of 0.2.0.
+fn interrupted_activations(version: Option<&str>) -> Vec<Memory> {
+    let mode = version.map_or(Mode::Install, |_| Mode::Upgrade);
+    let mut states = Vec::new();
+    for budget in 0.. {
+        let mut memory = version.map_or_else(Memory::new, installed);
+        memory.staged("0.2.0");
+        memory.budget = Some(budget);
+        let _ = activate(&mut memory, "0.2.0", mode);
+        let interrupted = memory.off;
+        memory.restart();
+        if !interrupted {
+            break;
+        }
+        states.push(memory);
+    }
+    states
+}
+
+/// Whether the bundle and the origin record of 0.2.0 are both in place.
+fn is_complete(memory: &Memory) -> bool {
+    let record = memory.entries.get(&LAYOUT.origin(NAME));
+    let expected = xila_package_manifest::encode_origin(&origin("0.2.0", Some("xila"))).unwrap();
+    memory.version(BUNDLE).as_deref() == Some("0.2.0")
+        && record == Some(&Some(expected.into_bytes()))
+}
+
+#[test]
+fn a_complete_activation_survives_a_full_disk() {
+    for version in [None, Some("0.1.0")] {
+        let mut complete = 0;
+        for mut memory in interrupted_activations(version) {
+            if !is_complete(&memory) {
+                continue;
+            }
+            complete += 1;
+            memory.space = Some(0);
+            block_on(installation::recover(&mut memory, &LAYOUT)).unwrap();
+            assert_eq!(assert_consistent(&mut memory).as_deref(), Some("0.2.0"));
+            block_on(installation::remove(&mut memory, &LAYOUT, NAME)).unwrap();
+            assert_eq!(assert_consistent(&mut memory), None);
+        }
+        assert!(complete > 0);
+    }
+}
+
+#[test]
+fn a_failed_inspection_does_not_undo_an_activation() {
+    for version in [None, Some("0.1.0")] {
+        for state in interrupted_activations(version) {
+            let mut expected = state.clone();
+            block_on(installation::recover(&mut expected, &LAYOUT)).unwrap();
+            let expected = assert_consistent(&mut expected);
+            for inspection in 0.. {
+                let mut memory = state.clone();
+                memory.failed_inspection = Some(inspection);
+                let recovered = block_on(installation::recover(&mut memory, &LAYOUT));
+                let finished = memory.failed_inspection.take().is_some();
+                if recovered.is_err() {
+                    block_on(installation::recover(&mut memory, &LAYOUT)).unwrap();
+                }
+                assert_eq!(assert_consistent(&mut memory), expected);
+                if finished {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_failed_read_does_not_let_a_refused_rename_undo_a_complete_activation() {
+    let record = LAYOUT.origin(NAME);
+    for version in [None, Some("0.1.0")] {
+        for state in interrupted_activations(version) {
+            if !is_complete(&state) {
+                continue;
+            }
+            for inspection in 0.. {
+                let mut memory = state.clone();
+                memory.failed_inspection = Some(inspection);
+                memory.refused_rename = Some((format!("{record}.new"), record.clone()));
+                let recovered = block_on(installation::recover(&mut memory, &LAYOUT));
+                let finished = memory.failed_inspection.take().is_some();
+                if recovered.is_err() {
+                    block_on(installation::recover(&mut memory, &LAYOUT)).unwrap();
+                }
+                assert_eq!(assert_consistent(&mut memory).as_deref(), Some("0.2.0"));
+                if finished {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_upgrade_reuses_the_space_of_the_previous_origin_record() {
+    // Another program took the space of the previous bundle.
+    for mut state in interrupted_activations(Some("0.1.0")) {
+        state.full_while = Some(LAYOUT.origin(NAME));
+        for budget in 0.. {
+            let mut memory = state.clone();
+            memory.budget = Some(budget);
+            let recovered = block_on(installation::recover(&mut memory, &LAYOUT)).is_ok();
+            memory.restart();
+            if !recovered {
+                block_on(installation::recover(&mut memory, &LAYOUT)).unwrap();
+            }
+            assert!(assert_consistent(&mut memory).is_some());
+            if recovered {
+                break;
+            }
+        }
+    }
+}
+
+#[test]
+fn a_refused_rename_rolls_back_a_removal() {
+    let removing = LAYOUT.bundle(&format!(".removing-{NAME}"));
+    let prepare = || {
+        let mut memory = installed("0.1.0");
+        memory.refused_rename = Some((BUNDLE.into(), removing.clone()));
+        memory
+    };
+    let mut memory = prepare();
+    assert_eq!(
+        block_on(installation::remove(&mut memory, &LAYOUT, NAME)),
+        Err(Error::Storage(Failure::NoSpace))
+    );
+    let recovery = block_on(installation::recover(&mut memory, &LAYOUT)).unwrap();
+    assert_eq!(recovery.transaction.unwrap().1, Outcome::RolledBack);
+    assert_eq!(assert_consistent(&mut memory).as_deref(), Some("0.1.0"));
+
+    interrupt_everywhere(
+        prepare,
+        |memory| {
+            block_on(installation::remove(memory, &LAYOUT, NAME)).is_ok()
+                || block_on(installation::recover(memory, &LAYOUT)).is_ok()
+        },
+        &[Some("0.1.0")],
+    );
+}
+
+#[test]
+fn a_removal_needs_no_space() {
+    for space in 0..2 {
+        let outcomes = interrupt_everywhere(
+            || {
+                let mut memory = installed("0.1.0");
+                memory.space = Some(space);
+                memory
+            },
+            |memory| block_on(installation::remove(memory, &LAYOUT, NAME)).is_ok(),
+            &[None, Some("0.1.0")],
+        );
+        assert!(outcomes.contains(&None));
+    }
 }
 
 #[test]
