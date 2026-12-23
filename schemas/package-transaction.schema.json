@@ -78,7 +78,7 @@
       ]
     },
     "previous_origin": {
-      "description": "Origin of the replaced or removed bundle, restored on rollback.",
+      "description": "Origin of the replaced or removed bundle.",
       "oneOf": [
         {
           "type": "null"

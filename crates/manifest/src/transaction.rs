@@ -51,7 +51,7 @@ pub struct Transaction {
     pub previous: Option<String>,
     /// Origin recorded once the new bundle is active (install and upgrade).
     pub origin: Option<Origin>,
-    /// Origin of the replaced or removed bundle, restored on rollback.
+    /// Origin of the replaced or removed bundle.
     pub previous_origin: Option<Origin>,
 }
 

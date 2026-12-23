@@ -14,8 +14,8 @@ checks. It verifies a package into a sealed staging directory, then hands it to
 Registry origins record the verified package signing key and generation.
 Activation checks upgrades against the previous origin before writing the
 journal. Pass the ordered rotation records for generations after the
-installed key through the offered key. Recovery restores the previous key
-with the previous origin when an upgrade rolls back.
+installed key through the offered key. An upgrade that rolls back does not
+change the origin record, so the previous key stays.
 
 ## Layout
 
@@ -40,13 +40,14 @@ directories exist and continues from there, so it may stop and run again at any
 step.
 
 - **Install:** staging → bundle, record the origin.
-- **Upgrade:** bundle → previous, staging → bundle, record the new origin,
-  delete the previous bundle. The upgrade must offer a strictly higher semantic
+- **Upgrade:** bundle → previous, staging → bundle, delete the previous
+  bundle, record the new origin. The upgrade must offer a strictly higher semantic
   version from the repository recorded in the origin (bundles seeded without an
   origin accept any verified version). If the verified staging directory
-  disappears before the swap completes, the previous bundle and its origin come
-  back, so the device always keeps a working version.
-- **Remove:** bundle → removing, delete the origin, delete the bundle.
+  disappears before the swap completes, the previous bundle comes back, so the
+  device always keeps a working version.
+- **Remove:** bundle → removing, delete the origin, delete the bundle. When the
+  disk is too full for the journal, the removal continues without it.
 
 Records (journal and origins) are replaced through a `.new` sibling: write it,
 remove the record, rename the sibling. A reader takes the record, or else a
@@ -56,9 +57,24 @@ complete sibling; an incomplete one is a write that never took effect.
 
 `installation::recover` finishes or undoes the journaled transaction, then
 deletes every temporary entry of the bundles directory. A malformed journal is
-reported and kept, and blocks new operations: recovery never guesses. Run it
-before creating a staging directory (for example at the start of each package
-command, or at boot), never while an operation is running.
+reported and kept, and blocks new operations: recovery never guesses.
+
+When the storage refuses a change, for example because the disk is full,
+`recover` undoes an installation, a removal, or an upgrade whose new bundle is
+not in place. It does this with renames and deletions only. After the new bundle
+of an upgrade is in place, it deletes the previous bundle and the previous
+origin record to make space for the new record. If the disk still has no space,
+the journal stays and blocks each package operation, removals too, until the user
+frees some space in another way.
+
+When the bundle and its origin record are both in place, `recover` only closes the
+journal. A read error never undoes an operation.
+
+A `.removing-<name>` directory without an installed bundle of the same name is a
+removal that stopped. Recovery deletes the origin record, then the directory.
+
+Run `recover` before creating a staging directory (for example at the start of
+each package command, or at boot), never while an operation is running.
 
 ## User data
 
@@ -73,4 +89,5 @@ storage that loses power after any number of writes, including halfway through
 a file write, then recovers, itself interrupted at every step once. After each
 case, the bundle and its origin agree, no temporary entry or journal is left,
 user data is unchanged, and an upgrade always leaves the old or the new
-version installed.
+version installed. Other cases fill the disk before each write, or refuse a
+rename: the next recovery must succeed on the full disk, and a removal too.

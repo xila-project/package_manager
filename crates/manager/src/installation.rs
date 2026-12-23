@@ -17,7 +17,14 @@
 //!   space for the record on a full disk; the journal holds the origin until
 //!   then. If the verified staging directory is gone before the swap completes,
 //!   the previous bundle and origin come back.
-//! - **Remove:** bundle → removing, delete the origin, then delete it.
+//! - **Remove:** bundle → removing, delete the origin, then delete it. The name
+//!   of the moved bundle identifies the removal, so a full disk that cannot
+//!   hold the journal does not prevent it.
+//!
+//! When the storage refuses a change, for example because the disk is full,
+//! [`recover`] undoes the operation without a write. After the new bundle of an
+//! upgrade is in place, it instead deletes the previous origin record to make
+//! space for the new one. A read error never undoes an operation.
 //!
 //! Upgrades and removals only touch the bundle directory and its origin
 //! record: user data, which lives outside the bundles directory, is kept.
@@ -356,19 +363,49 @@ async fn exists<S: Storage>(storage: &mut S, path: Option<&str>) -> Result<bool,
     }
 }
 
-/// Apply `transaction` from whatever step it reached. Idempotent.
+/// Apply `transaction` from whatever step it reached, or undo it. Idempotent.
+///
+/// An undo is for a change that the storage refused, for example on a full
+/// disk. `inspected` becomes true before the first change, so that the caller
+/// does not undo because of a read error.
+///
+/// An undo leaves a whole staged bundle: a recovery that still finds the journal
+/// may activate it, so its deletion, which is not atomic, comes after the
+/// journal closes. An upgrade whose new bundle is active cannot go back. Its
+/// undo deletes the previous origin record to make space for the new one.
 async fn run<S: Storage>(
     storage: &mut S,
     layout: &Layout<'_>,
     transaction: &Transaction,
+    undo: bool,
+    inspected: &mut bool,
 ) -> Result<Outcome, S::Error> {
     let name = transaction.name.as_str();
     let bundle = layout.bundle(name);
     let staging = transaction.staging.as_deref().map(|s| layout.bundle(s));
     let previous = transaction.previous.as_deref().map(|p| layout.bundle(p));
-    let mut has_staging = exists(storage, staging.as_deref()).await?;
+    let has_staging = exists(storage, staging.as_deref()).await?;
     let mut has_bundle = exists(storage, Some(&bundle)).await?;
-    let mut has_previous = exists(storage, previous.as_deref()).await?;
+    let has_previous = exists(storage, previous.as_deref()).await?;
+
+    if has_bundle
+        && !has_staging
+        && let Some(origin) = &transaction.origin
+    {
+        // Only the journal is left to close if the record is already written.
+        // A rewrite could fail and undo a complete operation, so a read error
+        // stops here. The write below replaces a missing, old or damaged record.
+        let record = storage
+            .read(&layout.origin(name), MAX_MANIFEST_BYTES)
+            .await
+            .map_err(failed)?;
+        if record.is_some_and(|bytes| {
+            encode_origin(origin).is_ok_and(|record| record.as_bytes() == bytes)
+        }) {
+            return Ok(Outcome::Completed);
+        }
+    }
+    *inspected = true;
 
     match transaction.operation {
         Operation::Install => {
@@ -378,9 +415,15 @@ async fn run<S: Storage>(
                 storage.remove(staging).await.map_err(failed)?;
                 return Ok(Outcome::RolledBack);
             }
-            if has_staging {
-                storage.rename(staging, &bundle).await.map_err(failed)?;
-                has_bundle = true;
+            // Move the bundle, unless it already is where it belongs.
+            if (has_staging || has_bundle) && has_staging != undo {
+                let (from, to) = if undo {
+                    (bundle.as_str(), staging)
+                } else {
+                    (staging, bundle.as_str())
+                };
+                storage.rename(from, to).await.map_err(failed)?;
+                has_bundle = !undo;
             }
             if !has_bundle {
                 set_origin(storage, layout, name, None).await?;
@@ -392,36 +435,38 @@ async fn run<S: Storage>(
         Operation::Upgrade => {
             let staging = staging.as_deref().ok_or(Error::InvalidStaging)?;
             let previous = previous.as_deref().ok_or(Error::InvalidStaging)?;
-            if has_staging && has_bundle && has_previous {
-                // Unreachable: the previous path is cleared before the journal.
-                storage.remove(previous).await.map_err(failed)?;
-                has_previous = false;
-            }
-            if has_staging && has_bundle {
-                storage.rename(&bundle, previous).await.map_err(failed)?;
-                has_bundle = false;
-                has_previous = true;
-            }
-            if has_staging {
+            if has_staging && !undo {
+                if has_bundle {
+                    if has_previous {
+                        // Unreachable: it is cleared before the journal.
+                        storage.remove(previous).await.map_err(failed)?;
+                    }
+                    storage.rename(&bundle, previous).await.map_err(failed)?;
+                }
                 storage.rename(staging, &bundle).await.map_err(failed)?;
-                has_staging = false;
                 has_bundle = true;
             }
-            debug_assert!(!has_staging);
-            if has_bundle {
+            if has_bundle && !(has_staging && undo) {
                 storage.remove(previous).await.map_err(failed)?;
+                if undo {
+                    // The journal holds both origins until it closes.
+                    remove_record(storage, &layout.origin(name)).await?;
+                }
                 set_origin(storage, layout, name, transaction.origin.as_ref()).await?;
                 return Ok(Outcome::Completed);
             }
-            // The verified staging directory is gone before the swap finished.
-            if has_previous {
+            // An undo, or the verified staging directory is gone before the swap
+            // finished. The origin record is still the one of this bundle.
+            if has_previous && !has_bundle {
                 storage.rename(previous, &bundle).await.map_err(failed)?;
             }
-            set_origin(storage, layout, name, transaction.previous_origin.as_ref()).await?;
             Ok(Outcome::RolledBack)
         }
         Operation::Remove => {
             let removing = previous.as_deref().ok_or(Error::InvalidStaging)?;
+            if has_bundle && undo {
+                return Ok(Outcome::RolledBack);
+            }
             if has_bundle {
                 if has_previous {
                     storage.remove(removing).await.map_err(failed)?;
@@ -449,8 +494,12 @@ async fn execute<S: Storage>(
             .await
             .map_err(failed)?;
     }
-    write_record(storage, layout.journal, encoded.as_bytes()).await?;
-    let outcome = run(storage, layout, transaction).await?;
+    let journaled = write_record(storage, layout.journal, encoded.as_bytes()).await;
+    if transaction.operation != Operation::Remove {
+        // [`recover`] finishes a removal without a journal.
+        journaled?;
+    }
+    let outcome = run(storage, layout, transaction, false, &mut false).await?;
     remove_record(storage, layout.journal).await?;
     Ok(outcome)
 }
@@ -556,6 +605,7 @@ pub async fn remove<S: Storage>(
 
 /// Finish or undo an interrupted transaction, then delete every temporary
 /// entry (staging, previous, removing and download) of the bundles directory.
+/// A transaction is undone if the storage refuses a change that it needs.
 ///
 /// Run it before creating a staging directory, never during an operation.
 pub async fn recover<S: Storage>(
@@ -564,7 +614,17 @@ pub async fn recover<S: Storage>(
 ) -> Result<Recovery, S::Error> {
     let mut recovery = Recovery::default();
     if let Some(transaction) = read_record(storage, layout.journal, decode_transaction).await? {
-        let outcome = run(storage, layout, &transaction).await?;
+        // One call of `run` in a loop needs less code than two calls.
+        let mut inspected = false;
+        let mut cause = None;
+        let outcome = loop {
+            let undo = cause.is_some();
+            match run(storage, layout, &transaction, undo, &mut inspected).await {
+                Ok(outcome) => break outcome,
+                Err(error) if inspected && !undo => cause = Some(error),
+                Err(error) => return Err(cause.unwrap_or(error)),
+            }
+        };
         remove_record(storage, layout.journal).await?;
         recovery.transaction = Some((transaction, outcome));
     } else {
@@ -575,6 +635,12 @@ pub async fn recover<S: Storage>(
     entries.sort();
     for entry in entries {
         if is_temporary_entry(&entry) {
+            if let Some(name) = entry.strip_prefix(REMOVING_PREFIX)
+                && !exists(storage, Some(&layout.bundle(name))).await?
+            {
+                // A removal without a journal stopped before its last step.
+                remove_record(storage, &layout.origin(name)).await?;
+            }
             storage
                 .remove(&layout.bundle(&entry))
                 .await
