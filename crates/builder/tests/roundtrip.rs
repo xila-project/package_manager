@@ -567,7 +567,17 @@ fn registry_init_creates_a_registry_that_signs_and_verifies_end_to_end() {
     };
 
     // Create the registry; private keys go outside it.
-    let (success, stdout, stderr) = run(&["registry", "init", &path("registry"), &path("private")]);
+    let suite = "ed25519+slh-dsa-sha2-128s";
+    let (success, stdout, stderr) = run(&[
+        "registry",
+        "init",
+        &path("registry"),
+        &path("private"),
+        "--suite",
+        suite,
+        "--package-policy",
+        "hybrid-required",
+    ]);
     assert!(success, "{stderr}");
     assert!(stdout.contains(&path("private")), "{stdout}");
     for file in ["root.json", "root.json.sig", "root.pub"] {
@@ -583,6 +593,10 @@ fn registry_init_creates_a_registry_that_signs_and_verifies_end_to_end() {
         "{root}"
     );
     assert!(root.contains(r#""id":"repository""#), "{root}");
+    for role in ["root", "repository", "package"] {
+        let policy = format!(r#""{role}_policy":"hybrid-required""#);
+        assert!(root.contains(&policy), "{root}");
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -601,37 +615,13 @@ fn registry_init_creates_a_registry_that_signs_and_verifies_end_to_end() {
     );
 
     // Add one entry for a test package with its own key.
-    for (seed, public) in [
-        ("private/hybrid-root.seed", "registry/hybrid-root.pub"),
-        (
-            "private/hybrid-repository.seed",
-            "private/hybrid-repository.pub",
-        ),
-        ("dev.seed", "dev.pub"),
-    ] {
-        let (success, _, stderr) = run(&[
-            "key",
-            "generate",
-            &path(seed),
-            &path(public),
-            "--suite",
-            "ed25519+slh-dsa-sha2-128s",
-        ]);
-        assert!(success, "{stderr}");
-    }
-    fs::remove_file(path("registry/root.json")).unwrap();
-    fs::remove_file(path("registry/root.json.sig")).unwrap();
     let (success, _, stderr) = run(&[
-        "registry",
-        "root",
-        &path("private/hybrid-root.seed"),
-        "root",
-        &path("private/hybrid-repository.pub"),
-        "repository",
-        "2",
-        &path("registry/root.json"),
-        "--package-policy",
-        "hybrid-required",
+        "key",
+        "generate",
+        &path("dev.seed"),
+        &path("dev.pub"),
+        "--suite",
+        suite,
     ]);
     assert!(success, "{stderr}");
 
@@ -670,8 +660,8 @@ fn registry_init_creates_a_registry_that_signs_and_verifies_end_to_end() {
         "registry",
         "sign",
         &path("registry"),
-        &path("registry/hybrid-root.pub"),
-        &path("private/hybrid-repository.seed"),
+        &path("registry/root.pub"),
+        &path("private/repository.seed"),
         &path("site"),
     ]);
     assert!(success, "{stderr}");
@@ -679,7 +669,7 @@ fn registry_init_creates_a_registry_that_signs_and_verifies_end_to_end() {
         "registry",
         "verify-signed",
         &path("site"),
-        &path("registry/hybrid-root.pub"),
+        &path("registry/root.pub"),
     ]);
     assert!(success, "{stderr}");
     assert!(
@@ -693,8 +683,8 @@ fn registry_init_creates_a_registry_that_signs_and_verifies_end_to_end() {
             "registry",
             "sign",
             &path("registry"),
-            &path("registry/hybrid-root.pub"),
-            &path("private/hybrid-root.seed"),
+            &path("registry/root.pub"),
+            &path("private/root.seed"),
             &path("site-wrong"),
         ])
         .0
@@ -732,6 +722,37 @@ fn registry_init_validates_before_creating_and_cleans_up_on_failure() {
     assert!(stderr.contains("outside the registry"), "{stderr}");
     assert!(!temp.path().join("registry").exists());
     assert!(run(&["registry", "init", &path("registry"), &path("private")]).0);
+
+    // The defaults are those of `key generate` and `registry root`.
+    let root = fs::read_to_string(path("registry/root.json")).unwrap();
+    for policy in [
+        r#""root_policy":"ed25519""#,
+        r#""repository_policy":"ed25519""#,
+        r#""package_policy":"ed25519-or-hybrid""#,
+    ] {
+        assert!(root.contains(policy), "{root}");
+    }
+
+    // An unknown suite or policy, and a suite without key generation, leave
+    // nothing behind.
+    for option in [
+        ["--suite", "ed448"],
+        ["--suite", "ed25519+ml-dsa-44"],
+        ["--package-policy", "hybrid"],
+    ] {
+        let (success, _, stderr) = run(&[
+            "registry",
+            "init",
+            &path("unsupported"),
+            &path("unsupported-keys"),
+            option[0],
+            option[1],
+        ]);
+        assert!(!success);
+        assert!(stderr.contains("suite"), "{stderr}");
+        assert!(!temp.path().join("unsupported").exists());
+        assert!(!temp.path().join("unsupported-keys").exists());
+    }
 
     // An existing key directory keeps its permissions: a directory that is not
     // 0700 is refused untouched, and no registry is created.

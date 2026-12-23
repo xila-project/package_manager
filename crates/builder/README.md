@@ -347,10 +347,19 @@ generates the root and repository keys, and lists the repository key in
 registry, created owner-only (`0600` files); keep the root seed offline:
 
 ```sh
-xila-package registry init ./registry ~/.xila-registry-keys
+xila-package registry init ./registry ~/.xila-registry-keys \
+  --suite ed25519+slh-dsa-sha2-128s --package-policy hybrid-required
 ```
 
-The steps below do the same by hand, which is also how a root is rotated.
+`--suite` selects the suite of the root key and the repository key. It takes the
+same names as `key generate` and also defaults to `ed25519`. `--package-policy`
+names the suites that the registry accepts for package keys. It defaults to
+`ed25519-or-hybrid`. A device verifies the hybrid suite only when its installer
+has the feature `slh-dsa-sha2-128s`. Select the suite before the first device
+trusts the root key, because a change needs a new root key.
+
+The steps below do the same by hand, with Ed25519 keys, which is also how a root
+is rotated.
 
 ```sh
 # Offline, with the root key: name the online repository key (version must increase).

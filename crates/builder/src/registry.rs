@@ -1000,12 +1000,15 @@ fn create_directories(
 /// retried. An existing key directory is used as it is: it must already be
 /// empty and owner-only (0700), and its permissions are never changed. If a
 /// later step fails, only what this run created is removed again. The
-/// repository key is the one `root.json` lists for signing.
+/// repository key is the one `root.json` lists for signing. `suite` is the suite
+/// of the two keys, and `package_policy` names the suites of the package keys.
 pub fn init(
     directory: &Path,
     key_directory: &Path,
     root_id: &str,
     repository_id: &str,
+    suite: Suite,
+    package_policy: SuitePolicy,
 ) -> Result<()> {
     // A dangling symbolic link anywhere in either path is refused by
     // canonicalize below, before anything is created.
@@ -1041,7 +1044,15 @@ pub fn init(
     }
 
     let mut created: Vec<PathBuf> = Vec::new();
-    let result = create_registry(&registry, &keys, root_id, repository_id, &mut created);
+    let result = create_registry(
+        &registry,
+        &keys,
+        root_id,
+        repository_id,
+        suite,
+        package_policy,
+        &mut created,
+    );
     if result.is_err() {
         remove_created(&created);
     }
@@ -1092,6 +1103,8 @@ fn create_registry(
     keys: &Path,
     root_id: &str,
     repository_id: &str,
+    suite: Suite,
+    package_policy: SuitePolicy,
     created: &mut Vec<PathBuf>,
 ) -> Result<()> {
     if fs::symlink_metadata(keys).is_err() {
@@ -1106,10 +1119,10 @@ fn create_registry(
     let root_public = registry.join("root.pub");
     // Record a key pair only once it exists: a failed generate may leave a
     // pre-existing file untouched, and that file must not be removed.
-    crate::key::generate(&root_seed, &root_public, Suite::Ed25519)?;
+    crate::key::generate(&root_seed, &root_public, suite)?;
     created.push(root_seed.clone());
     created.push(root_public.clone());
-    crate::key::generate(&repository_seed, &repository_public, Suite::Ed25519)?;
+    crate::key::generate(&repository_seed, &repository_public, suite)?;
     created.push(repository_seed.clone());
     created.push(repository_public.clone());
     create_directories(&registry.join("rotations"), None, created)?;
@@ -1127,7 +1140,7 @@ fn create_registry(
         None,
         1,
         &root_json,
-        SuitePolicy::Ed25519OrHybrid,
+        package_policy,
     )
 }
 
@@ -1917,6 +1930,23 @@ mod tests {
             canonicalize(Path::new("/../..")).unwrap(),
             PathBuf::from("/")
         );
+    }
+
+    fn init(
+        directory: &Path,
+        key_directory: &Path,
+        root_id: &str,
+        repository_id: &str,
+    ) -> Result<()> {
+        let policy = SuitePolicy::Ed25519OrHybrid;
+        super::init(
+            directory,
+            key_directory,
+            root_id,
+            repository_id,
+            Suite::Ed25519,
+            policy,
+        )
     }
 
     #[test]
