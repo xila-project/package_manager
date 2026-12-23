@@ -361,6 +361,69 @@ fn main() {
 }
 
 #[test]
+fn cargo_leaves_the_c_flags_of_some_projects_alone() {
+    let target = host_target();
+    let variable = format!("CFLAGS_{}", target.replace(['-', '.'], "_"));
+    for (cc_version, configuration, sets_flags) in [
+        ("1.2.15", "", true),
+        // This version ignores `CFLAGS` if the builder sets `CFLAGS_<target>`.
+        ("1.2.14", "", false),
+        // The project maps the paths itself.
+        (
+            "1.2.15",
+            "[env]\nCFLAGS = \"-ffile-prefix-map=/nowhere=/elsewhere\"\n",
+            false,
+        ),
+    ] {
+        let directory = TempDir::new().unwrap();
+        let project = directory.path().join("project");
+        copy_fixture("cargo", &project);
+        // A local package with the name and the version of the `cc` crate.
+        let library = directory.path().join("cc");
+        fs::create_dir_all(library.join("src")).unwrap();
+        fs::write(
+            library.join("Cargo.toml"),
+            format!("[package]\nname = \"cc\"\nversion = \"{cc_version}\"\nedition = \"2024\"\n"),
+        )
+        .unwrap();
+        fs::write(library.join("src/lib.rs"), "").unwrap();
+        let manifest = project.join("Cargo.toml");
+        let metadata = fs::read_to_string(&manifest).unwrap();
+        fs::write(
+            manifest,
+            format!("{metadata}\n[dependencies]\ncc = {{ path = \"../cc\" }}\n"),
+        )
+        .unwrap();
+        fs::create_dir(project.join(".cargo")).unwrap();
+        fs::write(project.join(".cargo/config.toml"), configuration).unwrap();
+        fs::write(
+            project.join("build.rs"),
+            format!(
+                "fn main() {{ std::fs::write(\"c-flags\", \
+                 std::env::var(\"{variable}\").unwrap_or_default()).unwrap(); }}\n"
+            ),
+        )
+        .unwrap();
+
+        success(
+            package_command(&project)
+                .env_remove("RUSTFLAGS")
+                .env_remove("CARGO_ENCODED_RUSTFLAGS")
+                .env_remove(&variable)
+                .args(["build", ".", "--target", &target])
+                .output()
+                .unwrap(),
+        );
+        let flags = fs::read_to_string(project.join("c-flags")).unwrap();
+        assert_eq!(
+            flags.contains("-ffile-prefix-map="),
+            sets_flags,
+            "{cc_version} {configuration}: {flags}"
+        );
+    }
+}
+
+#[test]
 fn warns_about_a_local_path_that_no_flag_removes() {
     let directory = TempDir::new().unwrap();
     let project = directory.path().canonicalize().unwrap().join("project");

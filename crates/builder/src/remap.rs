@@ -336,3 +336,52 @@ fn output(mut command: Command, description: &str) -> Result<String> {
     }
     Ok(String::from_utf8(output.stdout)?)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compares_versions_with_the_limit() {
+        let old = |version| version_before(version, [1, 2, 15]);
+        assert!(old("1.2.14"));
+        assert!(old("1.0.99"));
+        // A missing number is lower than every number.
+        assert!(old("1.2"));
+        assert!(!old("1.2.15"));
+        assert!(!old("1.3.0"));
+        assert!(!old("2.0.0"));
+        // The comparison ignores a pre-release and build metadata.
+        assert!(!old("1.2.15-rc.1"));
+        assert!(!old("1.2.15+build.7"));
+        assert!(old("1.2.14-rc.1"));
+    }
+
+    #[test]
+    fn a_parent_directory_covers_a_name_that_the_c_flags_cannot_hold() {
+        // These directories do not exist, so no symbolic link adds a prefix.
+        let prefixes = [
+            "/nowhere/a space/project",
+            "/nowhere/a \"quotation\"",
+            "/nowhere/an'apostrophe",
+            "/nowhere/a\\backslash",
+            "/nowhere/plain/project",
+            "/nowhere",
+        ]
+        .map(|from| (PathBuf::from(from), "to".to_string()));
+
+        let flags: Vec<_> = c_prefix_map_flags(prefixes.into())
+            .into_iter()
+            .filter(|flag| flag.contains("=/nowhere"))
+            .collect();
+
+        // The longest directory comes last, because the last match applies.
+        assert_eq!(
+            flags,
+            [
+                "-ffile-prefix-map=/nowhere=to",
+                "-ffile-prefix-map=/nowhere/plain/project=to",
+            ]
+        );
+    }
+}
