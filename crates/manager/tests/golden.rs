@@ -2,6 +2,7 @@
 //! chain (root, index, entry, package key, manifest signature, file inventory,
 //! rotation) over the host-signed bytes, then reject one-byte changes.
 
+use core::assert_matches;
 use xila_package_manager::trust::{
     self, PolicyFloor, SignedRotation, TrustedRoot, check_listed, package_key, verify_rotation,
 };
@@ -117,17 +118,17 @@ fn one_byte_change_breaks_the_chain() {
 
     let mut changed = INDEX.to_vec();
     changed[10] ^= 1;
-    assert!(matches!(
+    assert_matches!(
         trusted.verify_index(&changed, INDEX_SIGNATURE, 0, Some(NOW)),
         Err(trust::Error::InvalidSignature)
-    ));
+    );
 
     let mut changed = ENTRY.to_vec();
     changed[20] ^= 1;
-    assert!(matches!(
+    assert_matches!(
         trusted.verify_entry(&changed, ENTRY_SIGNATURE),
         Err(trust::Error::InvalidSignature)
-    ));
+    );
 
     let key = public_key(PACKAGE_KEY);
     let mut changed = MANIFEST.to_vec();
@@ -140,7 +141,7 @@ fn one_byte_change_breaks_the_chain() {
 
     let mut changed = ROTATION.to_vec();
     changed[15] ^= 1;
-    assert!(matches!(
+    assert_matches!(
         verify_rotation(
             "dev.xila.clock",
             &xila_package_manifest::PackageKey::new(1, &key).unwrap(),
@@ -150,7 +151,7 @@ fn one_byte_change_breaks_the_chain() {
             }
         ),
         Err(trust::Error::InvalidSignature)
-    ));
+    );
 
     // A changed payload no longer matches the signed inventory.
     let manifest = decode(MANIFEST).unwrap();

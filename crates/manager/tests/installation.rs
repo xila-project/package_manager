@@ -1,6 +1,7 @@
 //! Installation transactions over an in-memory storage that can lose power
 //! after any number of writes, including in the middle of a file write.
 
+use core::assert_matches;
 use std::{
     collections::BTreeMap,
     future::Future,
@@ -443,10 +444,10 @@ fn upgrade_requires_a_newer_version_from_the_same_repository() {
     let mut memory = installed("0.2.0");
     memory.staged("0.2.0");
     for version in ["0.2.0", "0.1.9", "0.2.0-beta.1", "latest"] {
-        assert!(matches!(
+        assert_matches!(
             activate(&mut memory, version, Mode::Upgrade),
             Err(Error::NotNewer { .. })
-        ));
+        );
     }
     let other = block_on(installation::activate(
         &mut memory,
@@ -471,7 +472,7 @@ fn upgrade_requires_a_newer_version_from_the_same_repository() {
         Mode::Upgrade,
         &[],
     ));
-    assert!(matches!(local, Err(Error::OtherRepository { .. })));
+    assert_matches!(local, Err(Error::OtherRepository { .. }));
     assert_eq!(
         format!("{}", local.unwrap_err()),
         "it was installed from xila, not from a local archive"
@@ -634,10 +635,10 @@ fn remove_deletes_the_bundle_and_origin_but_keeps_user_data() {
         block_on(installation::remove(&mut memory, &LAYOUT, NAME)),
         Err(Error::NotInstalled)
     );
-    assert!(matches!(
+    assert_matches!(
         block_on(installation::remove(&mut memory, &LAYOUT, "../system")),
         Err(Error::Record(_))
-    ));
+    );
 }
 
 #[test]
@@ -670,10 +671,10 @@ fn a_pending_or_malformed_journal_blocks_new_operations() {
         Err(Error::Pending)
     );
     // Recovery refuses to guess; the journal is kept for inspection.
-    assert!(matches!(
+    assert_matches!(
         block_on(installation::recover(&mut memory, &LAYOUT)),
         Err(Error::Record(_))
-    ));
+    );
     assert!(memory.entries.contains_key(LAYOUT.journal));
 
     // An incomplete sibling, without a journal, is a write that never happened.
