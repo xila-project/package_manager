@@ -68,9 +68,9 @@ to Cargo with `--config`.
 
 ### Source paths in Cargo builds
 
-Panic locations, `file!()` and debug information hold absolute source paths. The builder replaces
-them, so that the executable holds no local directory and the same sources give
-the same package on each machine.
+Panic locations, `file!()` and debug information hold absolute source paths. The
+builder replaces them, so that the executable holds no local directory and the
+same sources give the same package on each machine.
 
 | Source directory | Replacement |
 | --- | --- |
