@@ -36,11 +36,11 @@ trust-anchors = [
 getargs-derive = { version = "=0.1.0", default-features = false }
 getargs = { version = "0.5", default-features = false }
 xila-firmware-manifest = { version = "0.1.0", path = "../firmware", optional = true }
-xila-package-manifest = { version = "0.9.0", path = "../manifest", features = ["presentation"] }
-xila-package-manager = { version = "0.9.0", path = "../manager", features = ["presentation"] }
-xila-package-bundle = { version = "0.9.0", path = "../bundle" }
-xila-package-writer = { version = "0.9.0", path = "../writer" }
-xila-package-reader = { version = "0.9.0", path = "../reader" }
+xila-package-manifest = { version = "0.10.0", path = "../manifest", features = ["presentation"] }
+xila-package-manager = { version = "0.10.0", path = "../manager", features = ["presentation"] }
+xila-package-bundle = { version = "0.10.0", path = "../bundle" }
+xila-package-writer = { version = "0.10.0", path = "../writer" }
+xila-package-reader = { version = "0.10.0", path = "../reader" }
 xila-package-verification = { version = "0.1.1", path = "../verification", default-features = false, features = ["sha256", "ed25519", "slh-dsa-sha2-128s"] }
 # Same revision as Core `subsystems/network`, so that trust anchors convert the same way.
 rustls-webpki = { version = "=0.104.0-alpha.9", default-features = false, optional = true }
