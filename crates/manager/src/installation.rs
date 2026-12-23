@@ -12,9 +12,11 @@
 //! continues from there, so it can be interrupted and run again at any step.
 //!
 //! - **Install:** staging → bundle, then record the origin.
-//! - **Upgrade:** bundle → previous, staging → bundle, record the new origin,
-//!   then delete the previous bundle. If the verified staging directory is
-//!   gone before the swap completes, the previous bundle and origin come back.
+//! - **Upgrade:** bundle → previous, staging → bundle, delete the previous
+//!   bundle, then record the new origin. The delete comes first, so it frees
+//!   space for the record on a full disk; the journal holds the origin until
+//!   then. If the verified staging directory is gone before the swap completes,
+//!   the previous bundle and origin come back.
 //! - **Remove:** bundle → removing, delete the origin, then delete it.
 //!
 //! Upgrades and removals only touch the bundle directory and its origin
@@ -387,8 +389,8 @@ async fn run<S: Storage>(
             }
             debug_assert!(!has_staging);
             if has_bundle {
-                set_origin(storage, layout, name, transaction.origin.as_ref()).await?;
                 storage.remove(previous).await.map_err(failed)?;
+                set_origin(storage, layout, name, transaction.origin.as_ref()).await?;
                 return Ok(Outcome::Completed);
             }
             // The verified staging directory is gone before the swap finished.
