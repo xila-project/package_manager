@@ -19,9 +19,10 @@ use xila_package_manifest::{
     Archive, ENTRY_DOMAIN, INDEX_DOMAIN, INDEX_FORMAT_VERSION, INDEX_PATH, INDEX_SCHEMA_URL, Index,
     IndexFile, MAX_MANIFEST_BYTES, MAX_ROTATION_BYTES, NamedKey, PackageKey, ROOT_DOMAIN,
     ROOT_PATH, ROOT_SCHEMA_URL, ROOTS_DIRECTORY, ROTATION_DOMAIN, ROTATION_FORMAT_VERSION,
-    ROTATION_SCHEMA_URL, RegistryEntry, Root, Rotation, SIGNATURE_SUFFIX, TRUST_FORMAT_VERSION,
-    decode_namespace, decode_registry_entry, decode_root, decode_rotation, encode_index,
-    encode_public_key, encode_registry_entry, encode_root, encode_rotation, root_version_path,
+    ROTATION_SCHEMA_URL, RegistryEntry, Repository, Root, Rotation, SIGNATURE_SUFFIX,
+    TRUST_FORMAT_VERSION, decode_namespace, decode_registry_entry, decode_root, decode_rotation,
+    encode_index, encode_public_key, encode_registry_entry, encode_repository, encode_root,
+    encode_rotation, root_version_path,
 };
 use xila_package_manifest::{
     PRESENTATION_DOMAIN, Presentation, decode_presentation,
@@ -1166,6 +1167,21 @@ fn collect_site(root: &Path, directory: &Path, output: &mut Vec<String>) -> Resu
 /// Print `trust::fingerprint` of a raw public key file.
 pub fn fingerprint(public_key: &Path) -> Result<()> {
     println!("{}", trust::fingerprint(&read_public_key(public_key)?));
+    Ok(())
+}
+
+/// Write `<directory>/<name>.json`, which configures the registry at `url` on a
+/// device and pins its root key. The device requires this file name.
+pub fn repository(name: &str, url: &str, root_public_key: &Path, directory: &Path) -> Result<()> {
+    let key = encode_public_key(&read_public_key(root_public_key)?);
+    // `package repository add` also accepts a URL with a slash at its end.
+    let text = Repository::new(name, url.trim_end_matches('/'), &key)
+        .and_then(|repository| encode_repository(&repository))
+        .map_err(|_| invalid("invalid repository name, HTTPS URL or root key"))?;
+    fs::create_dir_all(directory)?;
+    let output = directory.join(format!("{name}.json"));
+    write_new_file(&output, text.as_bytes())?;
+    println!("{}", output.display());
     Ok(())
 }
 

@@ -1,6 +1,6 @@
 use std::{fs, process::Command};
 use tempfile::tempdir;
-use xila_package_manifest::{SuitePublicKey, encode_public_key};
+use xila_package_manifest::{Repository, SuitePublicKey, decode_repository, encode_public_key};
 
 #[test]
 fn command_generates_updates_and_packs() {
@@ -1132,4 +1132,70 @@ fn registry_publication_checks_ownership_and_key_rotations() {
         ],
         "signature not made by a trusted key",
     );
+}
+
+#[test]
+fn a_device_reads_the_printed_root_key_and_the_repository_file() {
+    let temp = tempdir().unwrap();
+    let path = |name: &str| temp.path().join(name).to_str().unwrap().to_owned();
+    let run = |items: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_xila-package"))
+            .args(items)
+            .output()
+            .unwrap();
+        (
+            output.status.success(),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let url = "https://registry.example/devices";
+    for (name, suite) in [
+        ("classical", "ed25519"),
+        ("hybrid", "ed25519+slh-dsa-sha2-128s"),
+    ] {
+        let (seed, public) = (path(&format!("{name}.seed")), path(&format!("{name}.pub")));
+        assert!(run(&["key", "generate", &seed, &public, "--suite", suite]).0);
+
+        let (success, text, stderr) = run(&["key", "print", &public]);
+        assert!(success, "{stderr}");
+        let key = text.strip_suffix('\n').unwrap();
+        assert!(key.starts_with(&format!("{suite}:")), "{key}");
+        // `package repository add --root-key` parses the text with this function.
+        let expected = Repository::new(name, url, key).unwrap();
+        assert_eq!(
+            expected.root_key_bytes().unwrap().as_bytes(),
+            fs::read(&public).unwrap()
+        );
+
+        let directory = path("image/repositories");
+        let slash = format!("{url}/");
+        let command = ["registry", "repository", name, &slash, &public, &directory];
+        let (success, written, stderr) = run(&command);
+        assert!(success, "{stderr}");
+        let bytes = fs::read(written.trim_end()).unwrap();
+        assert!(written.trim_end().ends_with(&format!("{name}.json")));
+        assert_eq!(decode_repository(&bytes).unwrap(), expected);
+
+        // An existing file stays as it is.
+        assert!(!run(&command).0);
+        assert_eq!(fs::read(written.trim_end()).unwrap(), bytes);
+    }
+
+    // Nothing is written for a value that the device refuses, or a private seed.
+    let public = path("hybrid.pub");
+    let seed = path("hybrid.seed");
+    for (name, url, key) in [
+        ("../escape", url, &public),
+        ("Community", url, &public),
+        ("community", "http://registry.example", &public),
+        ("community", "https://registry.example?a=b", &public),
+        ("community", url, &seed),
+    ] {
+        let directory = path("refused");
+        assert!(!run(&["registry", "repository", name, url, key, &directory]).0);
+        assert!(!temp.path().join("refused").exists());
+    }
+    let (success, text, _) = run(&["key", "print", &seed]);
+    assert!(!success && text.is_empty());
 }

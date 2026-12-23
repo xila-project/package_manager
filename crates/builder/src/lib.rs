@@ -514,6 +514,18 @@ pub enum RegistryOperation<'a> {
         /// Tagged public key file.
         public_key: &'a str,
     },
+    /// Write the file that configures a registry in the storage image of a
+    /// device, with its root key. Never overwrites.
+    Repository {
+        /// Name of the registry on the device, e.g. community.
+        name: &'a str,
+        /// HTTPS base URL of the registry.
+        url: &'a str,
+        /// Tagged public key that signed the current root.json.
+        root_public_key: &'a str,
+        /// Directory of the new file `<name>.json` (created if absent).
+        directory: &'a str,
+    },
     /// Verify a signed registry from the pinned root key, as a device would.
     VerifySigned {
         /// Signed registry directory (output of `registry sign`).
@@ -638,6 +650,12 @@ pub enum KeyOperation<'a> {
         /// Existing tagged private seed file.
         seed: &'a str,
         /// New suite-tagged public key file.
+        public_key: &'a str,
+    },
+    /// Print a public key file as `<suite>:<base64>`, the text that registry
+    /// documents and `package repository add --root-key` on a device use.
+    Print {
+        /// Suite-tagged public key file.
         public_key: &'a str,
     },
 }
@@ -922,6 +940,7 @@ pub fn execute(command_line: CommandLine<'_>) -> Result<()> {
             KeyOperation::Public { seed, public_key } => {
                 key::public(Path::new(seed), Path::new(public_key))
             }
+            KeyOperation::Print { public_key } => key::print(Path::new(public_key)),
         },
         #[cfg(feature = "trust-anchors")]
         Command::Anchors(command) => anchors::execute(command),
@@ -1043,6 +1062,12 @@ pub fn execute(command_line: CommandLine<'_>) -> Result<()> {
             RegistryOperation::Fingerprint { public_key } => {
                 registry::fingerprint(Path::new(public_key))
             }
+            RegistryOperation::Repository {
+                name,
+                url,
+                root_public_key,
+                directory,
+            } => registry::repository(name, url, Path::new(root_public_key), Path::new(directory)),
             RegistryOperation::VerifySigned {
                 site,
                 root_public_key,
