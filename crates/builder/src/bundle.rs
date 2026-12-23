@@ -18,6 +18,7 @@ use xila_package_manifest::{
 
 use crate::{
     InventoryMode, Result, collect_files, hash_file, invalid, manifest_error, pack, safe_file,
+    service,
     shortcut::{self, Shortcut},
 };
 
@@ -189,6 +190,7 @@ fn inspect_bundle(root: &Path) -> Result<(Manifest, Vec<u8>, Option<Vec<u8>>)> {
         return Err(invalid("bundle file inventory/hashes differ from runtime manifest").into());
     }
     shortcut::validate_bundle(root, &manifest)?;
+    service::validate_bundle(root, &manifest)?;
     Ok((manifest, raw, signature))
 }
 
