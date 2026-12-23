@@ -43,7 +43,9 @@ step.
 - **Upgrade:** bundle → previous, staging → bundle, delete the previous
   bundle, record the new origin. The upgrade must offer a strictly higher semantic
   version from the repository recorded in the origin (bundles seeded without an
-  origin accept any verified version). If the verified staging directory
+  origin accept any verified version). With `Mode::UpgradeOrDowngrade`, the same
+  steps also install an older version, on the explicit request of the user
+  ([decision 0031](decisions/0031-explicit-downgrade-of-one-package.md)). If the verified staging directory
   disappears before the swap completes, the previous bundle comes back, so the
   device always keeps a working version.
 - **Remove:** bundle → removing, delete the origin, delete the bundle. When the

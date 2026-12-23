@@ -631,6 +631,97 @@ fn discarding_the_developer_key_keeps_the_other_upgrade_rules() {
 }
 
 #[test]
+fn only_an_explicit_request_installs_an_older_version() {
+    let mut memory = installed("0.2.0");
+    memory.staged("0.1.0");
+    for mode in [Mode::Upgrade, Mode::UpgradeDiscardingKey] {
+        assert!(matches!(
+            activate(&mut memory, "0.1.0", mode),
+            Err(Error::NotNewer { .. })
+        ));
+    }
+    let pinned = installed_origin(&mut memory).unwrap();
+    assert_eq!(
+        activate(&mut memory, "0.1.0", Mode::UpgradeOrDowngrade),
+        Ok(Activated::Upgraded {
+            previous: Some(pinned.clone())
+        })
+    );
+    assert_eq!(assert_consistent(&mut memory).as_deref(), Some("0.1.0"));
+    let origin = installed_origin(&mut memory).unwrap();
+    assert_eq!(origin.package_key, pinned.package_key);
+
+    // The mode also accepts a newer version, but not the installed one.
+    memory.staged("0.2.0");
+    for version in ["0.1.0", "0.1.0+build", "latest"] {
+        assert!(matches!(
+            activate(&mut memory, version, Mode::UpgradeOrDowngrade),
+            Err(Error::NotNewer { .. })
+        ));
+    }
+    activate(&mut memory, "0.2.0", Mode::UpgradeOrDowngrade).unwrap();
+    assert_eq!(assert_consistent(&mut memory).as_deref(), Some("0.2.0"));
+}
+
+#[test]
+fn a_downgrade_keeps_the_source_and_key_rules() {
+    let key = |generation, seed: u8| {
+        xila_package_manifest::PackageKey::new(
+            generation,
+            &xila_package_manifest::SuitePublicKey::from_ed25519(
+                &ed25519_dalek::SigningKey::from_bytes(&[seed; 32])
+                    .verifying_key()
+                    .to_bytes(),
+            ),
+        )
+        .unwrap()
+    };
+    // The installed version has the second key of the package.
+    let mut memory = Memory::new();
+    memory.staged("0.2.0");
+    let mut rotated = origin("0.2.0", Some("xila"));
+    rotated.package_key = Some(key(2, 43));
+    offer(&mut memory, rotated.clone(), Mode::Install).unwrap();
+    memory.staged("0.1.0");
+
+    let mut before_rotation = origin("0.1.0", Some("xila"));
+    before_rotation.package_key = Some(key(1, 42));
+    let mut other_key = before_rotation.clone();
+    other_key.package_key = Some(key(2, 42));
+    let mut no_key = origin("0.1.0", None);
+    no_key.repository = Some("xila".into());
+    for offered in [before_rotation, other_key] {
+        assert_eq!(
+            offer(&mut memory, offered, Mode::UpgradeOrDowngrade),
+            Err(Error::PackageKey(
+                xila_package_manager::trust::Error::Unauthorized
+            ))
+        );
+    }
+    assert!(offer(&mut memory, no_key, Mode::UpgradeOrDowngrade).is_err());
+    assert!(matches!(
+        offer(&mut memory, origin("0.1.0", None), Mode::UpgradeOrDowngrade),
+        Err(Error::OtherRepository { .. })
+    ));
+    assert_eq!(installed_origin(&mut memory), Some(rotated));
+}
+
+#[test]
+fn an_interrupted_downgrade_keeps_a_working_version_at_every_step() {
+    let outcomes = interrupt_everywhere(
+        || {
+            let mut memory = installed("0.2.0");
+            memory.staged("0.1.0");
+            memory
+        },
+        |memory| activate(memory, "0.1.0", Mode::UpgradeOrDowngrade).is_ok(),
+        &[Some("0.1.0"), Some("0.2.0")],
+    );
+    assert!(outcomes.contains(&Some("0.1.0".into())));
+    assert!(outcomes.contains(&Some("0.2.0".into())));
+}
+
+#[test]
 fn an_interrupted_upgrade_that_discards_the_key_keeps_one_consistent_origin() {
     let outcomes = interrupt_everywhere(
         || installed_with_developer_key(None),

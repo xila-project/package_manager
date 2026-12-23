@@ -121,7 +121,8 @@ pub enum Error<E> {
     AlreadyInstalled { version: Option<String> },
     /// The package is not installed.
     NotInstalled,
-    /// An upgrade must have a strictly higher semantic version.
+    /// An upgrade must have a strictly higher semantic version, or another one
+    /// with [`Mode::UpgradeOrDowngrade`].
     NotNewer { installed: String, offered: String },
     /// An upgrade must come from the repository the package was installed from.
     OtherRepository {
@@ -203,6 +204,12 @@ pub enum Mode {
     /// Use it only on the explicit request of the user: nothing then ties the
     /// new archive to the installed one.
     UpgradeDiscardingKey,
+    /// Like [`Mode::Upgrade`], but also accept an older version. The pinned key
+    /// must still authorize the archive, so a version from before a key rotation
+    /// is refused. Use it only on the explicit request of the user for one
+    /// version of one package: the older version can lack security corrections,
+    /// and can fail to read the user data, which stay.
+    UpgradeOrDowngrade,
 }
 
 /// What [`activate`] replaced.
@@ -287,21 +294,13 @@ pub async fn origin<S: Storage>(
     read_record(storage, &layout.origin(name), decode_origin).await
 }
 
-/// Whether `offered` may replace the installed package described by `installed`.
+/// Whether `offered` may replace the installed package described by `installed`
+/// in `mode`, one of the upgrade modes.
 pub fn check_upgrade<E>(
     installed: Option<&Origin>,
     offered: &Origin,
     rotations: &[SignedRotation<'_>],
-) -> core::result::Result<(), Error<E>> {
-    check(installed, offered, rotations, false)
-}
-
-/// [`check_upgrade`] with the rule of [`Mode::UpgradeDiscardingKey`].
-fn check<E>(
-    installed: Option<&Origin>,
-    offered: &Origin,
-    rotations: &[SignedRotation<'_>],
-    discard_key: bool,
+    mode: Mode,
 ) -> core::result::Result<(), Error<E>> {
     offered.validate()?;
     let Some(installed) = installed else {
@@ -315,14 +314,16 @@ fn check<E>(
             offered: offered.repository.clone(),
         });
     }
-    let newer = match (
+    let accepted = match (
         SemanticVersion::parse(&installed.version),
         SemanticVersion::parse(&offered.version),
     ) {
-        (Some(installed), Some(offered)) => offered > installed,
+        (Some(installed), Some(offered)) => {
+            offered > installed || (mode == Mode::UpgradeOrDowngrade && offered != installed)
+        }
         _ => false,
     };
-    if !newer {
+    if !accepted {
         return Err(Error::NotNewer {
             installed: installed.version.clone(),
             offered: offered.version.clone(),
@@ -333,7 +334,9 @@ fn check<E>(
     }
     // The repositories are equal here, so both origins are local ones. An
     // offered key must still continue the pinned one.
-    let discarded = discard_key && installed.repository.is_none() && offered.package_key.is_none();
+    let discarded = mode == Mode::UpgradeDiscardingKey
+        && installed.repository.is_none()
+        && offered.package_key.is_none();
     if let Some(installed_key) = &installed.package_key
         && !discarded
     {
@@ -559,14 +562,9 @@ pub async fn activate<S: Storage>(
                 version: previous_origin.map(|origin| origin.version),
             });
         }
-        (Mode::Upgrade | Mode::UpgradeDiscardingKey, false) => return Err(Error::NotInstalled),
-        (Mode::Upgrade | Mode::UpgradeDiscardingKey, true) => {
-            check(
-                previous_origin.as_ref(),
-                &origin,
-                rotations,
-                mode == Mode::UpgradeDiscardingKey,
-            )?;
+        (_, false) => return Err(Error::NotInstalled),
+        (_, true) => {
+            check_upgrade(previous_origin.as_ref(), &origin, rotations, mode)?;
             let mut journal = transaction(Operation::Upgrade, &name);
             journal.previous = Some(format!("{PREVIOUS_PREFIX}{name}"));
             journal.previous_origin = previous_origin.clone();
@@ -679,7 +677,12 @@ mod tests {
         let installed = origin("dev.xila.clock", "0.1.0");
         let offered = origin("dev.xila.other", "0.2.0");
         assert_eq!(
-            check_upgrade::<core::convert::Infallible>(Some(&installed), &offered, &[]),
+            check_upgrade::<core::convert::Infallible>(
+                Some(&installed),
+                &offered,
+                &[],
+                Mode::Upgrade
+            ),
             Err(Error::Record(manifest::Error::InvalidIdentifier))
         );
         assert_eq!(
