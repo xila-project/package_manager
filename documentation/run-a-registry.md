@@ -47,7 +47,7 @@ Two commands in [step 8](#8-add-the-registry-on-a-device) are later than this
 release. They need a build of `main`, with Rust 1.100:
 
 ```sh
-cargo install --locked --git https://github.com/xila-project/package_manager --rev 4e98729d --root builder-main xila-package-builder
+cargo install --locked --git https://github.com/xila-project/package_manager --root builder-main xila-package-builder
 ```
 
 In this guide, `xila-package` is the release 0.8.0 and
@@ -248,25 +248,22 @@ sends.
 
 ### Put the registry in the storage image
 
-Write the repository file with the build of `main`, then record the version of
-the current root in it:
+Write the repository file with the build of `main`:
 
 ```sh
-builder-main/bin/xila-package registry repository example https://packages.example.com registry/root.pub repositories
-jq --slurpfile root registry/root.json '.root_version = $root[0].version' repositories/example.json > example.json
+builder-main/bin/xila-package registry repository example https://packages.example.com registry/root.json registry/root.pub repositories
 ```
 
-The first command writes the root version 0 and never replaces a file. With
-version 0, a device refuses the registry if you replace the root key before its
-first connection
-([package_manager#182](https://github.com/xila-project/package_manager/issues/182)).
+The command never replaces a file. It refuses a root that this key did not sign,
+and it records the version of the root. Thus, a device can follow a change of the
+root key that you make before its first connection.
 
 Give the file to the image task of your board, in a checkout of
 [Platforms](https://github.com/xila-project/platforms/blob/main/tools/fs_image/README.md)
 at commit `928727dc` or later. The path is absolute or relative to this checkout:
 
 ```text
-mise run image:wt32-sc01-plus -- --repository /path/to/example.json
+mise run image:wt32-sc01-plus -- --repository /path/to/repositories/example.json
 ```
 
 The tasks `image:wt32-sc01` and `image:headless-seed <board>` take the same
