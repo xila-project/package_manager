@@ -39,6 +39,7 @@ enum Failure {
     NotFound,
     AlreadyExists,
     NotADirectory,
+    NoSpace,
 }
 
 /// Files (`Some`) and directories (`None`) by absolute path.
@@ -49,6 +50,9 @@ struct Memory {
     budget: Option<usize>,
     off: bool,
     writes: usize,
+    /// No file can be written while this path exists: the disk is full until
+    /// it is deleted.
+    full_while: Option<String>,
 }
 
 fn parent(path: &str) -> &str {
@@ -211,6 +215,11 @@ impl Storage for Memory {
     async fn write(&mut self, path: &str, bytes: &[u8]) -> Result<(), Failure> {
         self.power()?;
         self.require_directory(parent(path))?;
+        if let Some(path) = &self.full_while
+            && self.entries.contains_key(path)
+        {
+            return Err(Failure::NoSpace);
+        }
         if self.lose_power() {
             // Torn write: only the first half reached the storage.
             self.file(path, &bytes[..bytes.len() / 2]);
@@ -586,6 +595,28 @@ fn interrupted_upgrade_keeps_a_working_version_at_every_step() {
     );
     assert!(outcomes.contains(&Some("0.1.0".into())));
     assert!(outcomes.contains(&Some("0.2.0".into())));
+}
+
+#[test]
+fn a_full_disk_does_not_block_an_upgrade_or_its_recovery() {
+    // The disk has no space until the previous bundle is gone.
+    let previous = format!("{}/.previous-{NAME}", LAYOUT.bundles);
+    let mut memory = installed("0.1.0");
+    memory.staged("0.2.0");
+    memory.full_while = Some(previous.clone());
+    assert!(activate(&mut memory, "0.2.0", Mode::Upgrade).is_ok());
+    assert_eq!(assert_consistent(&mut memory).as_deref(), Some("0.2.0"));
+
+    // The same after a power loss between the two renames.
+    let mut memory = installed("0.1.0");
+    memory.staged("0.2.0");
+    memory.budget = Some(3);
+    assert!(activate(&mut memory, "0.2.0", Mode::Upgrade).is_err());
+    assert!(!memory.entries.contains_key(BUNDLE), "bundle moved aside");
+    memory.restart();
+    memory.full_while = Some(previous);
+    block_on(installation::recover(&mut memory, &LAYOUT)).unwrap();
+    assert_eq!(assert_consistent(&mut memory).as_deref(), Some("0.2.0"));
 }
 
 #[test]

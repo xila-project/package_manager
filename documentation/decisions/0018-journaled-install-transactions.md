@@ -5,6 +5,7 @@
 - Source: Recorded (https://github.com/xila-project/package_manager/pull/74)
 - Crates: manager
 - Review trigger: the installer changes the recovery contract, or a power-cut test shows a gap
+- Updated: 2026-12-23, the order of the last two upgrade steps
 
 ## Context
 
@@ -13,6 +14,8 @@ A package install copies many files. A power cut or a crash in the middle must n
 ## Decision
 
 Package changes run as transactions journaled in `/configuration/system/packages/transaction.json`. The journal records the intended steps. On start, the device finishes or undoes an interrupted transaction (`package recover`) before any other package operation. Only after the journal commits does the installer activate the new files. The previous version stays recoverable until the transaction completes. The transaction logic lives in `xila-package-manager` as `no_std` plus `alloc` code. The device and host tests therefore share it.
+
+An upgrade deletes the previous bundle after the new bundle is in place and before it writes the new origin record. The delete frees space, so the record write and the recovery succeed on a full disk (https://github.com/xila-project/package_manager/issues/183). The journal keeps the new origin until the record is written. The previous version cannot come back after the delete, and the new one is active at that point.
 
 ## Impact on the design priorities
 
