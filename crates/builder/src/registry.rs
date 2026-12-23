@@ -348,7 +348,8 @@ struct RootFile {
 
 impl RootFile {
     fn read(path: &Path) -> Result<Self> {
-        let bytes = read_bounded(path, MAX_MANIFEST_BYTES)?;
+        let bytes = read_bounded(path, MAX_MANIFEST_BYTES)
+            .map_err(|error| failure(path, &error.to_string()))?;
         let signature_file = signature_path(path);
         let signature = read_bounded(&signature_file, MAX_SIGNATURE_BYTES)
             .map_err(|error| failure(&signature_file, &error.to_string()))?;
@@ -1172,11 +1173,33 @@ pub fn fingerprint(public_key: &Path) -> Result<()> {
 
 /// Write `<directory>/<name>.json`, which configures the registry at `url` on a
 /// device and pins its root key. The device requires this file name.
-pub fn repository(name: &str, url: &str, root_public_key: &Path, directory: &Path) -> Result<()> {
-    let key = encode_public_key(&read_public_key(root_public_key)?);
+///
+/// The file also holds the version of `root`, which `root_public_key` must have
+/// signed. From this version, a device follows `roots/` when another key signed
+/// the current root. With version 0, it accepts only a root of the pinned key.
+pub fn repository(
+    name: &str,
+    url: &str,
+    root: &Path,
+    root_public_key: &Path,
+    directory: &Path,
+) -> Result<()> {
+    let key = read_public_key(root_public_key)?;
+    let file = RootFile::read(root)?;
+    let trusted = TrustedRoot::bootstrap(
+        &file.bytes,
+        &file.signature,
+        std::slice::from_ref(&key),
+        0,
+        PolicyFloor::default(),
+    )
+    .map_err(|error| failure(root, &error.to_string()))?;
     // `package repository add` also accepts a URL with a slash at its end.
-    let text = Repository::new(name, url.trim_end_matches('/'), &key)
-        .and_then(|repository| encode_repository(&repository))
+    let text = Repository::new(name, url.trim_end_matches('/'), &encode_public_key(&key))
+        .and_then(|mut repository| {
+            repository.root_version = trusted.version();
+            encode_repository(&repository)
+        })
         .map_err(|_| invalid("invalid repository name, HTTPS URL or root key"))?;
     fs::create_dir_all(directory)?;
     let output = directory.join(format!("{name}.json"));

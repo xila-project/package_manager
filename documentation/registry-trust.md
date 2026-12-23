@@ -249,6 +249,11 @@ not describe them, and the state file has no format version of its own
   `fingerprint` and pins it only after the user confirms. The transport does
   not authenticate the server, so the fingerprint is what must be compared.
   `xila-package registry fingerprint root.pub` prints the expected value.
+- **A repository file in a storage image** pins a root key and holds the version
+  of a root that this key signed. `xila-package registry repository` checks the
+  signature of `root.json` and writes the file. If the root key changes before
+  the first connection, the device follows `roots/` from this version. With
+  `root_version` 0, the pinned key must sign the current root.
 - **Resolving** a package: `candidates` lists the entry paths to try (an exact
   version, or every listed semantic version newest first), and `compatible`
   keeps the first entry compatible with the device's target and running Xila
