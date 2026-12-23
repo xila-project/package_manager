@@ -373,6 +373,22 @@ supply `--version`. `verify-signed` checks the published files and rotation
 chains from the pinned root. It checks expiry with the current time by
 default. Pass `--now 0` to skip the expiry check.
 
+A device asks a person to compare the fingerprint of the root key when it adds a
+registry. `registry fingerprint` prints this value. To give the key without a
+question, use one of these commands:
+
+```sh
+# Print the text for `package repository add <name> <url> --root-key <key>`.
+xila-package key print ./root.pub
+# Write community.json for the storage image of a device.
+xila-package registry repository community https://registry.example ./root.pub ./repositories
+```
+
+Put `community.json` in `/configuration/system/packages/repositories/` of the
+image and keep its name. The format is
+[repository.schema.json](../../schemas/repository.schema.json). Use the root key
+that signed the current `root.json`.
+
 `registry sign` also writes `catalog.json` into the publication directory from
 the registry entries (schema:
 [registry-catalog.schema.json](../../schemas/registry-catalog.schema.json)).
