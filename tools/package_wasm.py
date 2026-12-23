@@ -17,6 +17,8 @@ from pathlib import Path, PurePosixPath
 
 MAX_MANIFEST = 64 * 1024
 SAFE_FILENAME = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._+-]*$")
+# Same rule as tools/ci/stage_package.py in Applications.
+DATA_FILENAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 def within(root: Path, relative: str, *, directory: bool = False) -> Path:
@@ -47,6 +49,7 @@ def pack(
     output: Path,
     builder: Path,
     shortcuts_directory: str = "",
+    data_directory: str = "",
 ) -> tuple[str, str]:
     source_manifest = within(manifest_root, manifest_path)
     if source_manifest.stat().st_size > MAX_MANIFEST:
@@ -88,6 +91,16 @@ def pack(
             shortcut_file = within(shortcut_root, entry.name)
             shutil.copyfile(shortcut_file, destination / entry.name)
 
+    if data_directory:
+        data_root = within(manifest_root, data_directory, directory=True)
+        destination = staging / "data"
+        destination.mkdir()
+        for entry in sorted(data_root.iterdir()):
+            if not DATA_FILENAME.fullmatch(entry.name):
+                raise ValueError(f"unsafe data filename: {entry.name!r}")
+            data_file = within(data_root, entry.name)
+            shutil.copyfile(data_file, destination / entry.name)
+
     # Rust validates identity, manifest, file inventory, paths and content
     # digests. No private key is present on the pull-request runner.
     filename = f"{metadata['name']}-{metadata['version']}-{metadata['target']}.xpk"
@@ -122,6 +135,7 @@ def main() -> None:
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--builder", required=True, type=Path)
     parser.add_argument("--shortcuts-directory", default="", help="Directory of launcher shortcuts relative to --manifest-root")
+    parser.add_argument("--data-directory", default="", help="Directory of data files relative to --manifest-root")
     parser.add_argument("--github-output", type=Path)
     args = parser.parse_args()
     filename, digest = pack(
@@ -134,6 +148,7 @@ def main() -> None:
         output=args.output,
         builder=args.builder,
         shortcuts_directory=args.shortcuts_directory,
+        data_directory=args.data_directory,
     )
     print(f"Generated Xila bundle: {filename} (sha256: {digest})")
     if args.github_output is not None:
