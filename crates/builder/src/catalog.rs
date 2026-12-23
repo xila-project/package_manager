@@ -46,6 +46,8 @@ pub struct CatalogPackage {
     pub latest_version: String,
     pub versions: Vec<String>,
     pub entry_path: String,
+    /// Archive size of the latest version, in bytes.
+    pub archive_size: u64,
     /// Signed presentation document of the latest version, if the registry
     /// has one (decision record 0027).
     pub presentation_path: Option<String>,
@@ -143,6 +145,7 @@ pub fn summarize(
             latest_version: latest.version.clone(),
             versions: version_strings,
             entry_path: latest_path.to_owned(),
+            archive_size: latest.archive.size,
             presentation_path: presentation.map(|(path, _)| path.clone()),
             icon: presentation.and_then(|(_, presentation)| presentation.icon.clone()),
         });
@@ -279,7 +282,7 @@ mod tests {
 
     #[test]
     fn selects_latest_version_by_semantic_version_ordering() {
-        let entries = vec![
+        let mut entries = vec![
             sample_entry(
                 "dev.xila.clock",
                 "0.2.0",
@@ -307,6 +310,8 @@ mod tests {
             ),
             sample_entry("dev.xila.clock", "0.1.0", "wasm32-wasip1", None, vec![]),
         ];
+        // The size comes from the latest version, here the third entry.
+        entries[2].1.archive.size = 4096;
 
         let packages = summarize(&entries, &[]).unwrap();
         assert_eq!(packages.len(), 1);
@@ -327,6 +332,7 @@ mod tests {
             vec!["1.0.0-rc.1", "0.10.0", "0.2.0", "0.1.0"]
         );
         assert_eq!(clock.entry_path, "packages/dev/xila/clock/1.0.0-rc.1.json");
+        assert_eq!(clock.archive_size, 4096);
     }
 
     #[test]
