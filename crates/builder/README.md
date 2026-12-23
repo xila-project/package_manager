@@ -117,6 +117,14 @@ For CMake, the builder adds the flags through `CMAKE_PROJECT_INCLUDE`, for the
 GCC and Clang compilers. It replaces a `CMAKE_PROJECT_INCLUDE` value of the
 project.
 
+### Local path warning
+
+Some paths pass every flag. Examples are `env!("CARGO_MANIFEST_DIR")`, a project
+with its own remap flags and a tool that ignores the flag variables. After the
+build, the builder searches the executable, the shortcuts and the resources for
+the project directory and the home directory. It prints a warning with the file
+name and still writes the package. It cannot find a path in compressed data.
+
 ### C projects
 
 Place `xila-package.json` next to the Makefile or CMakeLists.txt. Use the

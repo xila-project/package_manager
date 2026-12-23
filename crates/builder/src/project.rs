@@ -337,6 +337,29 @@ fn run(command: &mut Command, root: &Path, target: &str, description: &str) -> R
     Ok(())
 }
 
+/// Some paths pass every compiler flag, for example `env!("CARGO_MANIFEST_DIR")`
+/// or a project with its own remap flags. A file can name such a directory on
+/// purpose, so this is only a warning.
+fn warn_about_local_paths(root: &Path, staging: &Path, file: &str) -> Result<()> {
+    let content = fs::read(staging.join(file))?;
+    let home = remap::home_directory();
+    for directory in [Some(root), home.as_deref()].into_iter().flatten() {
+        // With a separator, so that `/home/a` does not match `/home/ab`.
+        let mut prefix = directory.as_os_str().as_encoded_bytes().to_vec();
+        prefix.push(std::path::MAIN_SEPARATOR as u8);
+        if directory.parent().is_some()
+            && content.windows(prefix.len()).any(|window| window == prefix)
+        {
+            eprintln!(
+                "xila-package: warning: {file} contains a path below {}",
+                directory.display()
+            );
+            break;
+        }
+    }
+    Ok(())
+}
+
 fn validate_project_path(relative: &str) -> Result<()> {
     if relative.contains(':') || validate_path(relative).is_err() {
         return Err(invalid(&format!("invalid project-relative path: {relative}")).into());
@@ -477,6 +500,9 @@ pub fn build(
     }
     for path in resources {
         stage_file(&root, path, &source, path, signing_key)?;
+    }
+    for path in [&executable].into_iter().chain(shortcuts).chain(resources) {
+        warn_about_local_paths(&root, &source, path)?;
     }
 
     let bundle = staging.path().join("package.app");

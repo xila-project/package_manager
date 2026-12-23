@@ -346,7 +346,9 @@ fn main() {
         .args(["build", ".", "--target", &target])
         .output()
         .unwrap();
+    let errors = String::from_utf8_lossy(&output.stderr).into_owned();
     success(output);
+    assert!(!errors.contains("contains a path below"), "{errors}");
     let executable = fs::read(project.join(format!("target/{target}/release/greeting"))).unwrap();
     let contains = |text: &str| {
         executable
@@ -356,6 +358,27 @@ fn main() {
     // Clang removes a leading `./`, GCC keeps it.
     assert!(contains("location.c"));
     assert!(!contains(project.to_str().unwrap()));
+}
+
+#[test]
+fn warns_about_a_local_path_that_no_flag_removes() {
+    let directory = TempDir::new().unwrap();
+    let project = directory.path().canonicalize().unwrap().join("project");
+    copy_fixture("cargo", &project);
+    fs::write(
+        project.join("src/main.rs"),
+        "fn main() { println!(\"{}/data\", env!(\"CARGO_MANIFEST_DIR\")); \
+         println!(\"{}\", concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/data\")); }\n",
+    )
+    .unwrap();
+
+    let output = package(&project, &["build", ".", "--target", &host_target()]);
+    let errors = String::from_utf8_lossy(&output.stderr).into_owned();
+    success(output);
+    assert!(
+        errors.contains("warning: executables/greeting contains a path below"),
+        "{errors}"
+    );
 }
 
 #[test]

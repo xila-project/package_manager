@@ -131,7 +131,7 @@ fn c_prefix_map_flags(mut prefixes: Vec<(PathBuf, String)>) -> Vec<String> {
 
 /// The home directory, which covers a toolchain or a library outside of a
 /// project. A home directory of `/` would replace every absolute path.
-fn home_directory() -> Option<PathBuf> {
+pub(crate) fn home_directory() -> Option<PathBuf> {
     env::home_dir().filter(|home| home.parent().is_some())
 }
 
