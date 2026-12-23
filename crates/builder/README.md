@@ -26,17 +26,19 @@ Pass `--signing-key <seed>` to sign with a tagged seed file. Generate a
 key pair once with `xila-package key generate <seed> <public-key>`. Omit the
 key to build an unsigned archive with a complete SHA-256 inventory.
 
-The on-device installer accepts only `wasm32-wasip1` archives. For a
-WebAssembly archive, copy it to the device. When it is signed, also copy the
-public key and run `package install <archive> --public-key <public-key>` in
+The on-device installer accepts `wasm32-wasip1` archives, and native archives
+whose target is compatible with the target of the firmware. Copy the archive to
+the device. Only root can install it. When the archive is signed, also copy the
+public key and run `sudo package install <archive> --public-key <public-key>` in
 Xila. For an unsigned local development build, run
-`package install <archive> --allow-untrusted`. The installer still checks the
-file hashes.
-
-For a signed native archive, check it on the host with
+`sudo package install <archive> --allow-untrusted`. The installer still checks
+the file hashes. To check a signed archive on the host, run
 `xila-package verify <archive> <public-key>`.
-The on-device installer installs native archives too. See
-[Native packages](https://github.com/xila-project/applications/blob/main/executables/package/README.md#native-packages).
+
+A native archive that installs does not always start. The firmware must register
+a native loader. Native code runs with full trust. See
+[Native packages](https://github.com/xila-project/applications/blob/main/executables/package/README.md#native-packages)
+for the rules of the installer.
 
 ### Cargo projects
 
