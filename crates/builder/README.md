@@ -87,6 +87,23 @@ nothing. This needs Rust 1.95 or later. To find the flags of the project, the
 builder first runs `cargo check` on a small package that it writes in
 `xila-package/probe` in the Cargo target directory.
 
+### Source paths in Make and CMake builds
+
+The builder passes `-ffile-prefix-map` to the C and C++ compiler. It replaces
+the project directory with `.`, the target directory with `target` and the home
+directory with `~`. The flags apply to `__FILE__` and to debug information. They
+need GCC 8 or later, or Clang 10 or later.
+
+For Make, the builder adds the flags to the `CPPFLAGS` environment variable. The
+implicit rules of Make use this variable. A recipe of your own must pass
+`$(CPPFLAGS)` to the compiler, and a Makefile must extend the variable
+(`CPPFLAGS +=`), not replace it. The builder does not set `CFLAGS`, because that
+would replace a `CFLAGS ?=` default.
+
+For CMake, the builder adds the flags through `CMAKE_PROJECT_INCLUDE`, for the
+GCC and Clang compilers. It replaces a `CMAKE_PROJECT_INCLUDE` value of the
+project.
+
 ### C projects
 
 Place `xila-package.json` next to the Makefile or CMakeLists.txt. Use the
@@ -496,4 +513,4 @@ Neither feature is part of this host-side build implementation.
 - [0012. Expose the xila-package command line as a library](../../documentation/decisions/0012-xila-package-command-line-as-library.md)
 - [0013. Declare the minimum Xila version in packages instead of an ABI number](../../documentation/decisions/0013-xila-version-instead-of-abi-number.md)
 - [0014. Use reverse-DNS identifiers with signed namespace files](../../documentation/decisions/0014-reverse-dns-identifiers-and-namespace-files.md)
-- [0023. Remap local source paths in Cargo package builds](../../documentation/decisions/0023-remap-source-paths.md)
+- [0023. Remap local source paths in package builds](../../documentation/decisions/0023-remap-source-paths.md)

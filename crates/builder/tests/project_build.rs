@@ -375,6 +375,71 @@ fn cmake_override_uses_the_requested_output_and_preserves_it() {
 }
 
 #[test]
+fn c_builds_remove_local_paths() {
+    for (build_system, fixture) in [("make", "c-make"), ("cmake", "c-cmake")] {
+        if !toolchain_available(build_system) {
+            continue;
+        }
+        let directory = TempDir::new().unwrap();
+        let home = directory.path().canonicalize().unwrap();
+        // The characters need quotes in a shell command and in Make.
+        let project = home.join("a $project's copy");
+        copy_fixture(fixture, &project);
+        // A header of a toolchain or library in the home directory.
+        let library = home.join("library");
+        fs::create_dir(&library).unwrap();
+        fs::write(
+            library.join("location.h"),
+            "static const char *library_location(void) { return __FILE__; }\n",
+        )
+        .unwrap();
+        fs::write(
+            project.join("main.c"),
+            "#include <stdio.h>\n#include \"location.h\"\n\
+             int main(void) { puts(__FILE__); puts(library_location()); return 0; }\n",
+        )
+        .unwrap();
+        if build_system == "make" {
+            fs::write(
+                project.join("Makefile"),
+                "all:\n\tmkdir -p target\n\
+                 \t$(CC) $(CPPFLAGS) -I\"$$HOME/library\" \"$$PWD/main.c\" -o target/greeting\n",
+            )
+            .unwrap();
+        } else {
+            let lists = project.join("CMakeLists.txt");
+            let content = fs::read_to_string(&lists).unwrap();
+            fs::write(
+                lists,
+                format!("{content}target_include_directories(greeting PRIVATE \"$ENV{{HOME}}/library\")\n"),
+            )
+            .unwrap();
+        }
+
+        success(
+            package_command(&project)
+                .env("HOME", &home)
+                .args(["build", ".", "--output", "greeting.xpk"])
+                .output()
+                .unwrap(),
+        );
+        let artifact = if build_system == "make" {
+            "target/greeting"
+        } else {
+            "target/xila-package/cmake/x86_64-unknown-linux-gnu/greeting"
+        };
+        let executable = fs::read(project.join(artifact)).unwrap();
+        let contains = |text: &str| {
+            executable
+                .windows(text.len())
+                .any(|window| window == text.as_bytes())
+        };
+        assert!(!contains(home.to_str().unwrap()), "{build_system}");
+        assert!(contains("~/library/location.h"), "{build_system}");
+    }
+}
+
+#[test]
 fn failed_make_does_not_publish_an_archive() {
     if !toolchain_available("make") {
         return;

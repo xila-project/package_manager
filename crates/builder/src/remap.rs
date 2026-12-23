@@ -1,10 +1,13 @@
-//! Keep local paths out of the executable of a Cargo project.
+//! Keep local paths out of the executable of a project.
 //!
 //! Panic locations and `file!()` hold absolute source paths. They cost memory on
 //! the device, publish the home directory of the developer and make the package
 //! hash depend on the machine. See xila-project/workspace#59.
 //!
 //! The scope is `macro`: debug information and diagnostics keep the real paths.
+//!
+//! For Make and CMake projects, the C compiler gets `-ffile-prefix-map` flags,
+//! which also apply to debug information.
 //!
 //! Cargo reads compiler flags from only one of several sources. A flag that the
 //! builder adds to the wrong source is either ignored or replaces the flags of
@@ -86,17 +89,37 @@ pub(crate) fn rustflags(
         &toolchain.sysroot,
         &toolchain.commit,
     )? {
-        let from = from
-            .to_str()
-            .ok_or_else(|| invalid("a source directory path is not UTF-8"))?;
+        let from = utf8(&from)?;
         flags.push(format!("--remap-path-prefix={from}={to}"));
     }
     flags.push("--remap-path-scope=macro".into());
     Ok(Some(flags.join(&SEPARATOR.to_string())))
 }
 
-/// Source directories and their replacements. The compiler applies the last
-/// match, so the longest directory comes last.
+/// C compiler flags that replace the local directories of a Make or CMake
+/// project. The home directory covers a toolchain or a library outside of it.
+pub(crate) fn prefix_map_flags(root: &Path) -> Result<Vec<String>> {
+    // The target directory can be a symbolic link to a place outside the project.
+    let mut prefixes = vec![
+        (root.to_path_buf(), ".".into()),
+        (root.join("target"), "target".into()),
+    ];
+    // A home directory of `/` would replace every absolute path.
+    if let Some(home) = env::home_dir().filter(|home| home.parent().is_some()) {
+        prefixes.push((home, "~".into()));
+    }
+    longest_last(prefixes)
+        .into_iter()
+        .map(|(from, to)| Ok(format!("-ffile-prefix-map={}={to}", utf8(&from)?)))
+        .collect()
+}
+
+fn utf8(path: &Path) -> Result<&str> {
+    path.to_str()
+        .ok_or_else(|| invalid("a source directory path is not UTF-8").into())
+}
+
+/// Source directories of a Cargo project and their replacements.
 fn prefixes(
     root: &Path,
     target: &str,
