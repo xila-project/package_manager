@@ -208,7 +208,7 @@ def install_release_builder(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--release", required=True, help="Release tag, for example xila-package-builder-v0.4.0")
+    parser.add_argument("--release", required=True, help="Release tag, for example xila-package-builder-v0.8.0")
     parser.add_argument("--sha256", required=True, help="Expected SHA-256 digest of the Linux x86_64 archive")
     parser.add_argument("--output", required=True, type=Path, help="Destination path for the xila-package executable")
     parser.add_argument("--repository", default=DEFAULT_REPOSITORY, help="GitHub repository hosting the release")
