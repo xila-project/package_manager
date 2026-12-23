@@ -278,8 +278,9 @@ another `format_version`.
 ## Target compatibility
 
 A package's `target` is a Rust target triple, dots included
-(`thumbv8m.main-none-eabihf`). `wasm32-*` packages run in the virtual machine;
-every other target is native and runs directly on the processor.
+(`thumbv8m.main-none-eabihf`). `wasm32-*` packages are WebAssembly and run in
+the virtual machine; the device installer accepts only `wasm32-wasip1`. Every
+other target is native and runs directly on the processor.
 
 `compatible` checks the target with
 `xila_package_manifest::target_compatible`, and the Xila version. Equal
