@@ -203,6 +203,11 @@
           },
           "description": "Registry-relative path of the latest entry."
         },
+        "archive_size": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Archive size of the latest version, in bytes, from its registry entry."
+        },
         "presentation_path": {
           "description": "Registry path of the signed presentation document (README and desk icon) of the latest version, or null. Decision record 0027 of package_manager.",
           "anyOf": [

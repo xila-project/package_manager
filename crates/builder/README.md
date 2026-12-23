@@ -451,7 +451,8 @@ the registry entries (schema:
 This file summarizes each package for the website catalog: identifier,
 namespace, optional author, optional summary, optional license, targets, minimum
 Xila version, capabilities, latest version by semantic version ordering, all
-published version strings and the latest entry path. When the registry exceeds
+published version strings, the latest entry path and the archive size of the
+latest version in bytes. When the registry exceeds
 500 packages, `registry sign` splits the list into `catalog/<page>.json` files
 of up to 500 packages each and writes the page paths in `catalog.json`.
 `catalog.json` and `catalog/<page>.json` are not signed and are not trusted.
