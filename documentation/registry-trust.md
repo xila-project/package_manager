@@ -270,7 +270,11 @@ another `format_version`.
   several repositories is ambiguous: the user must choose the repository.
 - **Origin**: each installed package records its repository, archive hash and package key
   ([package-origin.schema.json](../schemas/package-origin.schema.json)). Updates
-  require the same repository and package key continuity.
+  require the same repository and package key continuity. A local installation
+  can pin the key of its developer. `Mode::UpgradeDiscardingKey` drops this pin
+  for a local archive without a key, only between two local origins. An
+  installer offers it only as an explicit choice of the user. The version and
+  name rules still apply.
   Installing, upgrading and removing a package, and recording its origin, are
   crash-consistent transactions: see
   [installation transactions](installation-transactions.md).

@@ -191,6 +191,11 @@ pub enum Mode {
     Install,
     /// Fail unless the package is installed; see [`check_upgrade`].
     Upgrade,
+    /// Like [`Mode::Upgrade`], but also replace a local installation that pins
+    /// a developer key with a local archive that has none, and drop the pin.
+    /// Use it only on the explicit request of the user: nothing then ties the
+    /// new archive to the installed one.
+    UpgradeDiscardingKey,
 }
 
 /// What [`activate`] replaced.
@@ -281,6 +286,16 @@ pub fn check_upgrade<E>(
     offered: &Origin,
     rotations: &[SignedRotation<'_>],
 ) -> core::result::Result<(), Error<E>> {
+    check(installed, offered, rotations, false)
+}
+
+/// [`check_upgrade`] with the rule of [`Mode::UpgradeDiscardingKey`].
+fn check<E>(
+    installed: Option<&Origin>,
+    offered: &Origin,
+    rotations: &[SignedRotation<'_>],
+    discard_key: bool,
+) -> core::result::Result<(), Error<E>> {
     offered.validate()?;
     let Some(installed) = installed else {
         // A bundle seeded without an origin may take any verified version.
@@ -309,7 +324,12 @@ pub fn check_upgrade<E>(
     if installed.name != offered.name {
         return Err(Error::Record(manifest::Error::InvalidIdentifier));
     }
-    if let Some(installed_key) = &installed.package_key {
+    // The repositories are equal here, so both origins are local ones. An
+    // offered key must still continue the pinned one.
+    let discarded = discard_key && installed.repository.is_none() && offered.package_key.is_none();
+    if let Some(installed_key) = &installed.package_key
+        && !discarded
+    {
         let offered_key = offered
             .package_key
             .as_ref()
@@ -490,9 +510,14 @@ pub async fn activate<S: Storage>(
                 version: previous_origin.map(|origin| origin.version),
             });
         }
-        (Mode::Upgrade, false) => return Err(Error::NotInstalled),
-        (Mode::Upgrade, true) => {
-            check_upgrade(previous_origin.as_ref(), &origin, rotations)?;
+        (Mode::Upgrade | Mode::UpgradeDiscardingKey, false) => return Err(Error::NotInstalled),
+        (Mode::Upgrade | Mode::UpgradeDiscardingKey, true) => {
+            check(
+                previous_origin.as_ref(),
+                &origin,
+                rotations,
+                mode == Mode::UpgradeDiscardingKey,
+            )?;
             let mut journal = transaction(Operation::Upgrade, &name);
             journal.previous = Some(format!("{PREVIOUS_PREFIX}{name}"));
             journal.previous_origin = previous_origin.clone();
