@@ -200,8 +200,17 @@ in `roots/`, so do not add that file to the checkout.
 
 With no index, the entry signature authenticates its origin. Index version and
 expiry checks require the index. Archive signatures authenticate content.
-The registry and device apply deployment policy separately, including
-permission to install native code.
+
+Native packages follow the same rules as Wasm packages. The signed entry names
+the `target` of the archive, so an entry with a native target authorizes that
+native archive. No separate grant exists. The device also checks that the
+[target is compatible](#target-compatibility).
+
+Native code runs with full trust, and no tool checks what it does. The
+submission workflow of the Xila registry never merges a native entry
+automatically: the maintainer reviews it and merges it. This review is a
+procedure, because the branch rules require no approval. If you run a registry,
+review each native entry before you sign it.
 
 ## Installation planning
 
@@ -239,9 +248,9 @@ A device can use several registries. Each configured repository
 `name`, an HTTPS `url`, the `root_key` trusted for it and the highest
 `root_version` and `index_version` accepted. The state file of the installer
 holds this object in its field `repository`. The installer defines the other
-fields: the policy floor, the root keys and the repository keys. The schema does
-not describe them, and the state file has no format version of its own
-([applications#420](https://github.com/xila-project/applications/issues/420)).
+fields: `format_version`, the policy floor, the root keys and the repository
+keys. The schema does not describe them. The installer refuses a state file with
+another `format_version`.
 
 - **Adding a repository** pins its root key. Pass the key obtained out of band,
   or accept it on first use: `TrustedRoot::first_use` checks that `root.json` is
