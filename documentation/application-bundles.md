@@ -43,9 +43,8 @@ The builder refuses a file that Core would ignore, and an unknown key.
 - Each right in `network` needs the manifest capability `network.connect`,
   `network.listen` or `network.resolve`.
 - A package ships at most 8 services.
-- A service name has no period. The installer separates the name from the
-  package identifier with the last period. It refuses a name with more than 64
-  bytes.
+- A service name has no period and at most 64 bytes. The installer separates
+  the name from the package identifier with the last period.
 - The installed file, with each `@bundle/` replaced by
   `/applications/bundles/<package-id>/`, must fit in 512 bytes.
 
