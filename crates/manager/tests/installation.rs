@@ -808,10 +808,10 @@ fn a_bundle_without_an_origin_refuses_a_version_that_is_not_newer() {
     let mut memory = Memory::new();
     memory.directory(BUNDLE);
     memory.staged("0.3.0");
-    assert_eq!(
-        activate(&mut memory, "0.3.0", Mode::Upgrade),
-        Err(Error::InstalledManifest)
-    );
+    let error = activate(&mut memory, "0.3.0", Mode::Upgrade).unwrap_err();
+    assert_eq!(error, Error::InstalledManifest);
+    // The message must tell the user how to continue.
+    assert!(error.to_string().contains("remove the package first"));
 }
 
 #[test]
