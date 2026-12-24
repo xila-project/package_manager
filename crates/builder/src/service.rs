@@ -17,6 +17,8 @@ const DIRECTORY: &str = "services/";
 const MAXIMUM_SERVICE_BYTES: usize = 512;
 /// The number of services that Core starts.
 const MAXIMUM_SERVICES: usize = 8;
+/// The longest service name that the installer accepts.
+const MAXIMUM_NAME_BYTES: usize = 64;
 /// The reference to a file of the bundle.
 const BUNDLE_PREFIX: &str = "@bundle/";
 /// The directory that holds the installed bundles on a device.
@@ -44,6 +46,23 @@ pub fn validate_bundle(root: &Path, manifest: &Manifest) -> Result<()> {
         return Err(invalid("a package can ship at most 8 services").into());
     }
     for file in services {
+        // The installer writes `<package identifier>.<name>.json`. The last
+        // period separates the name from the identifier.
+        if file.path.matches('.').count() > 1 {
+            return Err(invalid(&format!(
+                "{}: a service name cannot have a period",
+                file.path
+            ))
+            .into());
+        }
+        // The file system of the device limits the length of the installed name.
+        if file.path.len() > DIRECTORY.len() + MAXIMUM_NAME_BYTES + ".json".len() {
+            return Err(invalid(&format!(
+                "{}: a service name can have at most {MAXIMUM_NAME_BYTES} bytes",
+                file.path
+            ))
+            .into());
+        }
         let path = safe_file(root, &file.path)?;
         let mut bytes = Vec::new();
         std::fs::File::open(path)?
@@ -220,6 +239,24 @@ mod tests {
             assert!(error.contains("services/sensor.json"), "{error}");
             assert!(error.contains(message), "{service}: {error}");
         }
+    }
+
+    #[test]
+    fn a_service_name_has_no_period() {
+        let error = build(&[("sensor.main.json", r#"{"executable":"/a"}"#)], &[])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("cannot have a period"), "{error}");
+    }
+
+    #[test]
+    fn a_service_name_has_at_most_64_bytes() {
+        let service = r#"{"executable":"/a"}"#;
+        build(&[(&format!("{}.json", "a".repeat(64)), service)], &[]).unwrap();
+        let error = build(&[(&format!("{}.json", "a".repeat(65)), service)], &[])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("at most 64 bytes"), "{error}");
     }
 
     #[test]

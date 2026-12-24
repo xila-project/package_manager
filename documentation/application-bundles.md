@@ -43,11 +43,16 @@ The builder refuses a file that Core would ignore, and an unknown key.
 - Each right in `network` needs the manifest capability `network.connect`,
   `network.listen` or `network.resolve`.
 - A package ships at most 8 services.
+- A service name has no period and at most 64 bytes. The installer separates
+  the name from the package identifier with the last period.
 - The installed file, with each `@bundle/` replaced by
   `/applications/bundles/<package-id>/`, must fit in 512 bytes.
 
-The installer does not install services yet. It must write each file to
-`/system/services/` and replace the `@bundle/` references.
+The installer writes each file to
+`/system/services/<package-id>.<name>.json` and replaces the `@bundle/`
+references. A service runs as root, so the administrator must accept it with
+`package install --allow-services`. An installer without the feature
+`package-services` refuses the package, because it would not work.
 
 ## Migrate from format 2
 
