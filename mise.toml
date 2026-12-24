@@ -36,7 +36,7 @@ description = "Run all workspace tests"
 run = [
   "cargo test --workspace --all-features --locked",
   # A build without slh-dsa-sha2-128s, as on a device.
-  "cargo test --locked -p xila-package-manager --features firmware-update",
+  "cargo test --locked -p xila-package-manager --features firmware-update,fleet",
 ]
 
 [tasks."build"]

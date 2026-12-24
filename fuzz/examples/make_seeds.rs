@@ -8,12 +8,12 @@ use std::path::Path;
 use ed25519_dalek::{Signer, SigningKey};
 use xila_package_bundle::{FileHasher, encode_sha256, signing_message};
 use xila_package_manifest::{
-    Archive, ENTRY_DOMAIN, FORMAT_VERSION, INDEX_DOMAIN, INDEX_FORMAT_VERSION, INDEX_SCHEMA_URL,
-    Index, IndexFile, Manifest, NamedKey, PackageKey, REGISTRY_ENTRY_SCHEMA_URL,
-    REGISTRY_FORMAT_VERSION, ROOT_DOMAIN, ROOT_SCHEMA_URL, ROTATION_DOMAIN,
-    ROTATION_FORMAT_VERSION, RegistryEntry, Root, Rotation, SCHEMA_URL, TRUST_FORMAT_VERSION,
-    XilaVersion, encode_index, encode_public_key, encode_registry_entry, encode_root,
-    encode_rotation, signed_message,
+    Archive, ENTRY_DOMAIN, FLEET_LIST_DOMAIN, FLEET_LIST_FORMAT_VERSION, FORMAT_VERSION, FleetList,
+    FleetPackage, FleetRegistry, INDEX_DOMAIN, INDEX_FORMAT_VERSION, INDEX_SCHEMA_URL, Index,
+    IndexFile, Manifest, NamedKey, PackageKey, REGISTRY_ENTRY_SCHEMA_URL, REGISTRY_FORMAT_VERSION,
+    ROOT_DOMAIN, ROOT_SCHEMA_URL, ROTATION_DOMAIN, ROTATION_FORMAT_VERSION, RegistryEntry, Root,
+    Rotation, SCHEMA_URL, TRUST_FORMAT_VERSION, XilaVersion, encode_fleet_list, encode_index,
+    encode_public_key, encode_registry_entry, encode_root, encode_rotation, signed_message,
 };
 use xila_package_verification::{Sha256Verifier, SuitePublicKey};
 use xila_package_writer::{SourceFile, write_package};
@@ -49,26 +49,42 @@ fn sha256_hex(bytes: &[u8]) -> String {
     encode_sha256(&hasher.finalize().unwrap())
 }
 
+fn sign(key: &SigningKey, domain: &[u8], bytes: &[u8]) -> Vec<u8> {
+    let public_key = SuitePublicKey::from_ed25519(key.verifying_key().as_bytes());
+    let message = signed_message(domain, &public_key, bytes).unwrap();
+    [&[1][..], &key.sign(&message).to_bytes()].concat()
+}
+
+/// A fleet list, signed by the key of the `fleet_list` target.
+fn fleet_list_seed() -> (Vec<u8>, String) {
+    let document = encode_fleet_list(&FleetList {
+        format_version: FLEET_LIST_FORMAT_VERSION,
+        fleet: "example.xila.seeds".into(),
+        group: "north".into(),
+        key_generation: 1,
+        version: 12,
+        registries: vec![FleetRegistry {
+            url: "https://registry.example.com".into(),
+            packages: vec![FleetPackage {
+                name: "example.xila.seed".into(),
+                version: "0.1.0".into(),
+                archive_sha256: "a".repeat(64),
+            }],
+        }],
+        remove: vec!["example.xila.old".into()],
+    })
+    .unwrap();
+    let key = SigningKey::from_bytes(&[5_u8; 32]);
+    let mut file = sign(&key, FLEET_LIST_DOMAIN, document.as_bytes());
+    file.extend_from_slice(document.as_bytes());
+    (file, document)
+}
+
 /// A signed root, index, entry and rotation, with their signatures first.
 fn trust_chain_seed() -> Vec<u8> {
     let root_key = SigningKey::from_bytes(&[1_u8; 32]);
     let repository_key = SigningKey::from_bytes(&[2_u8; 32]);
     let package_key = SigningKey::from_bytes(&[3_u8; 32]);
-    let sign = |key: &SigningKey, domain: &[u8], bytes: &[u8]| {
-        [
-            &[1][..],
-            &key.sign(
-                &signed_message(
-                    domain,
-                    &SuitePublicKey::from_ed25519(key.verifying_key().as_bytes()),
-                    bytes,
-                )
-                .unwrap(),
-            )
-            .to_bytes(),
-        ]
-        .concat()
-    };
 
     let root = Root {
         schema: Some(ROOT_SCHEMA_URL.into()),
@@ -244,6 +260,10 @@ fn main() {
         "signed-chain",
         &trust_chain_seed(),
     );
+    let (file, document) = fleet_list_seed();
+    let directory = Path::new(&corpus_root).join("fleet_list");
+    write(&directory, "signed.list", &file);
+    write(&directory, "document.json", document.as_bytes());
     let mut fingerprint = String::new();
     for byte in signing.verifying_key().to_bytes() {
         fingerprint.push_str(&format!("{byte:02x}"));
