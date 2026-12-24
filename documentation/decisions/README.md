@@ -35,3 +35,4 @@ This folder holds the decision records of this repository. Each record is one Ma
 | 0029   | Publish each root version and save the root keys on the device | Accepted | 2026-12-22 |
 | 0030   | Prepare the crates for crates.io | Accepted | 2026-11-22 |
 | 0031   | Install an older version only on an explicit request | Accepted | 2026-12-23 |
+| 0032   | Apply the version rule to a bundle without an origin record | Accepted | 2026-12-24 |

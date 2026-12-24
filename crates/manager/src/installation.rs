@@ -42,10 +42,10 @@ use core::fmt;
 use crate::trust::{SignedRotation, parse_package_key, verify_key_continuity};
 
 use xila_package_manifest::{
-    self as manifest, MAX_MANIFEST_BYTES, Operation, Origin, PREVIOUS_PREFIX, REMOVING_PREFIX,
-    STAGING_PREFIX, SemanticVersion, TRANSACTION_FORMAT_VERSION, TRANSACTION_SCHEMA_URL,
-    Transaction, decode_origin, decode_transaction, encode_origin, encode_transaction,
-    is_temporary_entry, is_temporary_name,
+    self as manifest, IndexedManifest, MANIFEST_PATH, MAX_MANIFEST_BYTES, Operation, Origin,
+    PREVIOUS_PREFIX, REMOVING_PREFIX, STAGING_PREFIX, SemanticVersion, TRANSACTION_FORMAT_VERSION,
+    TRANSACTION_SCHEMA_URL, Transaction, decode_origin, decode_transaction, encode_origin,
+    encode_transaction, is_temporary_entry, is_temporary_name,
 };
 
 /// Suffix of the sibling written before a record replaces the current one.
@@ -129,6 +129,9 @@ pub enum Error<E> {
         installed: Option<String>,
         offered: Option<String>,
     },
+    /// The bundle has no origin record, and its manifest is missing or
+    /// invalid, so its version is unknown.
+    InstalledManifest,
     /// The offered key does not continue the installed package key.
     PackageKey(crate::trust::Error),
 }
@@ -157,6 +160,9 @@ impl<E: fmt::Debug> fmt::Display for Error<E> {
                 f.write_str("it is already installed; upgrade it instead")
             }
             Self::NotInstalled => f.write_str("it is not installed"),
+            Self::InstalledManifest => f.write_str(
+                "the installed manifest is missing or invalid; remove the package first",
+            ),
             Self::NotNewer { installed, offered } => write!(
                 f,
                 "version {offered} is not newer than the installed {installed}"
@@ -210,6 +216,15 @@ pub enum Mode {
     /// version of one package: the older version can lack security corrections,
     /// and can fail to read the user data, which stay.
     UpgradeOrDowngrade,
+}
+
+/// What is known of an installed package, for [`check_upgrade`].
+#[derive(Clone, Copy, Debug)]
+pub enum Installed<'a> {
+    /// Its origin record.
+    Recorded(&'a Origin),
+    /// A bundle without an origin record: the version in its manifest.
+    Unrecorded(&'a str),
 }
 
 /// What [`activate`] replaced.
@@ -294,28 +309,33 @@ pub async fn origin<S: Storage>(
     read_record(storage, &layout.origin(name), decode_origin).await
 }
 
-/// Whether `offered` may replace the installed package described by `installed`
-/// in `mode`, one of the upgrade modes.
+/// Whether `offered` may replace the `installed` package in `mode`, one of the
+/// upgrade modes.
+///
+/// A bundle without an origin record follows the same version rule. It pins no
+/// source and no key, so each repository and each key can replace it.
 pub fn check_upgrade<E>(
-    installed: Option<&Origin>,
+    installed: Installed<'_>,
     offered: &Origin,
     rotations: &[SignedRotation<'_>],
     mode: Mode,
 ) -> core::result::Result<(), Error<E>> {
     offered.validate()?;
-    let Some(installed) = installed else {
-        // A bundle seeded without an origin may take any verified version.
-        return Ok(());
+    let (origin, version) = match installed {
+        Installed::Recorded(origin) => {
+            origin.validate()?;
+            if origin.repository != offered.repository {
+                return Err(Error::OtherRepository {
+                    installed: origin.repository.clone(),
+                    offered: offered.repository.clone(),
+                });
+            }
+            (Some(origin), origin.version.as_str())
+        }
+        Installed::Unrecorded(version) => (None, version),
     };
-    installed.validate()?;
-    if installed.repository != offered.repository {
-        return Err(Error::OtherRepository {
-            installed: installed.repository.clone(),
-            offered: offered.repository.clone(),
-        });
-    }
     let accepted = match (
-        SemanticVersion::parse(&installed.version),
+        SemanticVersion::parse(version),
         SemanticVersion::parse(&offered.version),
     ) {
         (Some(installed), Some(offered)) => {
@@ -325,10 +345,13 @@ pub fn check_upgrade<E>(
     };
     if !accepted {
         return Err(Error::NotNewer {
-            installed: installed.version.clone(),
+            installed: version.into(),
             offered: offered.version.clone(),
         });
     }
+    let Some(installed) = origin else {
+        return Ok(());
+    };
     if installed.name != offered.name {
         return Err(Error::Record(manifest::Error::InvalidIdentifier));
     }
@@ -357,6 +380,20 @@ async fn pending<S: Storage>(storage: &mut S, layout: &Layout<'_>) -> Result<(),
         Ok(Some(_)) | Err(Error::Record(_)) => Err(Error::Pending),
         Err(error) => Err(error),
     }
+}
+
+/// The version in the manifest of the installed bundle at `bundle`.
+async fn manifest_version<S: Storage>(
+    storage: &mut S,
+    bundle: &str,
+) -> Result<Option<String>, S::Error> {
+    let bytes = storage
+        .read(&format!("{bundle}/{MANIFEST_PATH}"), MAX_MANIFEST_BYTES)
+        .await
+        .map_err(failed)?;
+    Ok(bytes
+        .and_then(|bytes| IndexedManifest::decode(bytes).ok())
+        .map(|manifest| manifest.version().into()))
 }
 
 async fn exists<S: Storage>(storage: &mut S, path: Option<&str>) -> Result<bool, S::Error> {
@@ -564,7 +601,17 @@ pub async fn activate<S: Storage>(
         }
         (_, false) => return Err(Error::NotInstalled),
         (_, true) => {
-            check_upgrade(previous_origin.as_ref(), &origin, rotations, mode)?;
+            let version;
+            let current = match &previous_origin {
+                Some(previous) => Installed::Recorded(previous),
+                None => {
+                    version = manifest_version(storage, &layout.bundle(&name))
+                        .await?
+                        .ok_or(Error::InstalledManifest)?;
+                    Installed::Unrecorded(&version)
+                }
+            };
+            check_upgrade(current, &origin, rotations, mode)?;
             let mut journal = transaction(Operation::Upgrade, &name);
             journal.previous = Some(format!("{PREVIOUS_PREFIX}{name}"));
             journal.previous_origin = previous_origin.clone();
@@ -678,7 +725,7 @@ mod tests {
         let offered = origin("dev.xila.other", "0.2.0");
         assert_eq!(
             check_upgrade::<core::convert::Infallible>(
-                Some(&installed),
+                Installed::Recorded(&installed),
                 &offered,
                 &[],
                 Mode::Upgrade
