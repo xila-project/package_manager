@@ -1,4 +1,4 @@
-//! Sign the files of a fleet source: the lists of the exact packages
+//! Sign and verify the files of a fleet source: the lists of the exact packages
 //! that each group of devices must run. All operations work offline.
 //!
 //! The formats and the checks of the device live in
@@ -6,9 +6,9 @@
 
 use crate::{
     Result, invalid,
-    key::read_signing_key,
+    key::{read_public_key, read_signing_key},
     manifest_error,
-    registry::{self, RegistryCopy, read_bounded},
+    registry::{self, RegistryCopy, RotationFile, read_bounded},
 };
 use getargs_derive::{GetArgs, Subcommand};
 use miniserde::{Deserialize, Serialize, json};
@@ -16,11 +16,13 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-use xila_package_manager::fleet::Fleet;
+use xila_package_manager::{fleet::Fleet, trust::SignedRotation};
 use xila_package_manifest::{
-    Error, FLEET_LIST_DOMAIN, FLEET_LIST_FORMAT_VERSION, FleetList, FleetPackage, FleetRegistry,
-    MAX_FLEET_LIST_BYTES, MAX_MANIFEST_BYTES, PackageKey, SemanticVersion, decode_repository,
-    encode_fleet_list, fleet_list_path,
+    Error, FLEET_FORMAT_VERSION, FLEET_KEY_ROTATION_DOMAIN, FLEET_LIST_DOMAIN,
+    FLEET_LIST_FORMAT_VERSION, FleetConfiguration, FleetList, FleetPackage, FleetRegistry,
+    MAX_FLEET_LIST_BYTES, MAX_MANIFEST_BYTES, PackageKey, SemanticVersion, Suite, SuitePublicKey,
+    decode_fleet_list, decode_repository, encode_fleet_configuration, encode_fleet_list,
+    fleet_list_path, fleet_rotation_path,
 };
 use xila_package_verification::MAX_SIGNATURE_BYTES;
 
@@ -57,6 +59,52 @@ pub enum Operation<'a> {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Verify the changes of the fleet key and all the lists of a site, as a
+    /// device would.
+    Verify {
+        /// Local directory of the fleet source.
+        site: &'a str,
+        /// Tagged public key that the devices accepted.
+        public_key: &'a str,
+    },
+    /// Create the record of a change of the fleet key and sign it with the
+    /// previous key. Publish it as `<site>/rotations/<generation>.json`.
+    /// Before a change to a hybrid key, make sure that the firmware of each
+    /// device has the Cargo feature `slh-dsa-sha2-128s`. Another device refuses
+    /// the change, and continues to trust the previous key.
+    Rotate {
+        /// Name of the fleet.
+        fleet: &'a str,
+        /// Generation of the new key. The first key has generation 1.
+        generation: u32,
+        /// Private seed or external signer file of the previous fleet key.
+        previous_seed: &'a str,
+        /// Tagged public key of the new fleet key.
+        new_public_key: &'a str,
+        /// New record JSON file. The signature goes next to it.
+        output: &'a str,
+    },
+    /// Write `fleet.json` and `fleet.list` for the storage image of a device.
+    /// Never overwrites.
+    Device {
+        /// Local directory of the fleet source.
+        site: &'a str,
+        /// Group of the device.
+        group: &'a str,
+        /// HTTPS address of the fleet source.
+        address: &'a str,
+        /// Tagged public key of the fleet key.
+        public_key: &'a str,
+        /// Directory of the new files (created if absent).
+        directory: &'a str,
+        /// Approve the services of the listed packages. They start at each
+        /// boot without a login.
+        #[arg(long)]
+        allow_services: bool,
+        /// Restart the device after a change of a package with services.
+        #[arg(long)]
+        restart: bool,
+    },
 }
 
 /// Run a fleet command.
@@ -83,6 +131,55 @@ pub fn execute(command: FleetCommand<'_>) -> Result<()> {
                 |lines| lines.iter().for_each(|line| println!("{line}")),
             )
         }
+        Operation::Verify { site, public_key } => {
+            for list in verify(Path::new(site), Path::new(public_key))? {
+                println!(
+                    "{} {}: version {}, {} packages, {} names to remove, key generation {}",
+                    list.fleet,
+                    list.group,
+                    list.version,
+                    list.packages().count(),
+                    list.remove.len(),
+                    list.key_generation
+                );
+            }
+            Ok(())
+        }
+        Operation::Rotate {
+            fleet,
+            generation,
+            previous_seed,
+            new_public_key,
+            output,
+        } => rotate(
+            fleet,
+            generation,
+            Path::new(previous_seed),
+            Path::new(new_public_key),
+            Path::new(output),
+        ),
+        Operation::Device {
+            site,
+            group,
+            address,
+            public_key,
+            directory,
+            allow_services,
+            restart,
+        } => device(
+            Path::new(site),
+            Path::new(public_key),
+            Path::new(directory),
+            |fleet, key| FleetConfiguration {
+                format_version: FLEET_FORMAT_VERSION,
+                address: address.trim_end_matches('/').into(),
+                fleet,
+                group: group.into(),
+                key,
+                allow_services,
+                restart,
+            },
+        ),
     }
 }
 
@@ -136,12 +233,59 @@ fn read_source(path: &Path) -> Result<Source> {
     Ok(source)
 }
 
-/// Verify the list file at `path` as a device with `key` does.
-fn read_list(path: &Path, name: &str, group: &str, key: &PackageKey) -> Result<FleetList> {
+/// Read the generations of the key of `fleet` from the rotation records of a site.
+/// The result starts at generation 1. It is empty without a record, because
+/// the site then does not name the key.
+fn read_keys(site: &Path, fleet: &str) -> Result<Vec<PackageKey>> {
+    let mut keys: Vec<PackageKey> = Vec::new();
+    for generation in (2..).take(registry::registry_files(site, "rotations")?.len()) {
+        let path = site.join(fleet_rotation_path(generation));
+        let file = RotationFile::read(&path).map_err(|error| failure(&path, &error.to_string()))?;
+        if keys.is_empty() {
+            keys.push(PackageKey {
+                generation: 1,
+                public_key: file.record.previous_key.clone(),
+            });
+        }
+        let next = Fleet {
+            name: fleet,
+            group: "",
+            key: keys.last().expect("first key"),
+        }
+        .next_key(file.signed())
+        .map_err(|error| failure(&path, &error.to_string()))?;
+        if keys.iter().any(|key| key.public_key == next.public_key) {
+            return Err(failure(&path, "a previous fleet key becomes the new key"));
+        }
+        keys.push(next);
+    }
+    Ok(keys)
+}
+
+/// The keys of a site. Without a rotation record, `public_key` is the first one.
+fn keys_or_first(site: &Path, fleet: &str, public_key: &SuitePublicKey) -> Result<Vec<PackageKey>> {
+    let mut keys = read_keys(site, fleet)?;
+    if keys.is_empty() {
+        keys.push(
+            PackageKey::new(1, public_key)
+                .map_err(|error| manifest_error("invalid suite of the fleet key", error))?,
+        );
+    }
+    Ok(keys)
+}
+
+/// Verify the list file at `path` with one of `keys`, the newest first.
+fn read_list(path: &Path, name: &str, group: &str, keys: &[PackageKey]) -> Result<FleetList> {
     let file = read_bounded(path, MAX_FILE_BYTES)?;
-    Fleet { name, group, key }
-        .verify_list(&file, None)
-        .map_err(|error| failure(path, &error.to_string()))
+    use xila_package_manager::trust::Error;
+    let mut result = Err(Error::InvalidSignature);
+    for key in keys.iter().rev() {
+        result = Fleet { name, group, key }.verify_list(&file, None);
+        if result != Err(Error::InvalidSignature) {
+            break;
+        }
+    }
+    result.map_err(|error| failure(path, &error.to_string()))
 }
 
 /// Sign the list of `source`. Give the lines that describe its difference from
@@ -156,15 +300,22 @@ fn sign(
 ) -> Result<()> {
     let source = read_source(source)?;
     let signer = read_signing_key(seed)?;
-    let key = &PackageKey::new(1, &signer.public_key())
-        .map_err(|error| manifest_error("invalid suite of the fleet key", error))?;
+    let keys = keys_or_first(site, &source.fleet, &signer.public_key())?;
+    let key = keys.last().expect("first key");
+    if key.public_key_bytes() != Ok(signer.public_key()) {
+        return Err(invalid(&format!(
+            "the seed is not the one of the fleet key of generation {}",
+            key.generation
+        ))
+        .into());
+    }
     let path = site.join(
         fleet_list_path(&source.group)
             .map_err(|error| manifest_error("invalid group name", error))?,
     );
     let previous = path
         .try_exists()?
-        .then(|| read_list(&path, &source.fleet, &source.group, key))
+        .then(|| read_list(&path, &source.fleet, &source.group, &keys))
         .transpose()?;
 
     let now = registry::now()?;
@@ -357,12 +508,135 @@ fn open_registry(directory: &Path, url: &str, now: u64) -> Result<RegistryCopy> 
     RegistryCopy::open(&path.with_extension(""), &repository, now)
 }
 
+/// Verify each list of `site` with the newest fleet key. `public_key` must be
+/// the first key or a key that a rotation record authorizes.
+fn verify(site: &Path, public_key: &Path) -> Result<Vec<FleetList>> {
+    Ok(verify_site(site, public_key)?.0)
+}
+
+/// [`verify`], with the newest fleet key.
+fn verify_site(site: &Path, public_key: &Path) -> Result<(Vec<FleetList>, PackageKey)> {
+    let public_key = read_public_key(public_key)?;
+    let directory = site.join(FLEET_LIST_FORMAT_VERSION.to_string());
+    let group = |path: PathBuf| {
+        let group = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".list"))
+            .filter(|_| fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()))
+            .ok_or_else(|| failure(&path, "expected a file with the name <group>.list"))?
+            .to_owned();
+        Ok((path, group))
+    };
+    let files = registry::sorted_entries(&directory)?
+        .into_iter()
+        .map(group)
+        .collect::<Result<Vec<_>>>()?;
+    let (first, _) = files
+        .first()
+        .ok_or_else(|| failure(&directory, "no list"))?;
+    // The signatures of all the records and lists then prove this name.
+    let fleet = claimed_fleet(first)?;
+    let keys = keys_or_first(site, &fleet, &public_key)?;
+    if !keys
+        .iter()
+        .any(|key| key.public_key_bytes() == Ok(public_key))
+    {
+        return Err(invalid("the rotation records do not name this public key").into());
+    }
+    let key = keys.last().expect("first key");
+    let lists = files
+        .iter()
+        .map(|(path, group)| read_list(path, &fleet, group, std::slice::from_ref(key)))
+        .collect::<Result<_>>()?;
+    Ok((lists, key.clone()))
+}
+
+/// Write the record of the change to `generation` of the key of `fleet`.
+fn rotate(
+    fleet: &str,
+    generation: u32,
+    previous_seed: &Path,
+    new_public_key: &Path,
+    output: &Path,
+) -> Result<()> {
+    let signer = read_signing_key(previous_seed)?;
+    let (text, signature) = registry::signed_rotation(
+        FLEET_KEY_ROTATION_DOMAIN,
+        fleet,
+        generation,
+        &signer,
+        new_public_key,
+    )?;
+    // Read the record as a device does. It refuses a change from a hybrid key
+    // to an Ed25519 key.
+    let previous =
+        PackageKey::new(generation.saturating_sub(1), &signer.public_key()).map_err(|error| {
+            manifest_error("invalid generation or suite of the previous key", error)
+        })?;
+    let record = SignedRotation {
+        bytes: text.as_bytes(),
+        signature: &signature,
+    };
+    Fleet {
+        name: fleet,
+        group: "",
+        key: &previous,
+    }
+    .next_key(record)
+    .map_err(|error| invalid(&format!("a device refuses this change: {error}")))?;
+    if let Some(directory) = output.parent() {
+        fs::create_dir_all(directory)?;
+    }
+    registry::write_signed(output, text.as_bytes(), &signature)
+}
+
+/// Verify `site`, then write the two files of a device of one group.
+/// `configuration` gets the fleet and its newest key.
+fn device(
+    site: &Path,
+    public_key: &Path,
+    directory: &Path,
+    configuration: impl FnOnce(String, PackageKey) -> FleetConfiguration,
+) -> Result<()> {
+    let (lists, key) = verify_site(site, public_key)?;
+    let configuration = configuration(lists[0].fleet.clone(), key);
+    let text = encode_fleet_configuration(&configuration)
+        .map_err(|_| invalid("invalid group or HTTPS address of the fleet source"))?;
+    let path = site.join(
+        fleet_list_path(&configuration.group)
+            .map_err(|error| manifest_error("invalid group name", error))?,
+    );
+    if !lists.iter().any(|list| list.group == configuration.group) {
+        return Err(failure(&path, "the site has no list of this group"));
+    }
+    let list = read_bounded(&path, MAX_FILE_BYTES)?;
+    fs::create_dir_all(directory)?;
+    let output = directory.join("fleet.json");
+    registry::write_new_file(&output, text.as_bytes())?;
+    if let Err(error) = registry::write_new_file(&directory.join("fleet.list"), &list) {
+        fs::remove_file(output)?;
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// The fleet name of a list file before its verification.
+fn claimed_fleet(path: &Path) -> Result<String> {
+    let file = read_bounded(path, MAX_FILE_BYTES)?;
+    file.first()
+        .and_then(|suite| Suite::from_byte(*suite).ok()?.signature_bytes().ok())
+        .and_then(|length| decode_fleet_list(file.get(length..)?).ok())
+        .map(|list| list.fleet)
+        .ok_or_else(|| failure(path, "invalid fleet list"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::key::{self, read_public_key};
+    use crate::key;
     use xila_package_manifest::{
-        Archive, REGISTRY_FORMAT_VERSION, RegistryEntry, Suite, SuitePolicy, XilaVersion,
+        Archive, REGISTRY_FORMAT_VERSION, RegistryEntry, SuitePolicy, XilaVersion,
         encode_registry_entry,
     };
 
@@ -507,11 +781,14 @@ mod tests {
             self.sign_with("fleet", source, &Options::default())
         }
 
-        /// The list of the site, as a device with the first key reads it.
+        /// The only list of the site.
         fn signed(&self) -> FleetList {
-            let key = read_public_key(&self.path("fleet.pub")).unwrap();
-            let key = PackageKey::new(1, &key).unwrap();
-            read_list(&self.list(), "com.example.greenhouses", "north", &key).unwrap()
+            let [list] = self.verify("fleet").unwrap().try_into().unwrap();
+            list
+        }
+
+        fn verify(&self, key: &str) -> Result<Vec<FleetList>> {
+            verify(&self.path("site"), &self.path(&format!("{key}.pub")))
         }
 
         fn list(&self) -> PathBuf {
@@ -848,5 +1125,201 @@ mod tests {
         // Without the version that names the two keys, the chain is not complete.
         fs::remove_file(owner.path("registries/main/roots/2.json")).unwrap();
         assert!(message(owner.sign(&text)).contains("2.json"));
+    }
+
+    #[test]
+    fn verify_refuses_a_changed_or_moved_list() {
+        let owner = Owner::new();
+        owner.sign(&source("north", "1.0.0", "")).unwrap();
+        owner.sign(&source("south", "1.1.0", "")).unwrap();
+        assert_eq!(owner.verify("fleet").unwrap().len(), 2);
+
+        owner.new_key("other");
+        assert!(message(owner.verify("other")).contains("not made by a trusted key"));
+        assert!(
+            message(owner.sign_with("other", &source("north", "1.1.0", ""), &Options::default()))
+                .contains("not made by a trusted key")
+        );
+
+        let north = fs::read(owner.list()).unwrap();
+        fs::copy(owner.path("site/1/south.list"), owner.list()).unwrap();
+        assert!(message(owner.verify("fleet")).contains("another fleet, group"));
+        let mut changed = north.clone();
+        *changed.last_mut().unwrap() ^= 1;
+        fs::write(owner.list(), changed).unwrap();
+        assert!(owner.verify("fleet").is_err());
+        fs::write(owner.list(), north).unwrap();
+        fs::write(owner.path("site/1/index.html"), "").unwrap();
+        assert!(message(owner.verify("fleet")).contains("<group>.list"));
+    }
+
+    /// Write the record of the change from the key `previous` to the key `next`.
+    fn change_key(owner: &Owner, generation: u32, previous: &str, next: &str) -> Result<()> {
+        rotate(
+            "com.example.greenhouses",
+            generation,
+            &owner.path(&format!("{previous}.seed")),
+            &owner.path(&format!("{next}.pub")),
+            &owner.path(&format!("prepared/{generation}.json")),
+        )
+    }
+
+    #[test]
+    fn a_prepared_record_moves_a_site_to_the_spare_key() {
+        let owner = Owner::new();
+        owner.new_key("spare");
+        change_key(&owner, 2, "fleet", "spare").unwrap();
+        let options = Options::default();
+        let north = source("north", "1.0.0", "");
+        owner.sign(&north).unwrap();
+        owner.sign(&source("south", "1.0.0", "")).unwrap();
+
+        // The spare key signs nothing before the record is published.
+        assert!(owner.sign_with("spare", &north, &options).is_err());
+        fs::rename(owner.path("prepared"), owner.path("site/rotations")).unwrap();
+        // The site is not complete before the spare key signs each list.
+        assert!(message(owner.verify("fleet")).contains("north.list"));
+        assert!(message(owner.sign(&north)).contains("generation 2"));
+        // The content does not change, but the generation of the key does.
+        owner.sign_with("spare", &north, &options).unwrap();
+        assert!(message(owner.verify("fleet")).contains("south.list"));
+        owner
+            .sign_with("spare", &source("south", "1.1.0", ""), &options)
+            .unwrap();
+        for key in ["fleet", "spare"] {
+            let lists = owner.verify(key).unwrap();
+            assert!(
+                lists
+                    .iter()
+                    .all(|list| list.version == 2 && list.key_generation == 2)
+            );
+        }
+        owner.new_key("other");
+        assert!(message(owner.verify("other")).contains("do not name this public key"));
+
+        // A device that has the first key follows the published files.
+        let first =
+            PackageKey::new(1, &read_public_key(&owner.path("fleet.pub")).unwrap()).unwrap();
+        let fleet = |key| Fleet {
+            name: "com.example.greenhouses",
+            group: "north",
+            key,
+        };
+        let list = fs::read(owner.list()).unwrap();
+        assert!(fleet(&first).verify_list(&list, None).is_err());
+        let record = RotationFile::read(&owner.path("site/rotations/2.json")).unwrap();
+        let second = fleet(&first).next_key(record.signed()).unwrap();
+        assert!(fleet(&second).verify_list(&list, None).is_ok());
+    }
+
+    #[test]
+    fn a_fleet_key_changes_to_the_hybrid_suite_but_not_back() {
+        let owner = Owner::new();
+        let text = |name: &str| owner.path(name).to_str().unwrap().to_owned();
+        let (hybrid_seed, hybrid) = (text("hybrid.seed"), text("hybrid.pub"));
+        key::generate(
+            hybrid_seed.as_ref(),
+            hybrid.as_ref(),
+            Suite::Ed25519SlhDsaSha2_128s,
+        )
+        .unwrap();
+        let (seed, public) = (text("fleet.seed"), text("fleet.pub"));
+        let rotate = |generation, seed: &str, public: &str| {
+            let output = text(&format!("site/rotations/{generation}.json"));
+            let fleet = "com.example.greenhouses";
+            crate::run(["fleet", "rotate", fleet, generation, seed, public, &output].into_iter())
+        };
+        rotate("2", &seed, &hybrid).unwrap();
+        assert!(message(rotate("3", &hybrid_seed, &public)).contains("a device refuses"));
+        assert!(!owner.path("site/rotations/3.json").exists());
+
+        let north = source("north", "1.0.0", "");
+        owner
+            .sign_with("hybrid", &north, &Options::default())
+            .unwrap();
+        let file = fs::read(owner.list()).unwrap();
+        assert_eq!(file[0], Suite::Ed25519SlhDsaSha2_128s as u8);
+        let site = text("site");
+        for key in [&public, &hybrid] {
+            crate::run(["fleet", "verify", &site, key].into_iter()).unwrap();
+        }
+    }
+
+    #[test]
+    fn refuses_a_site_with_an_incorrect_key_history() {
+        let owner = Owner::new();
+        owner.new_key("spare");
+        let options = Options::default();
+        for generation in [0, 1, 34] {
+            assert!(change_key(&owner, generation, "fleet", "spare").is_err());
+        }
+        assert!(!owner.path("prepared").exists());
+        change_key(&owner, 2, "fleet", "spare").unwrap();
+        change_key(&owner, 3, "spare", "fleet").unwrap();
+        fs::rename(owner.path("prepared"), owner.path("site-records")).unwrap();
+        fs::create_dir_all(owner.path("site")).unwrap();
+        fs::rename(owner.path("site-records"), owner.path("site/rotations")).unwrap();
+        let north = source("north", "1.0.0", "");
+        assert!(message(owner.sign(&north)).contains("a previous fleet key"));
+        // Without generation 2, a device with the first key stops there.
+        for suffix in ["", ".sig"] {
+            fs::remove_file(owner.path(&format!("site/rotations/2.json{suffix}"))).unwrap();
+        }
+        assert!(message(owner.sign(&north)).contains("2.json"));
+        // A record of a package key with the same name.
+        fs::remove_dir_all(owner.path("site/rotations")).unwrap();
+        fs::create_dir_all(owner.path("site/rotations")).unwrap();
+        registry::rotate(
+            "com.example.greenhouses",
+            2,
+            &owner.path("fleet.seed"),
+            &owner.path("spare.pub"),
+            &owner.path("site/rotations/2.json"),
+        )
+        .unwrap();
+        assert!(
+            message(owner.sign_with("spare", &north, &options))
+                .contains("not made by a trusted key")
+        );
+    }
+
+    #[test]
+    fn writes_the_files_of_a_device() {
+        let owner = Owner::new();
+        owner.sign(&source("north", "1.0.0", "")).unwrap();
+        let text = |name: &str| owner.path(name).to_str().unwrap().to_owned();
+        let (site, key, image) = (text("site"), text("fleet.pub"), text("image"));
+        let device = |group: &str, address: &str| {
+            let arguments = [
+                "fleet",
+                "device",
+                &site,
+                group,
+                address,
+                &key,
+                &image,
+                "--allow-services",
+            ];
+            crate::run(arguments.into_iter())
+        };
+        assert!(device("south", "https://fleet.example.com").is_err());
+        assert!(device("north", "http://fleet.example.com").is_err());
+        assert!(!owner.path("image").exists());
+        device("north", "https://fleet.example.com/").unwrap();
+        let configuration = xila_package_manifest::decode_fleet_configuration(
+            &fs::read(owner.path("image/fleet.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(configuration.address, "https://fleet.example.com");
+        assert!(configuration.allow_services && !configuration.restart);
+        // The device has a floor before its first connection.
+        let fleet = Fleet {
+            name: &configuration.fleet,
+            group: &configuration.group,
+            key: &configuration.key,
+        };
+        let saved = fs::read(owner.path("image/fleet.list")).unwrap();
+        assert!(fleet.floor(saved).is_ok());
+        assert!(device("north", "https://fleet.example.com").is_err());
     }
 }

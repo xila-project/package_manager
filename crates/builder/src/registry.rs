@@ -182,14 +182,14 @@ fn failure(path: &Path, message: &str) -> Box<dyn std::error::Error> {
     invalid(&format!("{}: {message}", path.display())).into()
 }
 
-struct RotationFile {
-    record: Rotation,
+pub(crate) struct RotationFile {
+    pub(crate) record: Rotation,
     bytes: Vec<u8>,
     signature: Vec<u8>,
 }
 
 impl RotationFile {
-    fn read(path: &Path) -> Result<Self> {
+    pub(crate) fn read(path: &Path) -> Result<Self> {
         let bytes = read_bounded(path, MAX_ROTATION_BYTES)?;
         Self::from_bytes(path, bytes)
     }
@@ -214,7 +214,7 @@ impl RotationFile {
         if encode_rotation(&record).as_deref() != Ok(core::str::from_utf8(&bytes)?) {
             return Err(failure(
                 path,
-                "rotation is not canonical; regenerate it with `xila-package registry rotate`",
+                "rotation is not canonical; regenerate it with the `rotate` command",
             ));
         }
         Ok(Self {
@@ -224,7 +224,7 @@ impl RotationFile {
         })
     }
 
-    fn signed(&self) -> trust::SignedRotation<'_> {
+    pub(crate) fn signed(&self) -> trust::SignedRotation<'_> {
         trust::SignedRotation {
             bytes: &self.bytes,
             signature: &self.signature,
@@ -340,7 +340,7 @@ fn is_signed(directory: &str) -> bool {
     directory == "rotations" || directory == ROOTS_DIRECTORY
 }
 
-fn registry_files(root: &Path, directory: &str) -> Result<Vec<PathBuf>> {
+pub(crate) fn registry_files(root: &Path, directory: &str) -> Result<Vec<PathBuf>> {
     let signed = is_signed(directory);
     let directory = root.join(directory);
     match fs::symlink_metadata(&directory) {
@@ -722,7 +722,25 @@ pub fn rotate(
     new_public_key: &Path,
     output: &Path,
 ) -> Result<()> {
-    let previous = crate::key::read_signing_key(previous_seed)?;
+    let (text, signature) = signed_rotation(
+        ROTATION_DOMAIN,
+        name,
+        generation,
+        &crate::key::read_signing_key(previous_seed)?,
+        new_public_key,
+    )?;
+    write_signed(output, text.as_bytes(), &signature)
+}
+
+/// A rotation record of the kind that `domain` names, and its signature by the
+/// previous key.
+pub(crate) fn signed_rotation(
+    domain: &[u8],
+    name: &str,
+    generation: u32,
+    previous: &crate::key::SigningKey,
+    new_public_key: &Path,
+) -> Result<(String, Vec<u8>)> {
     let raw_key = read_public_key(new_public_key)?;
     let rotation = Rotation {
         schema: Some(ROTATION_SCHEMA_URL.into()),
@@ -734,9 +752,14 @@ pub fn rotate(
     };
     let text =
         encode_rotation(&rotation).map_err(|error| manifest_error("invalid rotation", error))?;
-    let signature = previous.sign_document(ROTATION_DOMAIN, text.as_bytes())?;
-    write_new_file(output, text.as_bytes())?;
-    if let Err(error) = write_new_file(&signature_path(output), &signature) {
+    let signature = previous.sign_document(domain, text.as_bytes())?;
+    Ok((text, signature))
+}
+
+/// Write a document and its detached signature. Refuse existing files.
+pub(crate) fn write_signed(output: &Path, bytes: &[u8], signature: &[u8]) -> Result<()> {
+    write_new_file(output, bytes)?;
+    if let Err(error) = write_new_file(&signature_path(output), signature) {
         fs::remove_file(output)?;
         return Err(error);
     }

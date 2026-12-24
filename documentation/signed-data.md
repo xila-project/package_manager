@@ -87,8 +87,9 @@ for that role, and a policy can only be tightened, never relaxed.
 An external signer file names a program that signs, so the private key can stay
 in a key server. It replaces the seed file in each command: `build`, `bundle
 build`, `manifest sign`, `registry sign`, `registry root`, `registry rotate`,
-`fleet sign`, `firmware sign`, `anchors sign` and `key public`. Decision record
-[0036](decisions/0036-sign-with-an-external-program.md) gives the reasons.
+`fleet sign`, `fleet rotate`, `firmware sign`, `anchors sign` and `key public`.
+Decision record [0036](decisions/0036-sign-with-an-external-program.md) gives the
+reasons.
 
 ```json
 {

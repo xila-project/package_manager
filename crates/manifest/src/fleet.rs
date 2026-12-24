@@ -8,7 +8,7 @@ use alloc::{format, string::String, vec::Vec};
 use miniserde::{Deserialize, Serialize};
 
 use crate::{
-    Error, MAX_KEY_GENERATION, decode_versioned, registry::valid_key_identifier,
+    Error, MAX_KEY_GENERATION, PackageKey, decode_versioned, registry::valid_key_identifier,
     repository::valid_registry_url, require_canonical, trust::valid_digest, valid_identifier,
     valid_version,
 };
@@ -104,6 +104,55 @@ impl FleetList {
         }
         Ok(())
     }
+}
+
+/// Format version of the fleet file of a device.
+pub const FLEET_FORMAT_VERSION: u32 = 1;
+
+/// `fleet.json` of a device: the fleet that root accepted. Only root can write
+/// it, so it has no signature. It contains no credential.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FleetConfiguration {
+    pub format_version: u32,
+    /// HTTPS address of the fleet source, without a slash at the end.
+    pub address: String,
+    pub fleet: String,
+    pub group: String,
+    /// The fleet key and its generation. It is the only key that can sign the
+    /// lists and the change to the next key.
+    pub key: PackageKey,
+    /// Whether root approved the services of the listed packages. They start at
+    /// each boot without a login.
+    pub allow_services: bool,
+    /// Whether the device restarts after a change of a package with services.
+    pub restart: bool,
+}
+
+impl FleetConfiguration {
+    pub fn validate(&self) -> Result<(), Error> {
+        if self.format_version != FLEET_FORMAT_VERSION {
+            return Err(Error::UnsupportedVersion);
+        }
+        self.key.validate()?;
+        if !valid_registry_url(&self.address)
+            || !valid_identifier(&self.fleet)
+            || !valid_key_identifier(&self.group)
+        {
+            return Err(Error::InvalidFleetConfiguration);
+        }
+        Ok(())
+    }
+}
+
+pub fn decode_fleet_configuration(bytes: &[u8]) -> Result<FleetConfiguration, Error> {
+    let configuration: FleetConfiguration = decode_versioned(bytes, FLEET_FORMAT_VERSION)?;
+    configuration.validate()?;
+    Ok(configuration)
+}
+
+pub fn encode_fleet_configuration(configuration: &FleetConfiguration) -> Result<String, Error> {
+    configuration.validate()?;
+    Ok(miniserde::json::to_string(configuration))
 }
 
 /// Path of the list of `group` below the address of the fleet source.
@@ -319,6 +368,44 @@ mod tests {
         assert!(decode_fleet_list(text.as_bytes()).is_ok());
         let larger = text.replace("https://", "https://a");
         assert_eq!(decode_fleet_list(larger.as_bytes()), Err(Error::TooLarge));
+    }
+
+    #[test]
+    fn a_configuration_round_trips_and_validates() {
+        let key = |generation| PackageKey {
+            generation,
+            public_key: crate::encode_public_key(&crate::SuitePublicKey::from_ed25519(&[7; 32])),
+        };
+        let configuration = FleetConfiguration {
+            format_version: FLEET_FORMAT_VERSION,
+            address: "https://fleet.example.com".into(),
+            fleet: "com.example.greenhouses".into(),
+            group: "north".into(),
+            key: key(1),
+            allow_services: false,
+            restart: true,
+        };
+        let text = encode_fleet_configuration(&configuration).unwrap();
+        assert_eq!(
+            decode_fleet_configuration(text.as_bytes()).as_ref(),
+            Ok(&configuration)
+        );
+        for change in [
+            |c: &mut FleetConfiguration| c.address = "http://fleet.example.com".into(),
+            |c: &mut FleetConfiguration| c.address.push('/'),
+            |c: &mut FleetConfiguration| c.fleet = "greenhouses".into(),
+            |c: &mut FleetConfiguration| c.group = "../north".into(),
+        ] {
+            let mut value = configuration.clone();
+            change(&mut value);
+            assert_eq!(value.validate(), Err(Error::InvalidFleetConfiguration));
+        }
+        let mut value = configuration.clone();
+        value.key = key(0);
+        assert_eq!(value.validate(), Err(Error::InvalidPackageKey));
+        value = configuration;
+        value.format_version = 2;
+        assert_eq!(value.validate(), Err(Error::UnsupportedVersion));
     }
 
     #[test]
