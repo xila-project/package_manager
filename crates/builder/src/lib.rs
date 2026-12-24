@@ -12,6 +12,8 @@ mod bundle;
 mod catalog;
 #[cfg(feature = "firmware-update")]
 pub mod firmware;
+#[cfg(feature = "fleet")]
+pub mod fleet;
 #[cfg(test)]
 mod golden;
 mod key;
@@ -348,6 +350,9 @@ pub enum Command<'a> {
     /// Create, sign, verify and inspect signed firmware update files.
     #[cfg(feature = "firmware-update")]
     Firmware(firmware::FirmwareCommand<'a>),
+    /// Sign the package lists of a fleet of devices.
+    #[cfg(feature = "fleet")]
+    Fleet(fleet::FleetCommand<'a>),
     /// Generate or check registry entries for released, signed archives.
     Registry(RegistryCommand<'a>),
     /// Build, check or inspect the presentation document (README and desk
@@ -986,6 +991,8 @@ pub fn execute(command_line: CommandLine<'_>) -> Result<()> {
         Command::Anchors(command) => anchors::execute(command),
         #[cfg(feature = "firmware-update")]
         Command::Firmware(command) => firmware::execute(command),
+        #[cfg(feature = "fleet")]
+        Command::Fleet(command) => fleet::execute(command),
         Command::Registry(RegistryCommand { command }) => match command {
             RegistryOperation::Entry {
                 archive,

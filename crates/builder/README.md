@@ -561,6 +561,47 @@ file system image directory that `XILA_TRUST_ANCHORS_DIRECTORY` names.
 Publishing the signed set as a registry package is not available yet
 ([issue 158](https://github.com/xila-project/package_manager/issues/158)).
 
+### 8. Sign the lists of a fleet
+
+The `fleet` command set writes the signed lists of the exact packages that each
+group of devices must run ([decision
+0033](../../documentation/decisions/0033-pin-exact-packages-in-fleet-lists.md)).
+It needs the Cargo feature `fleet` (on by default). All operations work offline.
+
+Write the source of the list of one group. An unknown field is refused.
+
+```json
+{
+  "fleet": "com.example.greenhouses",
+  "group": "north",
+  "registries": [
+    {
+      "url": "https://registry.example.com",
+      "packages": [{ "name": "com.example.gateway", "version": "1.4.0" }]
+    }
+  ],
+  "remove": ["com.example.old"]
+}
+```
+
+The directory of the option `--registries` has, for each registry, the
+repository file `<name>.json` of the devices (see `registry repository`) and a
+copy of the signed site in `<name>/`. The copy needs the root, the index and the
+entries of the list, with their signatures.
+
+```sh
+# Write ./site/1/north.list. Add --dry-run to see only the difference.
+xila-package fleet sign ./north.json ./fleet.seed ./site --registries ./registries
+```
+
+`fleet sign` verifies each registry from its root key and refuses an expired
+index. It takes the SHA-256 of each archive from the registry entry. It refuses a
+version that the registry does not list, and a lower version than in the previous
+list unless you give `--allow-older`. It verifies the previous list of the site
+and gives the new list the next version. Without a change, it writes nothing.
+An [external signer file](../../documentation/signed-data.md#external-signer) can
+replace the seed file.
+
 ## Compatibility and scope
 
 The legacy `xila-package manifest generate/update` and

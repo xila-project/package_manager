@@ -138,7 +138,7 @@ pub fn check_owner(entry: &Path, claim: &Path) -> Result<()> {
     Ok(())
 }
 
-fn sorted_entries(directory: &Path) -> Result<Vec<PathBuf>> {
+pub(crate) fn sorted_entries(directory: &Path) -> Result<Vec<PathBuf>> {
     let mut paths = fs::read_dir(directory)?
         .map(|entry| entry.map(|entry| entry.path()))
         .collect::<std::io::Result<Vec<_>>>()?;
@@ -789,7 +789,7 @@ pub(crate) fn write_new_file(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn now() -> Result<u64> {
+pub(crate) fn now() -> Result<u64> {
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| invalid("system clock is before 1970"))?
@@ -1320,6 +1320,98 @@ pub fn repository(
     write_new_file(&output, text.as_bytes())?;
     println!("{}", output.display());
     Ok(())
+}
+
+/// A copy of a signed registry, verified from the root key of a repository file
+/// as a device does. Only the files that the caller reads must be in the copy.
+#[cfg(feature = "fleet")]
+pub(crate) struct RegistryCopy {
+    site: PathBuf,
+    trusted: TrustedRoot,
+    index: Index,
+}
+
+#[cfg(feature = "fleet")]
+impl RegistryCopy {
+    /// Authenticate the root and the index of `site`. An index that expired at
+    /// the Unix time `now` is refused.
+    pub(crate) fn open(site: &Path, repository: &Repository, now: u64) -> Result<Self> {
+        let trusted = Self::root(site, repository)?;
+        let path = site.join(INDEX_PATH);
+        let index = trusted
+            .verify_index(
+                &read_bounded(&path, xila_package_manifest::MAX_INDEX_BYTES)?,
+                &read_bounded(&signature_path(&path), trusted.repository_signature_limit())?,
+                repository.index_version,
+                Some(now),
+            )
+            .map_err(|error| failure(&path, &error.to_string()))?;
+        Ok(Self {
+            site: site.into(),
+            trusted,
+            index,
+        })
+    }
+
+    /// When the pinned key did not sign the current root, follow the published
+    /// versions from the one that the repository file names.
+    fn root(site: &Path, repository: &Repository) -> Result<TrustedRoot> {
+        let pinned = [repository
+            .root_key_bytes()
+            .map_err(|error| manifest_error("invalid root key", error))?];
+        let bootstrap = |root: &RootFile| {
+            TrustedRoot::bootstrap(
+                &root.bytes,
+                &root.signature,
+                &pinned,
+                repository.root_version,
+                PolicyFloor::default(),
+            )
+        };
+        let path = site.join(ROOT_PATH);
+        let current = RootFile::read(&path)?;
+        let mut result = bootstrap(&current);
+        if matches!(result, Err(trust::Error::InvalidSignature)) && repository.root_version > 0 {
+            let read = |version| RootFile::read(&site.join(root_version_path(version)));
+            result = bootstrap(&read(repository.root_version)?);
+            for version in repository.root_version + 1..=current.version {
+                // The last version is the current root itself.
+                let next = if version == current.version {
+                    RootFile::read(&path)?
+                } else {
+                    read(version)?
+                };
+                result = result.and_then(|root| root.update(&next.bytes, &next.signature));
+            }
+        }
+        result.map_err(|error| failure(&path, &error.to_string()))
+    }
+
+    /// The verified entry of `name` at `version`.
+    pub(crate) fn entry(&self, name: &str, version: &str) -> Result<RegistryEntry> {
+        let relative = trust::entry_path(name, version);
+        let path = self.site.join(&relative);
+        // Read only a path of the signed index.
+        if self.index.file(&relative).is_none() {
+            return Err(failure(
+                &self.site,
+                // The names can come from a file of another person.
+                &format!("the registry does not list {name:?} {version:?}"),
+            ));
+        }
+        let bytes = read_bounded(&path, MAX_MANIFEST_BYTES)?;
+        let signature = read_bounded(
+            &signature_path(&path),
+            self.trusted.repository_signature_limit(),
+        )?;
+        let entry = trust::check_listed(&self.index, &relative, &bytes)
+            .and_then(|()| self.trusted.verify_entry(&bytes, &signature))
+            .map_err(|error| failure(&path, &error.to_string()))?;
+        if entry.name != name || entry.version != version {
+            return Err(failure(&path, "entry of another package or version"));
+        }
+        Ok(entry)
+    }
 }
 
 /// Verify a signed registry from the pinned root, including each entry and
