@@ -16,7 +16,7 @@ const MAGIC: &[u8] = b"\x7fELF";
 const POSITION_INDEPENDENT: usize = 3;
 const PROGRAM_HEADER_NOTE: usize = 4;
 /// The limit of the loader in Core (`MAX_PROGRAM_HEADERS`).
-const MAXIMUM_PROGRAM_HEADERS: usize = 16;
+const MAXIMUM_PROGRAM_HEADERS: usize = 32;
 const TRUNCATED: &str = "the ELF file is truncated or damaged";
 
 const ARM: usize = 40;
@@ -336,6 +336,26 @@ mod tests {
         }
     }
 
+    /// A RISC-V program with a table of `count` program headers at the end of
+    /// the file: the note header, then unused headers.
+    fn program_with_headers(count: u16) -> Vec<u8> {
+        let mut bytes = program(false, RISCV, 1);
+        let table = bytes.len();
+        bytes.extend_from_within(52..52 + 32);
+        bytes.resize(table + usize::from(count) * 32, 0);
+        bytes[28..32].copy_from_slice(&(table as u32).to_le_bytes());
+        bytes[44..46].copy_from_slice(&count.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn accepts_the_program_header_limit_of_the_loader() {
+        assert_eq!(
+            check(&program_with_headers(32), RISCV_TARGET, VERSION),
+            Ok(())
+        );
+    }
+
     #[test]
     fn names_the_difference() {
         let riscv = program(false, RISCV, 1);
@@ -344,8 +364,6 @@ mod tests {
         let mut big = riscv.clone();
         big[5] = 2;
         big[18..20].reverse();
-        let mut headers = riscv.clone();
-        headers[44] = 17;
         let version = note(b"XILA\0\0\0\0", 1, 1);
         for (bytes, target, expected) in [
             (
@@ -374,7 +392,11 @@ mod tests {
             ),
             (riscv.clone(), "armebv7r-none-eabihf", "has no ELF format"),
             (executable, RISCV_TARGET, "the ELF file type is 2"),
-            (headers, RISCV_TARGET, "has 17 program headers"),
+            (
+                program_with_headers(33),
+                RISCV_TARGET,
+                "has 33 program headers",
+            ),
             (
                 riscv,
                 "riscv32imafc-unknown-none-elf",

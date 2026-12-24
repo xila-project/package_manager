@@ -155,7 +155,7 @@ the target and the format that was found. The checks are:
 - the class (32 or 64 bits), the byte order and the machine agree with the target;
 - the file type is `ET_DYN`, a position-independent program or a library;
 - on Arm and RISC-V, the floating-point calling convention agrees with the target;
-- the file has at most 16 program headers, the limit of the loader;
+- the file has at most 32 program headers, the limit of the loader;
 - the Xila version note of the SDK is present, and each Xila version that accepts
   the manifest can run the program.
 
