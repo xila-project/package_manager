@@ -145,6 +145,28 @@ and substitutes `{target}` in the artifact and CMake toolchain paths. The C
 build also receives the triple in the `XILA_PACKAGE_TARGET` environment variable.
 Configure the C build to produce an executable for that target.
 
+### Checks of native programs
+
+For a native target, the builder checks each file in `executables/` that does
+not end in `.wasm`. It also checks each other ELF file of a package, such as a
+library. It does not check the files in `resources/`. An error names the file,
+the target and the format that was found. The checks are:
+
+- the class (32 or 64 bits), the byte order and the machine agree with the target;
+- the file type is `ET_DYN`, a position-independent program or a library;
+- on Arm and RISC-V, the floating-point calling convention agrees with the target;
+- the file has at most 16 program headers, the limit of the loader;
+- the Xila version note of the SDK is present, and each Xila version that accepts
+  the manifest can run the program.
+
+The builder refuses a native program for an architecture that it does not know.
+It knows x86-64, AArch64, little-endian Arm, RISC-V and Xtensa. The
+loader has more rules, and the builder does not check them. For example, the
+loader refuses a program that needs a dynamic loader (`PT_INTERP`), relocations
+that it does not support, another version of the Arm EABI, and instruction set
+extensions that the device does not have. The builder also does not compare the
+RISC-V flag for RV32E.
+
 ### Package contents
 
 The builder copies the executable into `executables/` using the artifact's
