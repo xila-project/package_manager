@@ -24,10 +24,16 @@ repository and no key. Each repository and each publisher key can replace it
 with a newer version. That upgrade writes the record, so the next upgrade has
 key continuity.
 
+This record replaces the rule in the Decision of Platforms issue 625, which
+accepts such a bundle only for a package that no repository holds. Released
+images have records since Platforms pull request 631. The rule concerns only
+locally built bundles and older images.
+
 ## Impact on the design priorities
 
 - RAM: no static data. An upgrade of a bundle without a record reads and indexes
-  its manifest, at most 64 KiB.
+  its manifest. The file has at most 64 KiB. The heap use is higher while the
+  buffer grows.
 - Flash memory: 696 bytes more on thumbv7em, in a program that already links
   the indexed manifest decoder. riscv32imc is not measured.
 - CPU time: one manifest decode, only without a record.
@@ -50,6 +56,7 @@ a local bundle to install the same version again.
 
 ## References
 
+- [Seed an origin record for each application of the storage image](https://github.com/xila-project/platforms/issues/625)
 - [A bundle without an origin record accepts an older version](https://github.com/xila-project/package_manager/issues/201)
 - [Workspace record 0014. Package trust chain revision](https://github.com/xila-project/workspace/blob/main/documentation/decisions/0014-package-trust-chain-revision.md)
 - [0031. Install an older version only on an explicit request](0031-explicit-downgrade-of-one-package.md)
