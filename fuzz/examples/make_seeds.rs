@@ -8,12 +8,13 @@ use std::path::Path;
 use ed25519_dalek::{Signer, SigningKey};
 use xila_package_bundle::{FileHasher, encode_sha256, signing_message};
 use xila_package_manifest::{
-    Archive, ENTRY_DOMAIN, FLEET_LIST_DOMAIN, FLEET_LIST_FORMAT_VERSION, FORMAT_VERSION, FleetList,
-    FleetPackage, FleetRegistry, INDEX_DOMAIN, INDEX_FORMAT_VERSION, INDEX_SCHEMA_URL, Index,
-    IndexFile, Manifest, NamedKey, PackageKey, REGISTRY_ENTRY_SCHEMA_URL, REGISTRY_FORMAT_VERSION,
-    ROOT_DOMAIN, ROOT_SCHEMA_URL, ROTATION_DOMAIN, ROTATION_FORMAT_VERSION, RegistryEntry, Root,
-    Rotation, SCHEMA_URL, TRUST_FORMAT_VERSION, XilaVersion, encode_fleet_list, encode_index,
-    encode_public_key, encode_registry_entry, encode_root, encode_rotation, signed_message,
+    Archive, ENTRY_DOMAIN, FLEET_KEY_ROTATION_DOMAIN, FLEET_LIST_DOMAIN, FLEET_LIST_FORMAT_VERSION,
+    FORMAT_VERSION, FleetList, FleetPackage, FleetRegistry, INDEX_DOMAIN, INDEX_FORMAT_VERSION,
+    INDEX_SCHEMA_URL, Index, IndexFile, Manifest, NamedKey, PackageKey, REGISTRY_ENTRY_SCHEMA_URL,
+    REGISTRY_FORMAT_VERSION, ROOT_DOMAIN, ROOT_SCHEMA_URL, ROTATION_DOMAIN,
+    ROTATION_FORMAT_VERSION, RegistryEntry, Root, Rotation, SCHEMA_URL, TRUST_FORMAT_VERSION,
+    XilaVersion, encode_fleet_list, encode_index, encode_public_key, encode_registry_entry,
+    encode_root, encode_rotation, signed_message,
 };
 use xila_package_verification::{Sha256Verifier, SuitePublicKey};
 use xila_package_writer::{SourceFile, write_package};
@@ -53,6 +54,28 @@ fn sign(key: &SigningKey, domain: &[u8], bytes: &[u8]) -> Vec<u8> {
     let public_key = SuitePublicKey::from_ed25519(key.verifying_key().as_bytes());
     let message = signed_message(domain, &public_key, bytes).unwrap();
     [&[1][..], &key.sign(&message).to_bytes()].concat()
+}
+
+/// A change of the key of the `fleet_list` target, with its signature first.
+fn fleet_rotation_seed() -> Vec<u8> {
+    let key = SigningKey::from_bytes(&[5_u8; 32]);
+    let encoded = |key: &SigningKey| {
+        encode_public_key(&SuitePublicKey::from_ed25519(
+            key.verifying_key().as_bytes(),
+        ))
+    };
+    let record = encode_rotation(&Rotation {
+        schema: None,
+        format_version: ROTATION_FORMAT_VERSION,
+        name: "example.xila.seeds".into(),
+        generation: 2,
+        previous_key: encoded(&key),
+        new_key: encoded(&SigningKey::from_bytes(&[6_u8; 32])),
+    })
+    .unwrap();
+    let mut seed = sign(&key, FLEET_KEY_ROTATION_DOMAIN, record.as_bytes());
+    seed.extend_from_slice(record.as_bytes());
+    seed
 }
 
 /// A fleet list, signed by the key of the `fleet_list` target.
@@ -264,6 +287,7 @@ fn main() {
     let directory = Path::new(&corpus_root).join("fleet_list");
     write(&directory, "signed.list", &file);
     write(&directory, "document.json", document.as_bytes());
+    write(&directory, "rotation", &fleet_rotation_seed());
     let mut fingerprint = String::new();
     for byte in signing.verifying_key().to_bytes() {
         fingerprint.push_str(&format!("{byte:02x}"));

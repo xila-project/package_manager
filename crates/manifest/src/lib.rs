@@ -27,8 +27,9 @@ pub use developer::{
 };
 #[cfg(feature = "fleet")]
 pub use fleet::{
-    FLEET_LIST_DOMAIN, FLEET_LIST_FORMAT_VERSION, FleetList, FleetPackage, FleetRegistry,
-    MAX_FLEET_LIST_BYTES, decode_fleet_list, encode_fleet_list, fleet_list_path,
+    FLEET_KEY_ROTATION_DOMAIN, FLEET_LIST_DOMAIN, FLEET_LIST_FORMAT_VERSION, FleetList,
+    FleetPackage, FleetRegistry, MAX_FLEET_LIST_BYTES, decode_fleet_list, encode_fleet_list,
+    fleet_list_path, fleet_rotation_path,
 };
 pub use indexed::IndexedManifest;
 pub use metadata::Metadata;

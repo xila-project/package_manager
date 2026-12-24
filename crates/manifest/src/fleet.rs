@@ -17,6 +17,10 @@ use crate::{
 pub const FLEET_LIST_FORMAT_VERSION: u32 = 1;
 /// Signature domain of a fleet list.
 pub const FLEET_LIST_DOMAIN: &[u8] = b"XILA-FLEET-LIST-V1\0";
+/// Signature domain of a change of the fleet key. The document is a
+/// [`crate::Rotation`] with the name of the fleet. A record of a package key
+/// has another domain.
+pub const FLEET_KEY_ROTATION_DOMAIN: &[u8] = b"XILA-FLEET-KEY-ROTATION-V1\0";
 /// Maximum length of the canonical JSON document, without its signature.
 pub const MAX_FLEET_LIST_BYTES: usize = 4096;
 /// Maximum number of names in the packages and in `remove` together.
@@ -108,6 +112,12 @@ pub fn fleet_list_path(group: &str) -> Result<String, Error> {
         return Err(Error::InvalidFleetList);
     }
     Ok(format!("{FLEET_LIST_FORMAT_VERSION}/{group}.list"))
+}
+
+/// Path of the record that changes the fleet key to `generation`, below the
+/// address of the fleet source. Its signature is at the same path plus `.sig`.
+pub fn fleet_rotation_path(generation: u32) -> String {
+    format!("rotations/{generation}.json")
 }
 
 /// Decode a canonical fleet list. This does not authenticate it.
@@ -317,5 +327,6 @@ mod tests {
         for group in ["", "../north", "a/b", "North"] {
             assert_eq!(fleet_list_path(group), Err(Error::InvalidFleetList));
         }
+        assert_eq!(fleet_rotation_path(2), "rotations/2.json");
     }
 }

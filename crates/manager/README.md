@@ -36,6 +36,13 @@ signed list of the exact packages that a group of devices must run.
 3. Give the file and the floor to `Fleet::verify_list`.
 4. Save the file before the first change of a package.
 
+If step 3 returns `Error::InvalidSignature`, the fleet key can have changed.
+Read the record of the next generation at `fleet_rotation_path` and give it to
+`Fleet::next_key`. Then verify the same list with the returned key. On the same
+error, continue with the next record. Save the new key only when the list is
+accepted, before you save the list. See
+[decision record 0034](../../documentation/decisions/0034-change-the-fleet-key-with-a-signed-record.md).
+
 A device that has no key generation yet uses `first_list`. The list selects
 packages and authorizes nothing: verify the registry entry and the archive as
 for each other installation. With the feature off, the crate contains no code

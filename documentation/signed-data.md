@@ -298,6 +298,21 @@ has the private key: `xila-package` refuses a signature by another key.
   other installation ([decision
   0033](decisions/0033-pin-exact-packages-in-fleet-lists.md)).
 
+### Change of the fleet key `rotations/<generation>.json` (format version 2)
+
+- Exact bytes signed: the exact record file bytes. The document is the rotation
+  record of a package key, with the name of the fleet in `name`.
+- Domain: `XILA-FLEET-KEY-ROTATION-V1\0` (`FLEET_KEY_ROTATION_DOMAIN`,
+  `crates/manifest/src/fleet.rs`). A record of a package key is thus never a
+  record of a fleet key, and the reverse.
+- Stored signature: the same path plus `.sig`, in the fleet source.
+- Signed by: the previous fleet key (generation `generation - 1`).
+- Verified by: that previous key (`Fleet::next_key` in
+  `crates/manager/src/fleet.rs`). The device reads a record only when its key
+  did not sign the list, and saves the new key only when it accepts a list of
+  this key ([decision
+  0034](decisions/0034-change-the-fleet-key-with-a-signed-record.md)).
+
 ### Package manifest `.xila/manifest.json` inside the `.xpk` (format version 4)
 
 - Exact bytes signed: the exact manifest JSON bytes of the first TAR entry,
