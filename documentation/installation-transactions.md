@@ -49,7 +49,8 @@ step.
   steps also install an older version, on the explicit request of the user
   ([decision 0031](decisions/0031-explicit-downgrade-of-one-package.md)). If the verified staging directory
   disappears before the swap completes, the previous bundle comes back, so the
-  device always keeps a working version.
+  device always keeps a working version. Before the first rename, recovery sees
+  this from the version in the installed manifest, and keeps the old origin.
 - **Remove:** bundle → removing, delete the origin, delete the bundle. When the
   disk is too full for the journal, the removal continues without it.
 

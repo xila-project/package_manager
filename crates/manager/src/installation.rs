@@ -444,6 +444,17 @@ async fn run<S: Storage>(
         }) {
             return Ok(Outcome::Completed);
         }
+        // The staging directory of an upgrade can disappear before the swap.
+        // The old bundle then looks like the new one without its record, so
+        // its manifest tells them apart.
+        if transaction.operation == Operation::Upgrade
+            && !has_previous
+            && manifest_version(storage, &bundle)
+                .await?
+                .is_some_and(|version| version != origin.version)
+        {
+            return Ok(Outcome::RolledBack);
+        }
     }
     *inspected = true;
 
@@ -560,7 +571,9 @@ fn transaction(operation: Operation, name: &str) -> Transaction {
 /// Make the verified, sealed bundle in `staging` (a name inside the bundles
 /// directory) the installed version of `origin.name`. The origin must record
 /// the key that verified the staged archive. For an upgrade that changes the
-/// key, pass the signed rotation records since the installed generation.
+/// key, pass the signed rotation records since the installed generation. The
+/// origin version must be the version in the staged manifest: [`recover`]
+/// compares them.
 pub async fn activate<S: Storage>(
     storage: &mut S,
     layout: &Layout<'_>,
