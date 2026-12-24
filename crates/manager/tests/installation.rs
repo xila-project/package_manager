@@ -912,6 +912,32 @@ fn interrupted_upgrade_keeps_a_working_version_at_every_step() {
 }
 
 #[test]
+fn recovery_keeps_the_old_record_when_the_staging_directory_disappears() {
+    let staging = format!("{}/{STAGING}", LAYOUT.bundles);
+    let mut rolled_back = 0;
+    for budget in 0.. {
+        let mut memory = installed("0.1.0");
+        memory.staged("0.2.0");
+        memory.budget = Some(budget);
+        if activate(&mut memory, "0.2.0", Mode::Upgrade).is_ok() {
+            break;
+        }
+        memory.restart();
+        // Power was lost before the old bundle moved.
+        if memory.version(BUNDLE).as_deref() == Some("0.1.0") {
+            block_on(memory.remove(&staging)).unwrap();
+            let recovery = block_on(installation::recover(&mut memory, &LAYOUT)).unwrap();
+            rolled_back += usize::from(matches!(
+                recovery.transaction,
+                Some((_, Outcome::RolledBack))
+            ));
+            assert_eq!(assert_consistent(&mut memory).as_deref(), Some("0.1.0"));
+        }
+    }
+    assert!(rolled_back > 0);
+}
+
+#[test]
 fn a_full_disk_does_not_block_an_upgrade_or_its_recovery() {
     // The disk has no space until the previous bundle is gone.
     let previous = format!("{}/.previous-{NAME}", LAYOUT.bundles);
