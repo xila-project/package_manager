@@ -11,7 +11,8 @@ use std::{
 
 use xila_package_manager::installation::{self, Activated, Error, Layout, Mode, Outcome, Storage};
 use xila_package_manifest::{
-    ORIGIN_FORMAT_VERSION, ORIGIN_SCHEMA_URL, Operation, Origin, is_temporary_entry,
+    FORMAT_VERSION, MANIFEST_PATH, Manifest, ManifestFile, ORIGIN_FORMAT_VERSION,
+    ORIGIN_SCHEMA_URL, Operation, Origin, XilaVersion, is_temporary_entry,
 };
 
 const LAYOUT: Layout<'static> = Layout {
@@ -42,6 +43,26 @@ enum Failure {
     NotADirectory,
     NoSpace,
     Unreadable,
+}
+
+/// The canonical manifest of a test bundle of `version`.
+fn manifest(version: &str) -> String {
+    xila_package_manifest::encode(&Manifest {
+        schema: None,
+        format_version: FORMAT_VERSION,
+        name: NAME.into(),
+        version: version.into(),
+        target: "wasm32-wasip1".into(),
+        xila_version: XilaVersion { major: 0, minor: 1 },
+        capabilities: Vec::new(),
+        files: vec![ManifestFile {
+            path: "executables/clock.wasm".into(),
+            size: 4,
+            sha256: "a".repeat(64),
+        }],
+        metadata: None,
+    })
+    .unwrap()
 }
 
 /// Files (`Some`) and directories (`None`) by absolute path.
@@ -104,6 +125,11 @@ impl Memory {
         self.directory(path);
         self.directory(&format!("{path}/executables"));
         self.file(&format!("{path}/version"), version.as_bytes());
+        self.directory(&format!("{path}/.xila"));
+        self.file(
+            &format!("{path}/{MANIFEST_PATH}"),
+            manifest(version).as_bytes(),
+        );
         self.file(
             &format!("{path}/executables/clock-{version}.wasm"),
             b"\0asm",
@@ -750,6 +776,42 @@ fn bundles_seeded_without_an_origin_can_be_upgraded_and_removed() {
         Ok(None)
     );
     assert_eq!(assert_consistent(&mut memory), None);
+}
+
+#[test]
+fn a_bundle_without_an_origin_refuses_a_version_that_is_not_newer() {
+    for offered in ["0.1.0", "0.2.0"] {
+        let mut memory = Memory::new();
+        memory.bundle(BUNDLE, "0.2.0");
+        memory.staged(offered);
+        assert_eq!(
+            activate(&mut memory, offered, Mode::Upgrade),
+            Err(Error::NotNewer {
+                installed: "0.2.0".into(),
+                offered: offered.into(),
+            })
+        );
+        assert_eq!(memory.version(BUNDLE).as_deref(), Some("0.2.0"));
+    }
+
+    // An explicit request installs the older version and records its origin.
+    let mut memory = Memory::new();
+    memory.bundle(BUNDLE, "0.2.0");
+    memory.staged("0.1.0");
+    assert_eq!(
+        activate(&mut memory, "0.1.0", Mode::UpgradeOrDowngrade),
+        Ok(Activated::Upgraded { previous: None })
+    );
+    assert_eq!(assert_consistent(&mut memory).as_deref(), Some("0.1.0"));
+
+    // Without a manifest, the version is unknown.
+    let mut memory = Memory::new();
+    memory.directory(BUNDLE);
+    memory.staged("0.3.0");
+    let error = activate(&mut memory, "0.3.0", Mode::Upgrade).unwrap_err();
+    assert_eq!(error, Error::InstalledManifest);
+    // The message must tell the user how to continue.
+    assert!(error.to_string().contains("remove the package first"));
 }
 
 #[test]

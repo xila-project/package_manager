@@ -42,8 +42,10 @@ step.
 - **Install:** staging → bundle, record the origin.
 - **Upgrade:** bundle → previous, staging → bundle, delete the previous
   bundle, record the new origin. The upgrade must offer a strictly higher semantic
-  version from the repository recorded in the origin (bundles seeded without an
-  origin accept any verified version). With `Mode::UpgradeOrDowngrade`, the same
+  version from the repository recorded in the origin. A bundle without an origin
+  follows the same version rule with the version in its manifest, but accepts
+  each repository and key
+  ([decision 0032](decisions/0032-version-rule-without-origin.md)). With `Mode::UpgradeOrDowngrade`, the same
   steps also install an older version, on the explicit request of the user
   ([decision 0031](decisions/0031-explicit-downgrade-of-one-package.md)). If the verified staging directory
   disappears before the swap completes, the previous bundle comes back, so the
