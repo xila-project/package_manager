@@ -18,3 +18,6 @@ xila-package-verification = { version = "0.1.1", path = "../verification", defau
 # Presentation documents for catalogs (decision record 0027). A device that
 # only installs and updates packages leaves this feature off.
 presentation = []
+# Fleet lists for a group of devices (decision record 0033). A device that does
+# not follow a list leaves this feature off.
+fleet = []

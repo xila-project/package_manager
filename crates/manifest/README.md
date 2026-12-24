@@ -81,6 +81,25 @@ This also assumes that the host serves files by commit at that path, as
 `raw.githubusercontent.com` does. A catalog verifies the README bytes, not the
 images.
 
+## Fleet lists
+
+The `fleet` feature adds `FleetList`: the exact packages that a group of devices
+must run, and the packages to remove
+([decision record 0033](../../documentation/decisions/0033-pin-exact-packages-in-fleet-lists.md)).
+The fleet key signs the document under `FLEET_LIST_DOMAIN`. `decode_fleet_list`
+does not check this signature. A device that does not follow a list leaves the
+feature off. With the feature off the crate contains no code for the lists.
+
+| Field | Limit |
+|---|---|
+| Canonical document | 4096 bytes |
+| `fleet` | the form of a package identifier |
+| `group` | 1 to 64 characters `a`-`z`, `0`-`9` and `-`, without `-` at the start or the end |
+| `key_generation` | 1 to 33 |
+| `version` | one more than the previous list of the group, not 0 |
+| `registries` | each address one time, with at least one package |
+| `packages` and `remove` | at most 32 names together, each name one time |
+
 ## Example
 
 ```rust

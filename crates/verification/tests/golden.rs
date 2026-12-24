@@ -12,6 +12,7 @@ use xila_package_verification::{Error, SuitePublicKey};
 const ROOT_DOMAIN: &[u8] = b"XILA-REGISTRY-ROOT-V3\0";
 const INDEX_DOMAIN: &[u8] = b"XILA-REGISTRY-INDEX-V3\0";
 const ENTRY_DOMAIN: &[u8] = b"XILA-REGISTRY-ENTRY-V5\0";
+const FLEET_LIST_DOMAIN: &[u8] = b"XILA-FLEET-LIST-V1\0";
 const ROTATION_DOMAIN: &[u8] = b"XILA-PACKAGE-KEY-ROTATION-V2\0";
 const SIGNED_DOMAIN: &[u8] = b"XILA-PACKAGE-MANIFEST-V2\0";
 
@@ -27,11 +28,15 @@ const ROTATION: &[u8] =
     include_bytes!("../../../tests/fixtures/golden/rotations/dev/xila/clock/2.json");
 const ROTATION_SIGNATURE: &[u8] =
     include_bytes!("../../../tests/fixtures/golden/rotations/dev/xila/clock/2.json.sig");
+/// The signature comes first in the file of a fleet list.
+const FLEET_LIST: (&[u8], &[u8]) =
+    include_bytes!("../../../tests/fixtures/golden/fleet/1/north.list").split_at(65);
 const MANIFEST: &[u8] = include_bytes!("../../../tests/fixtures/golden/manifest.json");
 const MANIFEST_SIGNATURE: &[u8] = include_bytes!("../../../tests/fixtures/golden/manifest.sig");
 
 const ROOT_KEY: &[u8] = include_bytes!("../../../tests/fixtures/golden/test-root.pub");
 const REPOSITORY_KEY: &[u8] = include_bytes!("../../../tests/fixtures/golden/test-repository.pub");
+const FLEET_KEY: &[u8] = include_bytes!("../../../tests/fixtures/golden/test-fleet.pub");
 const PACKAGE_KEY: &[u8] = include_bytes!("../../../tests/fixtures/golden/test-package.pub");
 
 /// (domain, document, public key, signature) of one golden fixture.
@@ -56,10 +61,11 @@ fn signed_message_is_domain_key_length_and_document() {
 
 #[test]
 fn golden_documents_verify_under_their_key_and_domain() {
-    let cases: [Case; 5] = [
+    let cases: [Case; 6] = [
         (ROOT_DOMAIN, ROOT, ROOT_KEY, ROOT_SIGNATURE),
         (INDEX_DOMAIN, INDEX, REPOSITORY_KEY, INDEX_SIGNATURE),
         (ENTRY_DOMAIN, ENTRY, REPOSITORY_KEY, ENTRY_SIGNATURE),
+        (FLEET_LIST_DOMAIN, FLEET_LIST.1, FLEET_KEY, FLEET_LIST.0),
         (ROTATION_DOMAIN, ROTATION, PACKAGE_KEY, ROTATION_SIGNATURE),
         (SIGNED_DOMAIN, MANIFEST, PACKAGE_KEY, MANIFEST_SIGNATURE),
     ];
@@ -82,10 +88,11 @@ fn golden_documents_verify_under_their_key_and_domain() {
 
 #[test]
 fn one_byte_change_in_document_or_signature_is_rejected() {
-    let cases: [Case; 5] = [
+    let cases: [Case; 6] = [
         (ROOT_DOMAIN, ROOT, ROOT_KEY, ROOT_SIGNATURE),
         (INDEX_DOMAIN, INDEX, REPOSITORY_KEY, INDEX_SIGNATURE),
         (ENTRY_DOMAIN, ENTRY, REPOSITORY_KEY, ENTRY_SIGNATURE),
+        (FLEET_LIST_DOMAIN, FLEET_LIST.1, FLEET_KEY, FLEET_LIST.0),
         (ROTATION_DOMAIN, ROTATION, PACKAGE_KEY, ROTATION_SIGNATURE),
         (SIGNED_DOMAIN, MANIFEST, PACKAGE_KEY, MANIFEST_SIGNATURE),
     ];

@@ -20,6 +20,16 @@ pub const ORIGIN_SCHEMA_URL: &str = "https://raw.githubusercontent.com/xila-proj
 pub const REPOSITORY_FORMAT_VERSION: u32 = 2;
 pub const ORIGIN_FORMAT_VERSION: u32 = 3;
 
+/// Whether `url` is the base address of a registry: HTTPS with a host, without
+/// a slash at the end.
+pub(crate) fn valid_registry_url(url: &str) -> bool {
+    is_https_url(url)
+        && !url.starts_with("https:///")
+        && !url.ends_with('/')
+        // A query or a fragment would take the paths of the registry files.
+        && !url.contains(['?', '#'])
+}
+
 /// One configured registry.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Repository {
@@ -65,11 +75,7 @@ impl Repository {
             return Err(Error::UnsupportedVersion);
         }
         if !valid_key_identifier(&self.name)
-            || !is_https_url(&self.url)
-            || self.url.starts_with("https:///")
-            || self.url.ends_with('/')
-            // A query or a fragment would take the paths of the registry files.
-            || self.url.contains(['?', '#'])
+            || !valid_registry_url(&self.url)
             || decode_public_key(&self.root_key)
                 .is_none_or(|key| !crate::SuitePolicy::Ed25519OrHybrid.allows(key.suite()))
         {

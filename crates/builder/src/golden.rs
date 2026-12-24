@@ -43,6 +43,9 @@ mod tests {
     const PACKAGE_SEED: [u8; 32] = [0x33; 32];
     const NEXT_PACKAGE_SEED: [u8; 32] = [0x44; 32];
 
+    #[cfg(feature = "fleet")]
+    const FLEET_SEED: [u8; 32] = [0x55; 32];
+
     const SEED_HEADER: &[u8] = b"XILA-SEED-V1\0";
     const ENTRY_PATH: &str = "packages/dev/xila/clock/0.1.0.json";
     const ROTATION_PATH: &str = "rotations/dev/xila/clock/2.json";
@@ -218,6 +221,52 @@ mod tests {
         fs::write(&path, bytes).unwrap();
     }
 
+    /// The path and the bytes of each fleet file. The list pins the golden
+    /// archive.
+    #[cfg(feature = "fleet")]
+    fn fleet_files(entry: &[u8]) -> [(&'static str, Vec<u8>); 3] {
+        use xila_package_manifest::{
+            FLEET_LIST_DOMAIN, FLEET_LIST_FORMAT_VERSION, FleetList, FleetPackage, FleetRegistry,
+        };
+        let entry = xila_package_manifest::decode_registry_entry(entry).unwrap();
+        let key = SigningKey::from_seed(Suite::Ed25519, &FLEET_SEED).unwrap();
+        let document = xila_package_manifest::encode_fleet_list(&FleetList {
+            format_version: FLEET_LIST_FORMAT_VERSION,
+            fleet: "com.example.greenhouses".into(),
+            group: "north".into(),
+            key_generation: 1,
+            version: 1,
+            registries: vec![FleetRegistry {
+                url: "https://registry.example.com".into(),
+                packages: vec![FleetPackage {
+                    name: entry.name,
+                    version: entry.version,
+                    archive_sha256: entry.archive.sha256,
+                }],
+            }],
+            remove: vec!["dev.xila.weather".into()],
+        })
+        .unwrap();
+        let mut file = key
+            .sign_document(FLEET_LIST_DOMAIN, document.as_bytes())
+            .unwrap();
+        file.extend_from_slice(document.as_bytes());
+        [
+            ("test-fleet.seed", seed_file(Suite::Ed25519, &FLEET_SEED)),
+            ("test-fleet.pub", key.public_key().as_bytes().to_vec()),
+            ("fleet/1/north.list", file),
+        ]
+    }
+
+    #[cfg(feature = "fleet")]
+    #[test]
+    fn golden_fleet_files_match_the_host_signer() {
+        let directory = golden_dir();
+        for (path, bytes) in fleet_files(&fs::read(directory.join(ENTRY_PATH)).unwrap()) {
+            assert_eq!(fs::read(directory.join(path)).unwrap(), bytes, "{path}");
+        }
+    }
+
     /// Rewrite every golden fixture from the fixed test keys. Run explicitly:
     /// `cargo test -p xila-package-builder --lib golden -- --ignored`.
     #[test]
@@ -276,6 +325,10 @@ mod tests {
         write(&directory, "manifest.sig", &golden.manifest_signature);
         write(&directory, "executables/clock.wasm", &golden.payload);
         write(&directory, "clock.xpk", &golden.archive);
+        #[cfg(feature = "fleet")]
+        for (path, bytes) in fleet_files(&golden.entry) {
+            write(&directory, path, &bytes);
+        }
     }
 
     /// The host signer must reproduce the checked-in signature bytes exactly.

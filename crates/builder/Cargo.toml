@@ -15,7 +15,9 @@ name = "xila-package"
 path = "src/main.rs"
 
 [features]
-default = ["firmware-update", "trust-anchors"]
+default = ["firmware-update", "fleet", "trust-anchors"]
+# The signed lists of the packages of a fleet of devices.
+fleet = ["xila-package-manifest/fleet"]
 # Create, sign, verify and inspect signed firmware update files (.xfu).
 firmware-update = [
   "dep:xila-firmware-manifest",

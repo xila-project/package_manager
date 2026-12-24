@@ -5,6 +5,8 @@
 extern crate alloc;
 
 pub mod developer;
+#[cfg(feature = "fleet")]
+pub mod fleet;
 mod indexed;
 pub mod metadata;
 pub mod namespace;
@@ -22,6 +24,11 @@ use alloc::{string::String, vec::Vec};
 pub use developer::{
     DEVELOPER_FORMAT_VERSION, DEVELOPER_MANIFEST_FILENAME, DEVELOPER_SCHEMA_URL, DeveloperManifest,
     decode_developer, encode_developer,
+};
+#[cfg(feature = "fleet")]
+pub use fleet::{
+    FLEET_LIST_DOMAIN, FLEET_LIST_FORMAT_VERSION, FleetList, FleetPackage, FleetRegistry,
+    MAX_FLEET_LIST_BYTES, decode_fleet_list, encode_fleet_list, fleet_list_path,
 };
 pub use indexed::IndexedManifest;
 pub use metadata::Metadata;
@@ -123,6 +130,9 @@ pub enum Error {
     /// A presentation document is malformed or outside its limits.
     #[cfg(feature = "presentation")]
     InvalidPresentation,
+    /// A fleet list is malformed or outside its limits.
+    #[cfg(feature = "fleet")]
+    InvalidFleetList,
 }
 
 /// A complete Xila archive manifest describing identity and every payload file.
