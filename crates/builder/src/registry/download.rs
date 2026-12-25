@@ -80,13 +80,8 @@ fn download_with(
     verify_archive(&entry, &bytes)?;
     fs::rename(&directory, output)?;
     println!(
-        "Verified {} {} from {}: root v{}, index v{} (expires {})",
-        entry.name,
-        entry.version,
-        repository.url,
-        copy.trusted.version(),
-        copy.index.version,
-        copy.index.expires,
+        "Verified {} {} from {}: index v{} (expires {})",
+        entry.name, entry.version, repository.url, copy.index.version, copy.index.expires,
     );
     println!("{}", output.display());
     Ok(())
