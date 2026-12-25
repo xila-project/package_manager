@@ -23,8 +23,8 @@ add it on each device.
 
 A program, for example a client of a key server, can sign in place of a seed file.
 Its key must have the suite that `root.json` requires. This guide requires hybrid
-keys. The release 0.8.0 of step 1 cannot read the file that names the program: use
-the build of `main`. See [External signer](signed-data.md#external-signer).
+keys. The release 0.10.0 of step 1 cannot read the file that names the program: use a
+later release. See [External signer](signed-data.md#external-signer).
 
 This guide uses the suite `ed25519+slh-dsa-sha2-128s` (hybrid) for all the keys.
 A device needs the Cargo feature `slh-dsa-sha2-128s` of the installer to verify
@@ -35,29 +35,18 @@ it. The Espressif board images that contain the installer enable it.
 The commands need Linux, `curl`, `jq`, the GNU core utilities, and Rust 1.95 or
 later for the example package. Run all of them in one working directory.
 
-Download `xila-package` 0.8.0 and verify its SHA-256. This example is for Linux
+Download `xila-package` 0.10.0 and verify its SHA-256. This example is for Linux
 on x86-64.
 
 ```sh
-release=https://github.com/xila-project/package_manager/releases/download/xila-package-builder-v0.8.0
+release=https://github.com/xila-project/package_manager/releases/download/xila-package-builder-v0.10.0
 archive=xila-package-x86_64-unknown-linux-gnu.tar.gz
 curl --fail --location --remote-name "$release/$archive"
-echo "49c09a6706437153ed4602930bb0d9725698530b22a248830923b43e3d15ea38  $archive" | sha256sum --check
+echo "6702cdf8e75f437792d5cf3fdb3bd93835cfdae49e4ceafe82bb39df026f7843  $archive" | sha256sum --check
 tar -xzf "$archive"
 ```
 
 Move `xila-package` to a directory of your `PATH`.
-
-Two commands in [step 8](#8-add-the-registry-on-a-device) are later than this
-release. They need a build of `main`, with Rust 1.100:
-
-```sh
-cargo install --locked --git https://github.com/xila-project/package_manager --root builder-main xila-package-builder
-```
-
-In this guide, `xila-package` is the release 0.8.0 and
-`builder-main/bin/xila-package` is the build of `main`. The two programs print
-the same version number.
 
 ## 2. Create the keys
 
@@ -237,14 +226,13 @@ step 3. Do not use a fingerprint that comes from the registry server.
 ### Give the root key
 
 The device then asks no question. It refuses a registry with another root key.
-Print the key as text on your computer, with the build of `main`:
+Print the key as text on your computer:
 
 ```sh
-builder-main/bin/xila-package key print registry/root.pub
+xila-package key print registry/root.pub
 ```
 
-Without this build, `jq -r '.root_keys[0].public_key' registry/root.json` prints
-the same text for the registry of step 3. Give the text to the device:
+Give the text to the device:
 
 ```text
 sudo package repository add example https://packages.example.com --root-key <key>
@@ -255,10 +243,10 @@ sends.
 
 ### Put the registry in the storage image
 
-Write the repository file with the build of `main`:
+Write the repository file:
 
 ```sh
-builder-main/bin/xila-package registry repository example https://packages.example.com registry/root.json registry/root.pub repositories
+xila-package registry repository example https://packages.example.com registry/root.json registry/root.pub repositories
 ```
 
 The command never replaces a file. It refuses a root that this key did not sign,
@@ -388,7 +376,7 @@ These facts are correct on 23 December 2026, for Platforms commit `981dd1d8`.
 - **Clock.** The device needs a network time synchronization before the first
   HTTPS connection. Network time is not authenticated
   ([core#1008](https://github.com/xila-project/core/issues/1008)).
-- **Withdrawal.** The build of `main` can
+- **Withdrawal.** A release after 0.10.0 can
   [withdraw a version](registry-trust.md#withdraw-a-version). Do not use this yet:
   an installer without this function refuses the complete index of a registry
   that has a withdrawn version
