@@ -101,9 +101,11 @@ build`, `manifest sign`, `registry sign`, `registry root`, `registry rotate`,
 - `format` is `XILA-SIGNER-V1`, or `XILA-TLS-ANCHOR-SIGNER-V1` for the TLS trust
   anchor publisher. As with the seed files, one role does not accept the format
   of the other role.
-- `public_key` is the text that `key print` gives. It can have each suite that
-  `xila-package` verifies. A role accepts the same suites as with a seed file. The
-  firmware manifests and the trust anchors need `ed25519`.
+- `public_key` has the name of the suite, `:` and the Base64 of the public key. [The
+  public key of a key server](#the-public-key-of-a-key-server) tells how to make
+  it. It can have each suite that `xila-package` verifies. A role accepts the same
+  suites as with a seed file. The firmware manifests and the trust anchors need
+  `ed25519`.
 - `command` is the program and its arguments. No shell reads them. A program
   without a directory separator comes from `PATH`. The program runs with the
   rights and the environment of `xila-package`, so use only a file that you
@@ -117,9 +119,9 @@ For each signature, the program receives:
 - the name of the suite in the environment variable `XILA_SIGNATURE_SUITE`.
 
 The program writes the signature without the suite byte to its standard output,
-and exits with status 0. The sizes are 64 bytes for `ed25519` and 7,920 bytes for
-`ed25519+slh-dsa-sha2-128s`: the Ed25519 part, then the SLH-DSA part. Each part
-signs the complete message. `xila-package` verifies the signature with
+and exits with status 0. The sizes are 64 bytes for `ed25519`, 7,856 bytes for
+`slh-dsa-sha2-128s`, and 7,920 bytes for `ed25519+slh-dsa-sha2-128s`: the Ed25519
+part, then the SLH-DSA part. Each part signs the complete message. `xila-package` verifies the signature with
 `public_key`. It refuses a signature that does not verify.
 
 `xila-package` has no time limit for the program. Set a limit in the program: a
@@ -150,6 +152,38 @@ if [ "$XILA_SIGNATURE_SUITE" = ed25519+slh-dsa-sha2-128s ]; then
   openssl pkeyutl -sign -inkey "/etc/xila-signing/$1.pem" -in "$message"
 fi
 ```
+
+### The public key of a key server
+
+The payload of a hybrid public key is the 32 bytes of the Ed25519 key, then the 32
+bytes of the SLH-DSA key. This example makes `public_key` for the keys of the
+script above, with `repository` as the name of the key:
+
+```sh
+openssl genpkey -algorithm SLH-DSA-SHA2-128s -out /etc/xila-signing/repository.pem
+ed25519="$(bao read -format=json transit/keys/repository |
+  jq --raw-output '.data.latest_version as $version | .data.keys["\($version)"].public_key')"
+payload="$({
+  printf '%s' "$ed25519" | base64 -d
+  openssl pkey -in /etc/xila-signing/repository.pem -pubout -outform DER | tail -c 32
+} | base64 -w0)"
+printf 'ed25519+slh-dsa-sha2-128s:%s\n' "$payload"
+```
+
+The first command makes a new private key: do it one time. Only the user who signs
+may read the file. For the suite `ed25519`, `public_key` is `ed25519:` and the text
+in `$ed25519`. As with the script, the OpenBao command was not run against a server.
+
+Write the result in the signer file. Then make the public key file, which the other
+commands read:
+
+```sh
+xila-package key public repository.json repository.pub
+xila-package key print repository.pub
+```
+
+`key public` does not run the program. The first signature shows that the program
+has the private key: `xila-package` refuses a signature by another key.
 
 ## Signed objects
 
