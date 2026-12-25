@@ -328,6 +328,8 @@ fn origin(version: &str, repository: Option<&str>) -> Origin {
             )
             .unwrap()
         }),
+        previous_version: None,
+        previous_archive_sha256: None,
     }
 }
 
@@ -398,12 +400,12 @@ fn assert_consistent(memory: &mut Memory) -> Option<String> {
 }
 
 /// Interrupt `operation` after every possible number of writes, recover
-/// (itself interrupted at every step once), and check the result each time.
-fn interrupt_everywhere(
+/// (itself interrupted at every step once), and return each resulting origin.
+fn interrupt_everywhere_origins(
     prepare: impl Fn() -> Memory,
     operation: impl Fn(&mut Memory) -> bool,
     allowed: &[Option<&str>],
-) -> Vec<Option<String>> {
+) -> Vec<Option<Origin>> {
     let mut outcomes = Vec::new();
     for budget in 0.. {
         let mut memory = prepare();
@@ -430,13 +432,24 @@ fn interrupt_everywhere(
                 allowed.contains(&version.as_deref()),
                 "unexpected {version:?} after {budget} writes"
             );
-            outcomes.push(version);
+            outcomes.push(installed_origin(&mut device));
             if recovered {
                 break;
             }
         }
     }
     outcomes
+}
+
+fn interrupt_everywhere(
+    prepare: impl Fn() -> Memory,
+    operation: impl Fn(&mut Memory) -> bool,
+    allowed: &[Option<&str>],
+) -> Vec<Option<String>> {
+    interrupt_everywhere_origins(prepare, operation, allowed)
+        .into_iter()
+        .map(|origin| origin.map(|origin| origin.version))
+        .collect()
 }
 
 #[test]
@@ -1066,9 +1079,14 @@ fn interrupted_activations(version: Option<&str>) -> Vec<Memory> {
 }
 
 /// Whether the bundle and the origin record of 0.2.0 are both in place.
-fn is_complete(memory: &Memory) -> bool {
+fn is_complete(memory: &Memory, previous: Option<&str>) -> bool {
     let record = memory.entries.get(&LAYOUT.origin(NAME));
-    let expected = xila_package_manifest::encode_origin(&origin("0.2.0", Some("xila"))).unwrap();
+    let mut expected = origin("0.2.0", Some("xila"));
+    if let Some(version) = previous {
+        expected.previous_version = Some(version.into());
+        expected.previous_archive_sha256 = Some("a".repeat(64));
+    }
+    let expected = xila_package_manifest::encode_origin(&expected).unwrap();
     memory.version(BUNDLE).as_deref() == Some("0.2.0")
         && record == Some(&Some(expected.into_bytes()))
 }
@@ -1078,7 +1096,7 @@ fn a_complete_activation_survives_a_full_disk() {
     for version in [None, Some("0.1.0")] {
         let mut complete = 0;
         for mut memory in interrupted_activations(version) {
-            if !is_complete(&memory) {
+            if !is_complete(&memory, version) {
                 continue;
             }
             complete += 1;
@@ -1121,7 +1139,7 @@ fn a_failed_read_does_not_let_a_refused_rename_undo_a_complete_activation() {
     let record = LAYOUT.origin(NAME);
     for version in [None, Some("0.1.0")] {
         for state in interrupted_activations(version) {
-            if !is_complete(&state) {
+            if !is_complete(&state, version) {
                 continue;
             }
             for inspection in 0.. {
@@ -1319,6 +1337,11 @@ fn upgrade_persists_the_key_only_after_a_valid_rotation_chain() {
     );
     memory.staged("0.2.0");
     activate(&mut memory, "0.2.0", Mode::Upgrade).unwrap();
+    let digest_a = "a".repeat(64);
+    assert_eq!(
+        installed_origin(&mut memory).unwrap().previous(),
+        Some(("0.1.0", digest_a.as_str()))
+    );
 
     let upgrade = |memory: &mut Memory, version, package_key, rotations: &[SignedRotation<'_>]| {
         let mut origin = origin(version, Some("xila"));
@@ -1354,10 +1377,9 @@ fn upgrade_persists_the_key_only_after_a_valid_rotation_chain() {
         &[second_rotation],
     )
     .unwrap();
-    assert_eq!(
-        installed_origin(&mut one_rotation).unwrap().package_key,
-        Some(pin(2, &second))
-    );
+    let rotated = installed_origin(&mut one_rotation).unwrap();
+    assert_eq!(rotated.package_key, Some(pin(2, &second)));
+    assert_eq!(rotated.previous(), None);
 
     assert_eq!(
         upgrade(&mut memory, "0.3.0", pin(3, &third), &[third_rotation]),
@@ -1370,10 +1392,9 @@ fn upgrade_persists_the_key_only_after_a_valid_rotation_chain() {
         &[second_rotation, third_rotation],
     )
     .unwrap();
-    assert_eq!(
-        installed_origin(&mut memory).unwrap().package_key,
-        Some(pin(3, &third))
-    );
+    let rotated = installed_origin(&mut memory).unwrap();
+    assert_eq!(rotated.package_key, Some(pin(3, &third)));
+    assert_eq!(rotated.previous(), None);
 
     memory.staged("0.4.0");
     assert_eq!(
@@ -1408,4 +1429,326 @@ fn install_refuses_an_invalid_package_public_key() {
         ))
     );
     assert!(installed_origin(&mut memory).is_none());
+}
+
+fn origin_with_digest(version: &str, repository: Option<&str>, digest: &str) -> Origin {
+    let mut record = origin(version, repository);
+    record.archive_sha256 = digest.into();
+    record
+}
+
+#[test]
+fn origin_previous_follows_the_activation_transition_table() {
+    let digest_a = "a".repeat(64);
+    let digest_b = "b".repeat(64);
+    let digest_c = "c".repeat(64);
+
+    // Fresh install ignores any caller-supplied previous fields.
+    let mut memory = Memory::new();
+    memory.staged("0.1.0");
+    let mut first = origin_with_digest("0.1.0", Some("xila"), &digest_a);
+    first.previous_version = Some("0.0.1".into());
+    first.previous_archive_sha256 = Some(digest_c.clone());
+    offer(&mut memory, first, Mode::Install).unwrap();
+    assert_eq!(installed_origin(&mut memory).unwrap().previous(), None);
+
+    // Same-key upgrade records the replaced version and digest, ignoring caller input.
+    memory.staged("0.2.0");
+    let mut second = origin_with_digest("0.2.0", Some("xila"), &digest_b);
+    second.previous_version = Some("0.0.1".into());
+    second.previous_archive_sha256 = Some(digest_c.clone());
+    offer(&mut memory, second, Mode::Upgrade).unwrap();
+    assert_eq!(
+        installed_origin(&mut memory).unwrap().previous(),
+        Some(("0.1.0", digest_a.as_str()))
+    );
+
+    // A second upgrade replaces the previous entry (depth 1).
+    memory.staged("0.3.0");
+    offer(
+        &mut memory,
+        origin_with_digest("0.3.0", Some("xila"), &digest_c),
+        Mode::Upgrade,
+    )
+    .unwrap();
+    assert_eq!(
+        installed_origin(&mut memory).unwrap().previous(),
+        Some(("0.2.0", digest_b.as_str()))
+    );
+
+    // Rollback or downgrade clears previous.
+    memory.staged("0.2.0");
+    offer(
+        &mut memory,
+        origin_with_digest("0.2.0", Some("xila"), &digest_b),
+        Mode::UpgradeOrDowngrade,
+    )
+    .unwrap();
+    assert_eq!(installed_origin(&mut memory).unwrap().previous(), None);
+
+    // UpgradeOrDowngrade to a strictly newer version still records previous.
+    memory.staged("0.3.0");
+    offer(
+        &mut memory,
+        origin_with_digest("0.3.0", Some("xila"), &digest_c),
+        Mode::UpgradeOrDowngrade,
+    )
+    .unwrap();
+    assert_eq!(
+        installed_origin(&mut memory).unwrap().previous(),
+        Some(("0.2.0", digest_b.as_str()))
+    );
+
+    // Local authenticated same-key upgrade records previous.
+    let mut local_keyed = installed_with_developer_key(None);
+    let mut next_local = origin_with_digest("0.2.0", Some("xila"), &digest_b);
+    next_local.repository = None;
+    offer(&mut local_keyed, next_local.clone(), Mode::Upgrade).unwrap();
+    assert_eq!(
+        installed_origin(&mut local_keyed).unwrap().previous(),
+        Some(("0.1.0", digest_a.as_str()))
+    );
+
+    // UpgradeDiscardingKey always clears previous, even if a key is still passed.
+    local_keyed.staged("0.3.0");
+    let mut kept_key = next_local;
+    kept_key.version = "0.3.0".into();
+    kept_key.archive_sha256 = digest_c.clone();
+    offer(&mut local_keyed, kept_key, Mode::UpgradeDiscardingKey).unwrap();
+    assert_eq!(installed_origin(&mut local_keyed).unwrap().previous(), None);
+
+    let mut discarded = installed_with_developer_key(None);
+    offer(
+        &mut discarded,
+        origin_with_digest("0.2.0", None, &digest_b),
+        Mode::UpgradeDiscardingKey,
+    )
+    .unwrap();
+    assert_eq!(installed_origin(&mut discarded).unwrap().previous(), None);
+
+    // Untrusted local installs never record previous, even when adding a key.
+    let mut untrusted = Memory::new();
+    untrusted.staged("0.1.0");
+    offer(
+        &mut untrusted,
+        origin_with_digest("0.1.0", None, &digest_a),
+        Mode::Install,
+    )
+    .unwrap();
+    untrusted.staged("0.2.0");
+    offer(
+        &mut untrusted,
+        origin_with_digest("0.2.0", None, &digest_b),
+        Mode::Upgrade,
+    )
+    .unwrap();
+    assert_eq!(installed_origin(&mut untrusted).unwrap().previous(), None);
+    untrusted.staged("0.3.0");
+    let mut newly_keyed = origin_with_digest("0.3.0", Some("xila"), &digest_c);
+    newly_keyed.repository = None;
+    offer(&mut untrusted, newly_keyed, Mode::Upgrade).unwrap();
+    assert_eq!(installed_origin(&mut untrusted).unwrap().previous(), None);
+
+    // Upgrading a bundle without an origin record clears previous.
+    let mut unrecorded = Memory::new();
+    unrecorded.bundle(BUNDLE, "0.1.0");
+    unrecorded.staged("0.2.0");
+    offer(
+        &mut unrecorded,
+        origin_with_digest("0.2.0", Some("xila"), &digest_b),
+        Mode::Upgrade,
+    )
+    .unwrap();
+    assert_eq!(installed_origin(&mut unrecorded).unwrap().previous(), None);
+}
+
+#[test]
+fn interrupted_upgrade_and_rollback_keep_previous_consistent() {
+    let digest_a = "a".repeat(64);
+    let digest_b = "b".repeat(64);
+    let expected = ("0.1.0", digest_a.as_str());
+    let check = |outcomes: Vec<Option<Origin>>, allowed: &[(&str, Option<(&str, &str)>)]| {
+        let mut seen = Vec::new();
+        for origin in outcomes {
+            let origin = origin.unwrap();
+            let pair = (origin.version.as_str(), origin.previous());
+            let index = allowed
+                .iter()
+                .position(|candidate| *candidate == pair)
+                .unwrap_or_else(|| panic!("unexpected {pair:?}"));
+            if !seen.contains(&index) {
+                seen.push(index);
+            }
+        }
+        assert_eq!(seen.len(), allowed.len());
+    };
+
+    let upgrade_outcomes = interrupt_everywhere_origins(
+        || {
+            let mut memory = installed("0.1.0");
+            memory.staged("0.2.0");
+            memory
+        },
+        |memory| {
+            offer(
+                memory,
+                origin_with_digest("0.2.0", Some("xila"), &digest_b),
+                Mode::Upgrade,
+            )
+            .is_ok()
+        },
+        &[Some("0.1.0"), Some("0.2.0")],
+    );
+    check(
+        upgrade_outcomes,
+        &[("0.1.0", None), ("0.2.0", Some(expected))],
+    );
+
+    let upgraded = || {
+        let mut memory = installed("0.1.0");
+        memory.staged("0.2.0");
+        offer(
+            &mut memory,
+            origin_with_digest("0.2.0", Some("xila"), &digest_b),
+            Mode::Upgrade,
+        )
+        .unwrap();
+        memory.staged("0.1.0");
+        memory
+    };
+    let rollback_outcomes = interrupt_everywhere_origins(
+        upgraded,
+        |memory| {
+            offer(
+                memory,
+                origin_with_digest("0.1.0", Some("xila"), &digest_a),
+                Mode::UpgradeOrDowngrade,
+            )
+            .is_ok()
+        },
+        &[Some("0.2.0"), Some("0.1.0")],
+    );
+    check(
+        rollback_outcomes,
+        &[("0.2.0", Some(expected)), ("0.1.0", None)],
+    );
+}
+
+#[test]
+fn full_disk_upgrade_and_rollback_preserve_previous_consistency() {
+    let digest_a = "a".repeat(64);
+    let digest_b = "b".repeat(64);
+    let expected = ("0.1.0", digest_a.as_str());
+    let previous_bundle = format!("{}/.previous-{NAME}", LAYOUT.bundles);
+    let staging = LAYOUT.bundle(STAGING);
+
+    // Upgrade completes on a disk that is full until the old bundle is deleted.
+    let mut memory = installed("0.1.0");
+    memory.staged("0.2.0");
+    memory.full_while = Some(previous_bundle.clone());
+    offer(
+        &mut memory,
+        origin_with_digest("0.2.0", Some("xila"), &digest_b),
+        Mode::Upgrade,
+    )
+    .unwrap();
+    assert_eq!(assert_consistent(&mut memory).as_deref(), Some("0.2.0"));
+    assert_eq!(
+        installed_origin(&mut memory).unwrap().previous(),
+        Some(expected)
+    );
+
+    // Rollback from 0.2.0 to 0.1.0 completes on a full disk and clears previous,
+    // both directly and after a power loss between the two renames.
+    let mut rollback = memory.clone();
+    rollback.staged("0.1.0");
+    rollback.full_while = Some(previous_bundle.clone());
+    offer(
+        &mut rollback,
+        origin_with_digest("0.1.0", Some("xila"), &digest_a),
+        Mode::UpgradeOrDowngrade,
+    )
+    .unwrap();
+    assert_eq!(assert_consistent(&mut rollback).as_deref(), Some("0.1.0"));
+    assert_eq!(installed_origin(&mut rollback).unwrap().previous(), None);
+
+    let mut interrupted = memory.clone();
+    interrupted.staged("0.1.0");
+    interrupted.budget = Some(3);
+    assert!(
+        offer(
+            &mut interrupted,
+            origin_with_digest("0.1.0", Some("xila"), &digest_a),
+            Mode::UpgradeOrDowngrade,
+        )
+        .is_err()
+    );
+    assert!(!interrupted.entries.contains_key(BUNDLE));
+    interrupted.restart();
+    interrupted.full_while = Some(previous_bundle);
+    block_on(installation::recover(&mut interrupted, &LAYOUT)).unwrap();
+    assert_eq!(
+        assert_consistent(&mut interrupted).as_deref(),
+        Some("0.1.0")
+    );
+    assert_eq!(installed_origin(&mut interrupted).unwrap().previous(), None);
+
+    // A refused rename rolls back cleanly and keeps the existing previous entry.
+    let mut refused = memory.clone();
+    refused.staged("0.1.0");
+    refused.refused_rename = Some((staging, BUNDLE.into()));
+    assert_eq!(
+        offer(
+            &mut refused,
+            origin_with_digest("0.1.0", Some("xila"), &digest_a),
+            Mode::UpgradeOrDowngrade,
+        ),
+        Err(Error::Storage(Failure::NoSpace))
+    );
+    let recovery = block_on(installation::recover(&mut refused, &LAYOUT)).unwrap();
+    assert_eq!(recovery.transaction.unwrap().1, Outcome::RolledBack);
+    assert_eq!(assert_consistent(&mut refused).as_deref(), Some("0.2.0"));
+    assert_eq!(
+        installed_origin(&mut refused).unwrap().previous(),
+        Some(expected)
+    );
+
+    // Reusing the space of the old origin record works across every rollback cut.
+    for budget in 0.. {
+        let mut state = memory.clone();
+        state.staged("0.1.0");
+        state.budget = Some(budget);
+        let _ = offer(
+            &mut state,
+            origin_with_digest("0.1.0", Some("xila"), &digest_a),
+            Mode::UpgradeOrDowngrade,
+        );
+        let cut = state.off;
+        state.restart();
+        if !cut {
+            break;
+        }
+        state.full_while = Some(LAYOUT.origin(NAME));
+        for recovery_budget in 0.. {
+            let mut device = state.clone();
+            device.budget = Some(recovery_budget);
+            let recovered = block_on(installation::recover(&mut device, &LAYOUT)).is_ok();
+            device.restart();
+            if !recovered {
+                block_on(installation::recover(&mut device, &LAYOUT)).unwrap();
+            }
+            let version = assert_consistent(&mut device).unwrap();
+            let current = installed_origin(&mut device).unwrap();
+            let expected_previous = if version == "0.2.0" {
+                Some(expected)
+            } else {
+                assert_eq!(version, "0.1.0");
+                None
+            };
+            assert_eq!(current.previous(), expected_previous);
+            if recovered {
+                break;
+            }
+        }
+    }
 }
