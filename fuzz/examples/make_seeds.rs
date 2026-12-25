@@ -144,6 +144,10 @@ fn trust_chain_seed() -> Vec<u8> {
         version: 1_800_000_000,
         expires: 1_802_592_000,
         files: vec![
+            IndexFile {
+                withdrawn: Some("unsafe parser".into()),
+                ..listed("packages/example/xila/seed/0.0.9.json", &entry_bytes)
+            },
             listed("packages/example/xila/seed/0.1.0.json", &entry_bytes),
             listed("rotations/example/xila/seed/2.json", &rotation_bytes),
         ],
