@@ -22,7 +22,7 @@ pub const ORIGIN_FORMAT_VERSION: u32 = 3;
 
 /// Whether `url` is the base address of a registry: HTTPS with a host, without
 /// a slash at the end.
-pub(crate) fn valid_registry_url(url: &str) -> bool {
+pub fn valid_registry_url(url: &str) -> bool {
     is_https_url(url)
         && !url.starts_with("https:///")
         && !url.ends_with('/')
