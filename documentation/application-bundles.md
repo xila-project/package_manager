@@ -50,8 +50,11 @@ The builder refuses a file that Core would ignore, and an unknown key.
 
 The installer writes each file to
 `/system/services/<package-id>.<name>.json` and replaces the `@bundle/`
-references. A service runs as root, so the administrator must accept it with
-`package install --allow-services`. An installer without the feature
+references. A service starts at each boot without a login, so the administrator
+must accept it with `package install --allow-services`. The services of one
+package run as one user, which is not root. They can write in the home
+`/users/service.<package-id>`, which stays after a removal. A program that is not
+in the bundle must be executable for all users. An installer without the feature
 `package-services` refuses the package, because it would not work.
 
 ## Migrate from format 2
