@@ -35,7 +35,7 @@
     "generation": {
       "type": "integer",
       "minimum": 2,
-      "maximum": 33
+      "maximum": 4294967295
     },
     "previous_key": {
       "type": "string",

@@ -332,6 +332,67 @@ mod tests {
         publisher.accept("2.0.0", &second);
     }
 
+    /// A device follows at most 32 records in one synchronization, but the
+    /// package continues to have new keys.
+    #[test]
+    fn downloads_more_records_than_a_device_follows() {
+        let publisher = Publisher::new();
+        let path = |name: &str| publisher.path(name);
+        let mut previous = "second".to_string();
+        for generation in 3..=34 {
+            let key = format!("key-{generation}");
+            let (seed, public) = (path(&format!("{key}.seed")), path(&format!("{key}.pub")));
+            crate::key::generate(&seed, &public, Suite::Ed25519).unwrap();
+            let record = path("registry").join(trust::rotation_path(NAME, generation));
+            let previous_seed = path(&format!("{previous}.seed"));
+            rotate(NAME, generation, &previous_seed, &public, &record).unwrap();
+            previous = key;
+        }
+        publisher.archive("3.0.0", &previous, "3.0.0", b"\0asm");
+        entry(
+            &path("3.0.0.xpk"),
+            &path(&format!("{previous}.pub")),
+            34,
+            &format!("{URL}/3.0.0.xpk"),
+            &path("registry").join(format!("{ENTRY}/3.0.0.json")),
+        )
+        .unwrap();
+        publisher.publish();
+
+        let mut expected = vec![
+            ROOT_PATH.to_string(),
+            INDEX_PATH.into(),
+            format!("{ENTRY}/3.0.0.json"),
+        ];
+        expected.extend((2..=34).map(|generation| trust::rotation_path(NAME, generation)));
+        let expected: Vec<_> = expected.iter().map(String::as_str).collect();
+        publisher.accept("3.0.0", &expected);
+
+        // The same check as on a device with the first key, then with the second.
+        let registry = path("registry");
+        let check = |installed: &str| {
+            let file = |version: &str| registry.join(format!("{ENTRY}/{version}.json"));
+            check_rotation(&registry, &file(installed), &file("3.0.0"))
+        };
+        assert!(check("1.0.0").is_err());
+        check("2.0.0").unwrap();
+    }
+
+    #[test]
+    fn refuses_an_entry_whose_key_does_not_end_the_rotations() {
+        let publisher = Publisher::new();
+        publisher.download_at("2.0.0", NOW).unwrap();
+        let repository = fs::read(publisher.path("example.json")).unwrap();
+        let repository = decode_repository(&repository).unwrap();
+        let copy = RegistryCopy::open(publisher.path("output"), &repository, NOW).unwrap();
+        let mut entry = copy.entry(NAME, "2.0.0").unwrap();
+        copy.verify_rotations(&entry).unwrap();
+        let first = read_public_key(&publisher.path("first.pub")).unwrap();
+        entry.package_key = PackageKey::new(2, &first).unwrap();
+        let error = copy.verify_rotations(&entry).unwrap_err().to_string();
+        assert!(error.contains("rotations"), "{error}");
+    }
+
     /// A later publisher adds a member to each document. This command reads them
     /// as a device does. The check of a publication refuses them.
     #[test]

@@ -8,7 +8,7 @@ use alloc::{format, string::String, vec::Vec};
 use miniserde::{Deserialize, Serialize};
 
 use crate::{
-    Error, MAX_KEY_GENERATION, PackageKey, decode_versioned, registry::valid_key_identifier,
+    Error, PackageKey, decode_versioned, registry::valid_key_identifier,
     repository::valid_registry_url, require_canonical, trust::valid_digest, valid_identifier,
     valid_version,
 };
@@ -21,7 +21,8 @@ pub const FLEET_LIST_DOMAIN: &[u8] = b"XILA-FLEET-LIST-V1\0";
 /// [`crate::Rotation`] with the name of the fleet. A record of a package key
 /// has another domain.
 pub const FLEET_KEY_ROTATION_DOMAIN: &[u8] = b"XILA-FLEET-KEY-ROTATION-V1\0";
-/// Maximum length of the canonical JSON document, without its signature.
+/// Maximum length of the canonical JSON document, without its signature. A list
+/// usually reaches this limit before [`MAX_FLEET_LIST_NAMES`].
 pub const MAX_FLEET_LIST_BYTES: usize = 4096;
 /// Maximum number of names in the packages and in `remove` together.
 pub const MAX_FLEET_LIST_NAMES: usize = 32;
@@ -83,7 +84,7 @@ impl FleetList {
         };
         if !valid_identifier(&self.fleet)
             || !valid_key_identifier(&self.group)
-            || !(1..=MAX_KEY_GENERATION).contains(&self.key_generation)
+            || self.key_generation == 0
             || self.version == 0
             || names().count() > MAX_FLEET_LIST_NAMES
             || !self.registries.iter().enumerate().all(|(index, registry)| {
@@ -259,7 +260,6 @@ mod tests {
             |l: &mut FleetList| l.group = "North".into(),
             |l: &mut FleetList| l.group = "a".repeat(65),
             |l: &mut FleetList| l.key_generation = 0,
-            |l: &mut FleetList| l.key_generation = MAX_KEY_GENERATION + 1,
             |l: &mut FleetList| l.version = 0,
             |l: &mut FleetList| l.registries[0].url = "http://registry.example.com".into(),
             |l: &mut FleetList| l.registries[0].url = "https://registry.example.com/".into(),

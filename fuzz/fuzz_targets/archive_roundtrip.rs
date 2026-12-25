@@ -15,12 +15,7 @@ fuzz_target!(|data: &[u8]| {
     let Ok(parsed) = manifest::decode(data) else {
         return;
     };
-    if parsed.files.is_empty()
-        || parsed
-            .files
-            .iter()
-            .any(|file| !file.path.is_ascii() || file.path.len() > 99)
-    {
+    if parsed.files.is_empty() {
         return;
     }
     let total: u64 = parsed.files.iter().map(|file| file.size).sum();

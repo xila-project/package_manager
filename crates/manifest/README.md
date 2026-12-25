@@ -96,10 +96,10 @@ feature off. With the feature off the crate contains no code for the lists.
 
 | Field | Limit |
 |---|---|
-| Canonical document | 4096 bytes |
+| Canonical document | 4096 bytes. A list usually reaches this limit before the limit of the names |
 | `fleet` | the form of a package identifier |
 | `group` | 1 to 64 characters `a`-`z`, `0`-`9` and `-`, without `-` at the start or the end |
-| `key_generation` | 1 to 33 |
+| `key_generation` | not 0 |
 | `version` | one more than the previous list of the group, not 0 |
 | `registries` | each address one time, with at least one package |
 | `packages` and `remove` | at most 32 names together, each name one time |

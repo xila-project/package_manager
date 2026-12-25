@@ -129,7 +129,7 @@ class RegistryTrustSchemaTests(unittest.TestCase):
         validator.validate(rotation)
         for field, value in [
             ("generation", 1),
-            ("generation", 34),
+            ("generation", 4294967296),
             ("name", "xila.clock"),
             ("previous_key", "AAAA"),
             ("new_key", "AAAA"),

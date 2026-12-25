@@ -57,7 +57,7 @@ pub use repository::{
     encode_origin, encode_repository, index_packages, index_versions, index_withdrawn_versions,
 };
 pub use rotation::{
-    MAX_KEY_GENERATION, MAX_ROTATION_BYTES, PackageKey, ROTATION_DOMAIN, ROTATION_FORMAT_VERSION,
+    MAX_ROTATION_BYTES, MAX_ROTATION_RECORDS, PackageKey, ROTATION_DOMAIN, ROTATION_FORMAT_VERSION,
     ROTATION_SCHEMA_URL, Rotation, decode_rotation, encode_rotation,
 };
 pub use trust::{
@@ -233,7 +233,6 @@ pub fn is_bundle_shortcut(path: &str) -> bool {
             })
 }
 
-/// Reject unsafe relative paths, reserved metadata names, and traversal.
 /// Whether `path` is a safe bundle-relative file directly inside
 /// [`EXECUTABLES_DIRECTORY`], e.g. `executables/clock.wasm`.
 pub fn is_bundle_executable(path: &str) -> bool {
@@ -258,12 +257,16 @@ pub fn starts_own_program(bundle: &str, program: &str, arguments: &[String]) -> 
             && arguments.first().is_some_and(|argument| owns(argument)))
 }
 
+/// Maximum length of the path of a bundle file, for the name field of USTAR.
+pub const MAX_PATH_BYTES: usize = 99;
+
+/// Reject unsafe relative paths, reserved metadata names, and traversal. A path
+/// has at most [`MAX_PATH_BYTES`] printable ASCII characters without `\`.
 pub fn validate_path(path: &str) -> Result<(), Error> {
     if path.is_empty()
-        || path.len() > 200
+        || path.len() > MAX_PATH_BYTES
         || path.starts_with('/')
-        || path.contains('\\')
-        || path.bytes().any(|b| b < 0x20 || b == 0x7f)
+        || !path.bytes().all(|b| matches!(b, b' '..=b'~') && b != b'\\')
         || path
             .split('/')
             .any(|part| part.is_empty() || part == "." || part == "..")
@@ -708,6 +711,17 @@ mod tests {
         let mut m = example();
         m.files[0].path = "../escape".to_string();
         assert_eq!(validate(&m), Err(Error::InvalidPath));
+        let path = |length: usize| alloc::format!("resources/{}", "~".repeat(length - 10));
+        assert_eq!(validate_path(&path(MAX_PATH_BYTES)), Ok(()));
+        for refused in [
+            &*path(MAX_PATH_BYTES + 1),
+            "caf\u{e9}",
+            "a\u{7f}",
+            "a\nb",
+            "a\\b",
+        ] {
+            assert_eq!(validate_path(refused), Err(Error::InvalidPath), "{refused}");
+        }
         m = example();
         m.files.push(m.files[0].clone());
         assert_eq!(validate(&m), Err(Error::DuplicatePath));

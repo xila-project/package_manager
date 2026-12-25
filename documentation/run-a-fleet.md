@@ -185,8 +185,11 @@ To leave the fleet, root removes `fleet.json` first, then `fleet.list` and
 4. Copy the complete `site/` to the server in one step.
 5. Prepare the next record, from the spare key to a new spare key.
 
-Keep all the published records, for devices that were off for a long time. A fleet
-key can change 32 times.
+Keep all the published records, for devices that were off for a long time. A device
+follows at most 32 changes of the key in one synchronization, and saves the new key
+only with an accepted list. A device that is more than 32 changes behind thus refuses
+each list. Write its files again with `fleet device`, which uses the present key. Then
+leave the fleet on the device, and [add the device again](#add-a-device-that-already-runs).
 
 | Event | Action |
 |---|---|
@@ -201,4 +204,6 @@ key can change 32 times.
   and no device reports it. Compare the public file with your file from another
   network.
 - A device without `fleet.list` accepts each old list of the present key.
-- A list has at most 32 names and 4,096 bytes.
+- A list has at most 4,096 bytes and at most 32 names. The bytes are the real
+  limit: a list of 28 packages can be too long. `fleet sign` refuses a list that
+  is too long, before it signs.

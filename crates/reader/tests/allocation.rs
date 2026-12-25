@@ -107,7 +107,7 @@ fn large_manifest_archive(sign: bool) -> (Vec<u8>, SuitePublicKey, usize, usize)
         } else {
             format!("resources/{file_padding}_{index:03}.bin")
         };
-        assert!(path.len() <= 200);
+        assert!(path.len() <= 99);
         let mut hasher = FileHasher::new(&path).unwrap();
         hasher.update(&payload_bytes).unwrap();
         files.push(hasher.finish().unwrap());
