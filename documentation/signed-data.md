@@ -237,6 +237,25 @@ fi
   binds the identifier, the next generation and both keys. The host writes it
   with `xila-package registry rotate` (`crates/builder/src/registry.rs`).
 
+### Fleet list `1/<group>.list` (format version 1)
+
+- Exact bytes signed: the bytes of the file after the signature, at most 4096
+  bytes. They are one canonical JSON document.
+- Domain: `XILA-FLEET-LIST-V1\0` (`FLEET_LIST_DOMAIN`,
+  `crates/manifest/src/fleet.rs`).
+- Stored signature: at the start of the same file, with its suite byte. The
+  suite byte gives the length of the signature.
+- Signed by: the fleet key of the owner of the devices. This key is outside the
+  package trust chain, and `root.json` does not list it.
+- Verified by: the fleet key that root accepted on the device. The list must
+  also name the fleet, the group and the key generation of the device. The
+  version must not be lower than the one of the saved list, and an equal version
+  needs the same document.
+- Each package has the SHA-256 of its archive. The list does not replace the
+  registry entry: the device verifies the entry and the package key as for each
+  other installation ([decision
+  0033](decisions/0033-pin-exact-packages-in-fleet-lists.md)).
+
 ### Package manifest `.xila/manifest.json` inside the `.xpk` (format version 4)
 
 - Exact bytes signed: the exact manifest JSON bytes of the first TAR entry,
@@ -303,7 +322,7 @@ the registry entry's archive URL, SHA-256 and size.
 [`tests/fixtures/golden/`](../tests/fixtures/golden/README.md) holds a
 checked-in set of signed objects produced by the host signing code from fixed
 test keys: `root.json`, `index.json`, a registry entry, a rotation record, a
-package manifest with its signature and payload, and the complete `.xpk`.
+fleet list, a package manifest with its signature and payload, and the complete `.xpk`.
 The tests re-sign every document on the host and compare the bytes exactly,
 then verify the same files with the `no_std` verifier and reject one-byte
 changes:

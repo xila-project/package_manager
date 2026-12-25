@@ -7,11 +7,13 @@ are test keys, never secrets; they exist only to make signing reproducible.
 | File | Content |
 |---|---|
 | `test-root.seed`, `test-repository.seed`, `test-package.seed` | `XILA-SEED-V1` framed Ed25519 seeds of the root, repository and package keys |
+| `test-fleet.seed`, `test-fleet.pub` | The seed and the public key of the fleet key |
 | `test-root.pub`, `test-repository.pub`, `test-package.pub`, `test-next.pub` | The suite-tagged 33-byte public keys |
 | `root.json` + `root.json.sig` | Registry root signed by the root key |
 | `index.json` + `index.json.sig` | Registry index signed by the repository key |
 | `packages/dev/xila/clock/0.1.0.json` + `.sig` | Registry entry signed by the repository key; pins the package key and the archive |
 | `rotations/dev/xila/clock/2.json` + `.sig` | Rotation record signed by the previous package key |
+| `fleet/1/north.list` | Fleet list: the signature of the fleet key, then the document. It pins `clock.xpk` |
 | `manifest.json` + `manifest.sig` | Package manifest and its detached signature (the `.xila/manifest.json` and `.xila/manifest.sig` entries of the archive) |
 | `executables/clock.wasm` | The one payload file listed in the manifest inventory |
 | `clock.xpk` | The complete archive built by `xila-package-writer` from the manifest, signature and payload |
