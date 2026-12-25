@@ -17,6 +17,16 @@ journal. Pass the ordered rotation records for generations after the
 installed key through the offered key. An upgrade that rolls back does not
 change the origin record, so the previous key stays.
 
+On an authenticated upgrade to a strictly newer semantic version that keeps
+the same repository and package key, `installation::activate` writes the
+replaced version and archive SHA-256 into the optional `previous_version`
+and `previous_archive_sha256` fields of the new origin record
+([decision 0038](decisions/0038-record-previous-version-in-origin.md)).
+Fresh installations, downgrades, key rotations, key discards, untrusted local
+installations and upgrades of bundles without an origin record clear both
+fields and omit them from the JSON file. Any values passed by the caller are
+ignored.
+
 ## Layout
 
 | Path | Content |
