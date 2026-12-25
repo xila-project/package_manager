@@ -144,6 +144,12 @@ authorization formats are retired. Published releases and tags are preserved.
 
 ## Withdraw a version
 
+> [!WARNING]
+> Do not sign a withdrawal while a device in use has an installer without
+> [applications#722](https://github.com/xila-project/applications/pull/722). That
+> installer refuses the complete index, so the device can install and upgrade no
+> package from the registry. Update the firmware of the devices first.
+
 A published version can have a security problem. The registry can withdraw it with
 a reason ([decision 0035](decisions/0035-withdraw-a-version-in-the-signed-index.md)):
 

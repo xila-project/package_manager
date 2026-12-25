@@ -377,9 +377,10 @@ These facts are correct on 23 December 2026, for Platforms commit `981dd1d8`.
   ([core#1008](https://github.com/xila-project/core/issues/1008)).
 - **Withdrawal.** `xila-package` can
   [withdraw a version](registry-trust.md#withdraw-a-version). Do not use this yet:
-  an installer without this function refuses the complete index of a registry
-  that has a withdrawn version
-  ([package_manager#169](https://github.com/xila-project/package_manager/issues/169)).
+  an installer without
+  [applications#722](https://github.com/xila-project/applications/pull/722) refuses
+  the complete index of a registry that has a withdrawn version. Update the firmware
+  of the devices first.
 - **Tests.** The commands of this guide were tested on Linux, with the `package`
   command in its host test environment and a local server without TLS. An
   installation from a private registry was not tested on a board or over HTTPS.
