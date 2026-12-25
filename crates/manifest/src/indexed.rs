@@ -12,8 +12,9 @@ use miniserde::Deserialize;
 
 use crate::{
     Error, FORMAT_VERSION, MAX_FILES, Manifest, ManifestFile, Metadata, SCHEMA_URL, XilaVersion,
-    add_entry_size, decode_versioned, paths_collide, require_canonical,
-    require_canonical_with_inventory, validate_entry_digest, validate_entry_path, validate_head,
+    add_entry_size, capability::unknown_optional, decode_versioned, paths_collide,
+    require_canonical, require_canonical_with_inventory, validate_entry_digest,
+    validate_entry_path, validate_head,
 };
 
 /// Longest accepted JSON text of one inventory entry. A canonical entry holds
@@ -154,6 +155,45 @@ impl IndexedManifest {
     /// The exact canonical JSON of the manifest.
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    /// The JSON of the manifest without the optional capabilities that this
+    /// version does not define.
+    ///
+    /// An installer stores this form as the record of what the administrator
+    /// approved. A later firmware that defines the name then does not find it.
+    /// The result is canonical, but the publisher did not sign it.
+    pub fn bytes_without_unknown_capabilities(&self) -> Vec<u8> {
+        const KEY: &[u8] = b"\"capabilities\":[";
+        // The text is canonical: a quote in an earlier value has an escape, and
+        // the form of a capability has no bracket. Both positions exist.
+        let start = self
+            .bytes
+            .windows(KEY.len())
+            .position(|window| window == KEY)
+            .map_or(0, |position| position + KEY.len());
+        let end = self.bytes[start..]
+            .iter()
+            .position(|byte| *byte == b']')
+            .map_or(start, |position| start + position);
+        let mut bytes = Vec::with_capacity(self.bytes.len());
+        bytes.extend_from_slice(&self.bytes[..start]);
+        for entry in self.bytes[start..end].split(|byte| *byte == b',') {
+            let unknown = unknown_optional(self.capabilities()).any(|name| {
+                entry
+                    .strip_prefix(b"\"")
+                    .and_then(|entry| entry.strip_suffix(b"?\""))
+                    == Some(name.as_bytes())
+            });
+            if !unknown {
+                if bytes.len() > start {
+                    bytes.push(b',');
+                }
+                bytes.extend_from_slice(entry);
+            }
+        }
+        bytes.extend_from_slice(&self.bytes[end..]);
+        bytes
     }
 
     /// The `$schema` editor hint, when the manifest carries it.
@@ -312,6 +352,28 @@ mod tests {
 
     fn encoded(manifest: &Manifest) -> Vec<u8> {
         miniserde::json::to_string(manifest).into_bytes()
+    }
+
+    #[test]
+    fn leaves_out_the_unknown_optional_capabilities_only() {
+        for (entries, kept) in [
+            (vec![], vec![]),
+            (vec!["later?"], vec![]),
+            (vec!["storage"], vec!["storage"]),
+            (vec!["later?", "storage?"], vec!["storage?"]),
+            (
+                vec!["storage", "later?", "devices.audio?", "last?"],
+                vec!["storage", "devices.audio?"],
+            ),
+        ] {
+            let mut manifest = example();
+            manifest.capabilities = entries.iter().map(ToString::to_string).collect();
+            let indexed = IndexedManifest::decode(encoded(&manifest)).unwrap();
+            let bytes = indexed.bytes_without_unknown_capabilities();
+            manifest.capabilities = kept.iter().map(ToString::to_string).collect();
+            assert_eq!(bytes, encoded(&manifest), "{entries:?}");
+            assert!(IndexedManifest::decode(bytes).is_ok());
+        }
     }
 
     #[test]

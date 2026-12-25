@@ -4,6 +4,7 @@
 
 extern crate alloc;
 
+pub mod capability;
 pub mod developer;
 #[cfg(feature = "fleet")]
 pub mod fleet;
@@ -21,6 +22,7 @@ pub mod transaction;
 pub mod trust;
 mod xila_version;
 use alloc::{string::String, vec::Vec};
+pub use capability::{CAPABILITIES, CapabilitySet};
 pub use developer::{
     DEVELOPER_FORMAT_VERSION, DEVELOPER_MANIFEST_FILENAME, DEVELOPER_SCHEMA_URL, DeveloperManifest,
     decode_developer, encode_developer,
@@ -91,6 +93,8 @@ pub const SIGNATURE_PATH: &str = ".xila/manifest.sig";
 /// `/applications/executables`. A bundle is the extracted archive itself:
 /// `.xila/` metadata, `executables/`, resources and `shortcuts/`.
 pub const EXECUTABLES_DIRECTORY: &str = "executables";
+/// The program that runs WebAssembly executables on a device.
+pub const WEBASSEMBLY_RUNNER: &str = "/applications/executables/wasm";
 /// Bundle directory that contains launcher shortcut descriptors.
 pub const SHORTCUTS_DIRECTORY: &str = "shortcuts";
 /// Maximum size in bytes of one shortcut descriptor.
@@ -112,6 +116,8 @@ pub enum Error {
     InvalidSize,
     InvalidTarget,
     InvalidFileList,
+    /// A capability has a wrong form or occurs two times, or there are too many.
+    InvalidCapability,
     InvalidSchema,
     InvalidMetadata,
     InvalidRegistryEntry,
@@ -152,6 +158,7 @@ pub struct Manifest {
     pub target: String,
     /// Minimum compatible Xila release.
     pub xila_version: XilaVersion,
+    /// Requested directories and devices. See [`capability`].
     pub capabilities: Vec<String>,
     pub files: Vec<ManifestFile>,
     /// Descriptive catalog information copied from the developer manifest.
@@ -237,6 +244,20 @@ pub fn is_bundle_executable(path: &str) -> bool {
             .is_some_and(|name| !name.is_empty() && !name.contains('/'))
 }
 
+/// Whether a shortcut or a service starts a program of its own bundle: directly,
+/// or as the first argument of the WebAssembly runner. An option before that
+/// argument could give the program more than the manifest does. `bundle` is the
+/// prefix of the files of the bundle, with the final `/`.
+pub fn starts_own_program(bundle: &str, program: &str, arguments: &[String]) -> bool {
+    let owns = |path: &str| {
+        path.strip_prefix(bundle)
+            .is_some_and(|path| validate_path(path).is_ok())
+    };
+    owns(program)
+        || (program == WEBASSEMBLY_RUNNER
+            && arguments.first().is_some_and(|argument| owns(argument)))
+}
+
 pub fn validate_path(path: &str) -> Result<(), Error> {
     if path.is_empty()
         || path.len() > 200
@@ -284,13 +305,6 @@ pub(crate) fn validate_target(target: &str) -> Result<(), Error> {
     Ok(())
 }
 
-pub(crate) fn validate_capabilities(capabilities: &[String]) -> Result<(), Error> {
-    if capabilities.len() > 32 || capabilities.iter().any(|c| c.is_empty() || c.len() > 64) {
-        return Err(Error::InvalidFileList);
-    }
-    Ok(())
-}
-
 /// Validate the fields of a manifest other than its file inventory.
 pub(crate) fn validate_head(manifest: &Manifest) -> Result<(), Error> {
     if manifest
@@ -304,7 +318,7 @@ pub(crate) fn validate_head(manifest: &Manifest) -> Result<(), Error> {
         return Err(Error::UnsupportedVersion);
     }
     validate_identity(&manifest.name, &manifest.version, &manifest.target)?;
-    validate_capabilities(&manifest.capabilities)?;
+    capability::validate(&manifest.capabilities)?;
     if manifest.files.len() > MAX_FILES {
         return Err(Error::InvalidFileList);
     }
@@ -566,6 +580,36 @@ mod tests {
 
     use super::*;
     use alloc::{string::ToString, vec};
+
+    #[test]
+    fn a_shortcut_starts_only_a_program_of_its_bundle() {
+        let guest = "@bundle/executables/a.wasm";
+        for (expected, program, arguments) in [
+            (true, WEBASSEMBLY_RUNNER, vec![guest, "--", "/any"]),
+            (true, guest, vec![]),
+            (false, WEBASSEMBLY_RUNNER, vec![]),
+            (
+                false,
+                WEBASSEMBLY_RUNNER,
+                vec!["--developer-mode", "--allow", "root", guest],
+            ),
+            (false, WEBASSEMBLY_RUNNER, vec!["/users/a/b.wasm"]),
+            (
+                false,
+                WEBASSEMBLY_RUNNER,
+                vec!["@bundle/../b/executables/b.wasm"],
+            ),
+            (false, "@bundle/../../executables/shell", vec![guest]),
+            (false, "/applications/executables/shell", vec![guest]),
+        ] {
+            let arguments: Vec<String> = arguments.iter().map(ToString::to_string).collect();
+            assert_eq!(
+                starts_own_program("@bundle/", program, &arguments),
+                expected,
+                "{program} {arguments:?}"
+            );
+        }
+    }
 
     pub fn example() -> Manifest {
         Manifest {

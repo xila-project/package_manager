@@ -99,7 +99,7 @@ impl RegistryEntry {
             return Err(Error::UnsupportedVersion);
         }
         crate::validate_identity(&self.name, &self.version, &self.target)?;
-        crate::validate_capabilities(&self.capabilities)?;
+        crate::capability::validate(&self.capabilities)?;
         if let Some(metadata) = &self.metadata {
             metadata.validate()?;
         }

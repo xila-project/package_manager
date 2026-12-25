@@ -131,6 +131,14 @@ let json = encode(&manifest).unwrap();
 assert_eq!(decode(json.as_bytes()).unwrap(), manifest);
 ```
 
+## Capabilities
+
+`capability` defines the names of the directories and devices that a package can
+ask for. `CapabilitySet` holds the entries of a manifest as two masks. An installer
+stores `IndexedManifest::bytes_without_unknown_capabilities`, so that a later firmware
+does not find a name that nobody approved. The
+[capability names](../../documentation/capabilities.md) have a page of their own.
+
 ## Trust boundary
 
 `decode` and `validate` perform structural validation only. They do **not**
