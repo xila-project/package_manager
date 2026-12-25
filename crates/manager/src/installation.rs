@@ -36,7 +36,7 @@
 //! every temporary entry of the bundles directory. No background task is
 //! needed: running recovery before the next package operation is enough.
 
-use alloc::{format, string::String, vec::Vec};
+use alloc::{boxed::Box, format, string::String, vec::Vec};
 use core::fmt;
 
 use crate::trust::{SignedRotation, parse_package_key, verify_key_continuity};
@@ -233,7 +233,7 @@ pub enum Activated {
     Installed,
     Upgraded {
         /// `None` for a bundle installed without an origin (seeded in the image).
-        previous: Option<Origin>,
+        previous: Option<Box<Origin>>,
     },
 }
 
@@ -681,7 +681,7 @@ pub async fn activate<S: Storage>(
         Outcome::RolledBack => Err(Error::InvalidStaging),
         Outcome::Completed if mode == Mode::Install => Ok(Activated::Installed),
         Outcome::Completed => Ok(Activated::Upgraded {
-            previous: journal.previous_origin,
+            previous: journal.previous_origin.map(Box::new),
         }),
     }
 }

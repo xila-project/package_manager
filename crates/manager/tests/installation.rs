@@ -510,7 +510,7 @@ fn upgrade_replaces_the_bundle_and_keeps_user_data() {
     assert_eq!(
         activate(&mut memory, "0.2.0", Mode::Upgrade),
         Ok(Activated::Upgraded {
-            previous: Some(origin("0.1.0", Some("xila")))
+            previous: Some(Box::new(origin("0.1.0", Some("xila"))))
         })
     );
     // The 0.1.0 entrypoint is gone with the old bundle; the data stays.
@@ -609,7 +609,7 @@ fn only_an_explicit_request_discards_the_developer_key_of_a_local_installation()
             Mode::UpgradeDiscardingKey
         ),
         Ok(Activated::Upgraded {
-            previous: Some(pinned)
+            previous: Some(Box::new(pinned))
         })
     );
     assert_eq!(assert_consistent(&mut memory).as_deref(), Some("0.2.0"));
@@ -683,7 +683,7 @@ fn only_an_explicit_request_installs_an_older_version() {
     assert_eq!(
         activate(&mut memory, "0.1.0", Mode::UpgradeOrDowngrade),
         Ok(Activated::Upgraded {
-            previous: Some(pinned.clone())
+            previous: Some(Box::new(pinned.clone()))
         })
     );
     assert_eq!(assert_consistent(&mut memory).as_deref(), Some("0.1.0"));
