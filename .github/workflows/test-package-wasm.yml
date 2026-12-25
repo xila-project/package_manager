@@ -47,8 +47,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 tools/download_builder.py \
-            --release xila-package-builder-v0.8.0 \
-            --sha256 49c09a6706437153ed4602930bb0d9725698530b22a248830923b43e3d15ea38 \
+            --release xila-package-builder-v0.11.0 \
+            --sha256 f6c72fd9d5cc9b0c2c4bdaf402667188076b415cf296aaf7c93a507bbb09f99e \
             --output "$RUNNER_TEMP/release-builder-smoke/xila-package"
           "$RUNNER_TEMP/release-builder-smoke/xila-package" --version
       - name: "Setup | Minimal valid Wasm fixture"
