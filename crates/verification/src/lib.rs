@@ -18,4 +18,7 @@ pub use signature::{PublicKey, SignatureVerifier};
 pub mod anchors;
 
 mod suite;
-pub use suite::{MAX_PUBLIC_KEY_BYTES, MAX_SIGNATURE_BYTES, SignedDocument, Suite, SuitePublicKey};
+pub use suite::{
+    DocumentVerifier, MAX_PUBLIC_KEY_BYTES, MAX_SIGNATURE_BYTES, SignedDocument, Suite,
+    SuitePublicKey,
+};

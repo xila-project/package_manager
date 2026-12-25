@@ -162,59 +162,134 @@ impl SuitePublicKey {
 
     /// Verify both components of a hybrid over the same pure signature message.
     pub fn verify_document(&self, domain: &[u8], document: &[u8], signature: &[u8]) -> Result<()> {
+        let mut verifier = self.verify_document_stream(domain, document.len(), signature)?;
+        verifier.update(document);
+        verifier.verify()
+    }
+
+    /// Start the verification of a canonical document of `length` bytes that
+    /// the caller gives in chunks. The length comes first in the signed message,
+    /// so a document of another length does not verify.
+    pub fn verify_document_stream<'a>(
+        &self,
+        domain: &[u8],
+        length: usize,
+        signature: &'a [u8],
+    ) -> Result<DocumentVerifier<'a>> {
         let suite = self.suite();
         if Suite::from_signature(signature)? != suite {
             return Err(Error::SuiteMismatch);
         }
-        let message = self.document(domain, document)?;
-        let parts = message.parts();
-        if suite.has_slh_dsa() && !cfg!(feature = "slh-dsa-sha2-128s") {
+        if suite.has_ed25519() && !cfg!(feature = "ed25519")
+            || suite.has_slh_dsa() && !cfg!(feature = "slh-dsa-sha2-128s")
+        {
             return Err(Error::UnsupportedSuite);
         }
-        if suite.has_ed25519() {
-            verify_ed25519(
-                suite,
-                self.0[1..33].try_into().expect("checked public key length"),
-                signature[1..65]
-                    .try_into()
-                    .expect("checked signature length"),
-                &parts,
-            )?;
+        let length = u32::try_from(length).map_err(|_| Error::MessageTooLong)?;
+        let mut verifier = DocumentVerifier::new(*self, signature)?;
+        for part in [domain, self.as_bytes(), &length.to_le_bytes()] {
+            verifier.update(part);
+        }
+        Ok(verifier)
+    }
+}
+
+/// Incremental verification of a signed document, created by
+/// [`SuitePublicKey::verify_document_stream`].
+///
+/// It holds the hash states of the components and makes no heap allocation. Only
+/// [`verify`](Self::verify) returning `Ok` proves the signature.
+pub struct DocumentVerifier<'a> {
+    key: SuitePublicKey,
+    /// The SLH-DSA check at the end reads it.
+    #[cfg_attr(not(feature = "slh-dsa-sha2-128s"), allow(dead_code))]
+    signature: &'a [u8],
+    #[cfg(feature = "ed25519")]
+    ed25519: Option<crate::SignatureVerifier>,
+    #[cfg(feature = "slh-dsa-sha2-128s")]
+    slh_dsa: Option<sha2::Sha256>,
+}
+
+// Without a suite, nothing reads the arguments: `verify_document_stream` returns
+// an error before it.
+#[cfg_attr(not(feature = "ed25519"), allow(unused_variables))]
+impl<'a> DocumentVerifier<'a> {
+    /// The caller checked that `signature` has the suite of `key`, and that this
+    /// build has each component of it.
+    fn new(key: SuitePublicKey, signature: &'a [u8]) -> Result<Self> {
+        let suite = key.suite();
+        #[cfg(feature = "ed25519")]
+        let ed25519 = if suite.has_ed25519() {
+            let signature = signature[1..65]
+                .try_into()
+                .expect("checked signature length");
+            Some(
+                crate::PublicKey::from_slice(&key.0[1..33])
+                    .map_err(|_| Error::InvalidSuitePublicKey(suite))?
+                    .verify_stream(signature)?,
+            )
+        } else {
+            None
+        };
+        #[cfg(feature = "slh-dsa-sha2-128s")]
+        let slh_dsa = if suite.has_slh_dsa() {
+            let (key, signature) = slh_dsa_parts(&key, signature);
+            slh_dsa::start_message(key, signature, b"")
+        } else {
+            None
+        };
+        Ok(Self {
+            key,
+            signature,
+            #[cfg(feature = "ed25519")]
+            ed25519,
+            #[cfg(feature = "slh-dsa-sha2-128s")]
+            slh_dsa,
+        })
+    }
+
+    /// Add the next bytes of the document.
+    pub fn update(&mut self, chunk: &[u8]) {
+        #[cfg(feature = "ed25519")]
+        if let Some(verifier) = &mut self.ed25519 {
+            verifier.update(chunk);
         }
         #[cfg(feature = "slh-dsa-sha2-128s")]
-        if suite.has_slh_dsa()
-            && !slh_dsa::verify_slh_dsa(
-                self.as_bytes()
-                    .last_chunk::<32>()
-                    .expect("checked public key length"),
-                signature
-                    .last_chunk::<SLH_DSA_SIGNATURE_BYTES>()
-                    .expect("checked signature length"),
-                &parts,
-                b"",
-            )
-        {
-            return Err(Error::InvalidSignature);
+        if let Some(message) = &mut self.slh_dsa {
+            sha2::Digest::update(message, chunk);
+        }
+    }
+
+    /// Check each component over the complete document.
+    pub fn verify(self) -> Result<()> {
+        let suite = self.key.suite();
+        #[cfg(feature = "ed25519")]
+        if suite.has_ed25519() {
+            self.ed25519.ok_or(Error::InvalidSignature)?.verify()?;
+        }
+        #[cfg(feature = "slh-dsa-sha2-128s")]
+        if suite.has_slh_dsa() {
+            let message = self.slh_dsa.ok_or(Error::InvalidSignature)?;
+            let (key, signature) = slh_dsa_parts(&self.key, self.signature);
+            if !slh_dsa::verify_slh_dsa(key, signature, message) {
+                return Err(Error::InvalidSignature);
+            }
         }
         Ok(())
     }
 }
 
-#[cfg(feature = "ed25519")]
-fn verify_ed25519(
-    suite: Suite,
-    key: &[u8; 32],
-    signature: &[u8; 64],
-    parts: &[&[u8]],
-) -> Result<()> {
-    crate::PublicKey::from_bytes(key)
-        .map_err(|_| Error::InvalidSuitePublicKey(suite))?
-        .verify_parts(parts, signature)
-}
-
-#[cfg(not(feature = "ed25519"))]
-fn verify_ed25519(_: Suite, _: &[u8; 32], _: &[u8; 64], _: &[&[u8]]) -> Result<()> {
-    Err(Error::UnsupportedSuite)
+#[cfg(feature = "slh-dsa-sha2-128s")]
+fn slh_dsa_parts<'a>(
+    key: &'a SuitePublicKey,
+    signature: &'a [u8],
+) -> (&'a [u8; 32], &'a [u8; SLH_DSA_SIGNATURE_BYTES]) {
+    (
+        key.as_bytes()
+            .last_chunk()
+            .expect("checked public key length"),
+        signature.last_chunk().expect("checked signature length"),
+    )
 }
 
 #[cfg(feature = "slh-dsa-sha2-128s")]

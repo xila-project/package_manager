@@ -167,22 +167,10 @@ fn wots_digits(node: &[u8; N]) -> [u32; WOTS_CHAINS] {
 }
 
 // A single MGF1 block supplies all 30 bytes of H_msg (FIPS 205, section 11.2.1).
-fn select_keys(
-    randomizer: &[u8],
-    key: &[u8],
-    context: &[u8],
-    parts: &[&[u8]],
-) -> ([u32; FORS_TREES], u64, u32) {
-    let mut inner = Sha256::new_with_prefix(randomizer)
-        .chain_update(key)
-        .chain_update([0, context.len() as u8])
-        .chain_update(context);
-    for part in parts {
-        inner.update(part);
-    }
+fn select_keys(randomizer: &[u8], key: &[u8], message: Sha256) -> ([u32; FORS_TREES], u64, u32) {
     let digest = Sha256::new_with_prefix(randomizer)
         .chain_update(&key[..N])
-        .chain_update(inner.finalize())
+        .chain_update(message.finalize())
         .chain_update([0u8; 4])
         .finalize();
     let mut fors_leaves = [0u32; FORS_TREES];
@@ -200,19 +188,33 @@ fn select_keys(
     (fors_leaves, tree, key_pair)
 }
 
+/// Start the hash of a message. The caller adds the message in chunks, then
+/// gives the state to [`verify_slh_dsa`]. `None` for a context that is too long.
+pub(super) fn start_message(
+    key: &[u8; PUBLIC_KEY_BYTES],
+    signature: &[u8; SIGNATURE_BYTES],
+    context: &[u8],
+) -> Option<Sha256> {
+    if context.len() > CONTEXT_MAX_BYTES {
+        return None;
+    }
+    Some(
+        Sha256::new_with_prefix(&signature[..N])
+            .chain_update(key)
+            .chain_update([0, context.len() as u8])
+            .chain_update(context),
+    )
+}
+
 // Keep the SLH-DSA frame separate from the Ed25519 check in a hybrid signature.
 #[inline(never)]
 pub(super) fn verify_slh_dsa(
     key: &[u8; PUBLIC_KEY_BYTES],
     signature: &[u8; SIGNATURE_BYTES],
-    parts: &[&[u8]],
-    context: &[u8],
+    message: Sha256,
 ) -> bool {
-    if context.len() > CONTEXT_MAX_BYTES {
-        return false;
-    }
     let mut state = State::new(&key[..N]);
-    let (fors_leaves, mut tree, mut key_pair) = select_keys(&signature[..N], key, context, parts);
+    let (fors_leaves, mut tree, mut key_pair) = select_keys(&signature[..N], key, message);
 
     let address = Address::new(0, tree);
     let tree_address = address.with_type(FORS_TREE, key_pair);
@@ -263,6 +265,20 @@ pub(super) fn verify_slh_dsa(
 mod tests {
     use super::*;
 
+    fn verify(
+        key: &[u8; PUBLIC_KEY_BYTES],
+        signature: &[u8; SIGNATURE_BYTES],
+        parts: &[&[u8]],
+        context: &[u8],
+    ) -> bool {
+        start_message(key, signature, context).is_some_and(|mut message| {
+            for part in parts {
+                message.update(part);
+            }
+            verify_slh_dsa(key, signature, message)
+        })
+    }
+
     #[test]
     fn verifies_nist_vector_in_parts_and_rejects_modified_signatures() {
         // NIST ACVP SLH-DSA-sigVer-FIPS205, group 19, test 258 (pure with context).
@@ -271,44 +287,31 @@ mod tests {
         let (signature, vector) = vector.split_first_chunk().unwrap();
         let (message, context) = vector.split_at(762);
         let parts: &[&[u8]] = &[&message[..63], b"", &message[63..]];
-        assert!(verify_slh_dsa(key, signature, parts, context));
+        assert!(verify(key, signature, parts, context));
         // Upstream negative cases: a changed message and a changed public key
         // must both fail verification.
         let mut changed_message = [0u8; 762];
         changed_message.copy_from_slice(message);
         changed_message[0] ^= 1;
-        assert!(!verify_slh_dsa(
-            key,
-            signature,
-            &[&changed_message],
-            context
-        ));
+        assert!(!verify(key, signature, &[&changed_message], context));
 
         let mut changed_key = *key;
         changed_key[PUBLIC_KEY_BYTES - 1] ^= 1;
-        assert!(!verify_slh_dsa(&changed_key, signature, parts, context));
+        assert!(!verify(&changed_key, signature, parts, context));
 
-        assert!(!verify_slh_dsa(key, signature, parts, b""));
+        assert!(!verify(key, signature, parts, b""));
         // Truncating the context length to one byte would preserve the signed bytes.
         let mut long_context = [0; 216 + 256];
         long_context[..216].copy_from_slice(context);
         long_context[216..].copy_from_slice(&message[..256]);
-        assert!(!verify_slh_dsa(
-            key,
-            signature,
-            &[&message[256..]],
-            &long_context
-        ));
+        assert!(!verify(key, signature, &[&message[256..]], &long_context));
 
         // Change the randomizer, a secret value and a sibling in each FORS tree,
         // then a chain and a sibling in every XMSS layer.
         let mut changed = *signature;
         let mut reject_change = |offset: usize| {
             changed[offset] ^= 1;
-            assert!(
-                !verify_slh_dsa(key, &changed, parts, context),
-                "byte {offset}"
-            );
+            assert!(!verify(key, &changed, parts, context), "byte {offset}");
             changed[offset] ^= 1;
         };
         reject_change(0);
