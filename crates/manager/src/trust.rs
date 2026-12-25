@@ -86,7 +86,7 @@ fn named_key(key: &NamedKey) -> Result<SuitePublicKey> {
     Ok(key.public_key_bytes()?)
 }
 
-pub(crate) fn signer(
+fn signer(
     keys: impl IntoIterator<Item = Result<SuitePublicKey>>,
     domain: &[u8],
     bytes: &[u8],
@@ -107,6 +107,30 @@ pub(crate) fn signer(
         }
     }
     found.ok_or(Error::InvalidSignature)
+}
+
+/// Verify a detached signature against one trusted public key.
+pub(crate) fn verify_signer(
+    key: &SuitePublicKey,
+    domain: &[u8],
+    bytes: &[u8],
+    signature: &[u8],
+) -> Result<()> {
+    let suite = Suite::from_signature(signature).map_err(verification_error)?;
+    if key.suite() != suite {
+        return Err(Error::InvalidSignature);
+    }
+    key.verify_document(domain, bytes, signature)
+        .map_err(verification_error)
+}
+
+/// Compute the SHA-256 digest of `bytes`.
+pub(crate) fn sha256(bytes: &[u8]) -> Result<[u8; 32]> {
+    let mut hasher = Sha256Verifier::new();
+    hasher
+        .update(bytes)
+        .and_then(|()| hasher.finalize())
+        .map_err(verification_error)
 }
 
 /// Authenticate a `root.json` and check its form. The signer must also be a
@@ -584,9 +608,7 @@ pub fn check_listed(index: &Index, path: &str, bytes: &[u8]) -> Result<()> {
 /// entry of a withdrawn version, so use [`check_listed`] for an installation.
 pub fn check_file(file: &IndexFile, bytes: &[u8]) -> Result<()> {
     let expected = decode_sha256(&file.sha256).map_err(|_| Error::NotListed)?;
-    let mut hasher = Sha256Verifier::new();
-    hasher.update(bytes).map_err(|_| Error::NotListed)?;
-    let digest = hasher.finalize().map_err(|_| Error::NotListed)?;
+    let digest = sha256(bytes).map_err(|_| Error::NotListed)?;
     if file.size != bytes.len() as u64 || digest != expected {
         return Err(Error::NotListed);
     }
@@ -638,7 +660,7 @@ pub(crate) fn verify_rotation_in(
         return Err(manifest::Error::TooLarge.into());
     }
     let current_key = parse_package_key(current)?;
-    signer([Ok(current_key)], domain, signed.bytes, signed.signature)?;
+    verify_signer(&current_key, domain, signed.bytes, signed.signature)?;
     let rotation = decode_rotation(signed.bytes)?;
     manifest::require_canonical(&rotation, signed.bytes)?;
     if rotation.name != name
@@ -709,10 +731,8 @@ fn check_continuity(
 /// Human-comparable fingerprint of a public key: the first 16 bytes of its
 /// SHA-256 as eight groups of four hexadecimal digits.
 pub fn fingerprint(public_key: &SuitePublicKey) -> String {
-    let mut hasher = Sha256Verifier::new();
     // A tagged key cannot exceed SHA-256's length limit.
-    let _ = hasher.update(public_key.as_bytes());
-    let digest = hasher.finalize().unwrap_or([0; 32]);
+    let digest = sha256(public_key.as_bytes()).unwrap_or([0; 32]);
     let mut output = String::with_capacity(39);
     for (index, pair) in digest[..16].chunks(2).enumerate() {
         if index > 0 {

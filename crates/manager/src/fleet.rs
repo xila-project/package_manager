@@ -14,11 +14,14 @@ use xila_package_manifest::{
     registry::valid_key_identifier, repository::valid_registry_url, valid_identifier,
     valid_version,
 };
-use xila_package_verification::{MAX_SIGNATURE_BYTES, Sha256Verifier};
+use xila_package_verification::MAX_SIGNATURE_BYTES;
 
 use crate::{
     index,
-    trust::{Error, Result, SignedRotation, signer, verification_error, verify_rotation_in},
+    trust::{
+        Error, Result, SignedRotation, sha256, verification_error, verify_rotation_in,
+        verify_signer,
+    },
 };
 
 const HEADER: &[u8] = b"{\"format_version\":1,\"fleet\":\"";
@@ -75,7 +78,7 @@ impl Fleet<'_> {
         // signed a very high version.
         if let Some(floor) = floor.filter(|floor| floor.generation == list.key_generation)
             && (list.version < floor.version
-                || (list.version == floor.version && digest(document)? != floor.digest))
+                || (list.version == floor.version && sha256(document)? != floor.digest))
         {
             return Err(Error::Rollback);
         }
@@ -100,7 +103,7 @@ impl Fleet<'_> {
         Ok(Floor {
             generation: header.generation,
             version: header.version,
-            digest: digest(document)?,
+            digest: sha256(document)?,
         })
     }
 
@@ -153,7 +156,7 @@ fn verify_file<'f>(key: &SuitePublicKey, file: &'f [u8]) -> Result<&'f [u8]> {
     if document.len() > MAX_FLEET_LIST_BYTES {
         return Err(manifest::Error::TooLarge.into());
     }
-    signer([Ok(*key)], FLEET_LIST_DOMAIN, document, signature)?;
+    verify_signer(key, FLEET_LIST_DOMAIN, document, signature)?;
     Ok(document)
 }
 
@@ -432,23 +435,14 @@ fn parse_for(
     Ok(header)
 }
 
-fn digest(document: &[u8]) -> Result<[u8; 32]> {
-    let mut hasher = Sha256Verifier::new();
-    hasher
-        .update(document)
-        .and_then(|()| hasher.finalize())
-        .map_err(verification_error)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use alloc::{format, vec};
     use ed25519_dalek::{Signer, SigningKey};
     use xila_package_manifest::{
-        FLEET_LIST_FORMAT_VERSION, FleetPackage, FleetRegistry, INDEX_DOMAIN, ROTATION_DOMAIN,
-        ROTATION_FORMAT_VERSION, Rotation, encode_fleet_list, encode_public_key, encode_rotation,
-        signed_message,
+        INDEX_DOMAIN, ROTATION_DOMAIN, ROTATION_FORMAT_VERSION, Rotation, encode_fleet_list,
+        encode_public_key, encode_rotation, signed_message,
     };
 
     const FLEET: &str = "com.example.greenhouses";

@@ -23,12 +23,15 @@ pub struct PackageKey {
 
 impl PackageKey {
     pub fn new(generation: u32, public_key: &crate::SuitePublicKey) -> Result<Self, Error> {
-        let key = Self {
+        if !(1..=MAX_KEY_GENERATION).contains(&generation)
+            || !crate::SuitePolicy::Ed25519OrHybrid.allows(public_key.suite())
+        {
+            return Err(Error::InvalidPackageKey);
+        }
+        Ok(Self {
             generation,
             public_key: encode_public_key(public_key),
-        };
-        key.validate()?;
-        Ok(key)
+        })
     }
 
     pub fn validate(&self) -> Result<(), Error> {

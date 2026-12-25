@@ -8,31 +8,50 @@ pub use xila_package_verification::{Suite, SuitePublicKey};
 
 const MAX_KEY_PAYLOAD_BYTES: usize = MAX_PUBLIC_KEY_BYTES - 1;
 
+fn base64_byte(value: u8) -> u8 {
+    match value {
+        0..=25 => b'A' + value,
+        26..=51 => b'a' + (value - 26),
+        52..=61 => b'0' + (value - 52),
+        62 => b'+',
+        _ => b'/',
+    }
+}
+
 /// Encode the suite name followed by standard padded Base64 of the key payload.
 pub fn encode_public_key(key: &SuitePublicKey) -> String {
-    let payload = &key.as_bytes()[1..];
-    let mut buffer = [0; MAX_KEY_PAYLOAD_BYTES.div_ceil(3) * 4];
-    let buffer = &mut buffer[..payload.len().div_ceil(3) * 4];
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    for (chunk, output) in payload
-        .chunks(3)
-        .zip(buffer.as_chunks_mut::<4>().0.iter_mut())
-    {
-        let mut block = [0; 3];
-        block[..chunk.len()].copy_from_slice(chunk);
-        let value = u32::from_be_bytes([0, block[0], block[1], block[2]]);
-        for (index, byte) in output.iter_mut().enumerate() {
-            *byte = if index <= chunk.len() {
-                ALPHABET[(value >> (18 - 6 * index) & 63) as usize]
-            } else {
-                b'='
-            };
+    let payload = key.as_bytes().get(1..).unwrap_or(&[]);
+    let name = key.suite().name();
+    let encoded_length = 1 + payload.len().div_ceil(3) * 4;
+    let mut output = String::with_capacity(name.len() + encoded_length);
+    output.push_str(name);
+    let mut buffer = [b'='; 1 + MAX_KEY_PAYLOAD_BYTES.div_ceil(3) * 4];
+    buffer[0] = b':';
+    let mut position = 1;
+    for chunk in payload.chunks(3) {
+        let Some(&b0) = chunk.first() else {
+            continue;
+        };
+        let b1 = chunk.get(1).copied().unwrap_or(0);
+        let b2 = chunk.get(2).copied().unwrap_or(0);
+        let value = (u32::from(b0) << 16) | (u32::from(b1) << 8) | u32::from(b2);
+        if let Some(slot) = buffer.get_mut(position..position + 4) {
+            slot[0] = base64_byte(((value >> 18) & 63) as u8);
+            slot[1] = base64_byte(((value >> 12) & 63) as u8);
+            if chunk.len() > 1 {
+                slot[2] = base64_byte(((value >> 6) & 63) as u8);
+            }
+            if chunk.len() > 2 {
+                slot[3] = base64_byte((value & 63) as u8);
+            }
         }
+        position += 4;
     }
-    let mut output = String::with_capacity(key.suite().name().len() + 1 + buffer.len());
-    output.push_str(key.suite().name());
-    output.push(':');
-    output.push_str(core::str::from_utf8(buffer).expect("Base64 uses only ASCII"));
+    if let Some(encoded) = buffer.get(..position)
+        && let Ok(text) = core::str::from_utf8(encoded)
+    {
+        output.push_str(text);
+    }
     output
 }
 
