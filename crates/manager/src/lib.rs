@@ -29,6 +29,7 @@
 
 extern crate alloc;
 
+mod index;
 pub mod installation;
 #[cfg(feature = "planner")]
 pub mod planner;

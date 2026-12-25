@@ -12,9 +12,11 @@ pub use xila_package_manifest::rotation::rotation_path;
 use xila_package_manifest::{
     self as manifest, ENTRY_DOMAIN, INDEX_DOMAIN, Index, IndexFile, NamedKey, PackageKey,
     ROOT_DOMAIN, ROTATION_DOMAIN, RegistryEntry, Root, Suite, SuitePolicy, XilaVersion,
-    decode_index, decode_registry_entry, decode_root, decode_rotation, decode_sha256,
+    decode_registry_entry, decode_root, decode_rotation, decode_sha256,
 };
 use xila_package_verification::{MAX_SIGNATURE_BYTES, Sha256Verifier, SuitePublicKey};
+
+use crate::index;
 
 /// Why registry metadata was rejected. None of these may be ignored.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,6 +37,8 @@ pub enum Error {
     Withdrawn,
     /// The package key is invalid or the rotation chain does not authorize it.
     Unauthorized,
+    /// The records of the index do not fit in the memory.
+    OutOfMemory,
 }
 
 impl From<manifest::Error> for Error {
@@ -56,6 +60,7 @@ impl fmt::Display for Error {
             Self::Unauthorized => {
                 f.write_str("package key is invalid or is not authorized by the installed key")
             }
+            Self::OutOfMemory => f.write_str("not enough memory for the registry index"),
         }
     }
 }
@@ -432,6 +437,7 @@ impl TrustedRoot {
     /// Authenticate `index.json`. `minimum_version` is the highest index
     /// version already accepted (an equal version is the same publication).
     /// `now` is the current Unix time, or `None` without a trustworthy clock.
+    /// The result has no `schema`.
     pub fn verify_index(
         &self,
         bytes: &[u8],
@@ -443,8 +449,7 @@ impl TrustedRoot {
             return Err(manifest::Error::TooLarge.into());
         }
         signer(self.repository_keys(), INDEX_DOMAIN, bytes, sig)?;
-        let index = decode_index(bytes)?;
-        manifest::require_canonical(&index, bytes)?;
+        let index = index::parse(bytes)?;
         if index.version < minimum_version {
             return Err(Error::Rollback);
         }
@@ -1191,6 +1196,10 @@ mod tests {
             format!("{}", Error::Unauthorized),
             "package key is invalid or is not authorized by the installed key"
         );
+        assert_eq!(
+            format!("{}", Error::OutOfMemory),
+            "not enough memory for the registry index"
+        );
     }
 
     #[test]
@@ -1594,7 +1603,7 @@ mod tests {
         for (replacement, error) in [
             ("null", manifest::Error::NoncanonicalDocument),
             ("\"\"", manifest::Error::InvalidIndex),
-            ("true", manifest::Error::InvalidJson),
+            ("true", manifest::Error::NoncanonicalDocument),
         ] {
             let altered = bytes.replace("\"unsafe parser\"", replacement);
             let sig = sign(&key(2), INDEX_DOMAIN, altered.as_bytes());
