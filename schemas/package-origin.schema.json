@@ -83,6 +83,18 @@
           }
         }
       ]
+    },
+    "previous_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9.+-]+$",
+      "description": "Replaced version from the last authenticated same-key upgrade. Present only with previous_archive_sha256."
+    },
+    "previous_archive_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "SHA-256 of the replaced archive from the last authenticated same-key upgrade. Present only with previous_version."
     }
   },
   "if": {
@@ -99,6 +111,30 @@
     "properties": {
       "package_key": {
         "type": "object"
+      }
+    }
+  },
+  "dependentSchemas": {
+    "previous_version": {
+      "required": [
+        "previous_archive_sha256",
+        "package_key"
+      ],
+      "properties": {
+        "package_key": {
+          "type": "object"
+        }
+      }
+    },
+    "previous_archive_sha256": {
+      "required": [
+        "previous_version",
+        "package_key"
+      ],
+      "properties": {
+        "package_key": {
+          "type": "object"
+        }
       }
     }
   }

@@ -7,8 +7,11 @@
 //! repository it came from: updates only come from that repository, so adding
 //! another one cannot replace an installed package.
 
-use alloc::{string::String, vec::Vec};
-use miniserde::{Deserialize, Serialize};
+use alloc::{borrow::Cow, boxed::Box, string::String, vec::Vec};
+use miniserde::{
+    Deserialize, Serialize,
+    ser::{Fragment, Map},
+};
 
 use crate::{
     Error, MAX_MANIFEST_BYTES, PackageKey, metadata::is_https_url, public_key::decode_public_key,
@@ -99,7 +102,7 @@ impl Repository {
 }
 
 /// Where an installed package came from.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Origin {
     #[serde(rename = "$schema")]
     pub schema: Option<String>,
@@ -112,9 +115,55 @@ pub struct Origin {
     pub archive_sha256: String,
     /// The verified signing key. Required for repository installations.
     pub package_key: Option<PackageKey>,
+    /// Replaced version from the last authenticated same-key upgrade. Omitted
+    /// from JSON when `None`; present only together with
+    /// `previous_archive_sha256`.
+    pub previous_version: Option<String>,
+    /// Lowercase hexadecimal SHA-256 of the replaced archive. Omitted from
+    /// JSON when `None`; present only together with `previous_version`.
+    pub previous_archive_sha256: Option<String>,
+}
+
+/// Like the derived implementation, but omits `previous_version` and
+/// `previous_archive_sha256` when `None`.
+impl Serialize for Origin {
+    fn begin(&self) -> Fragment<'_> {
+        struct Members<'a>(&'a Origin, u8);
+        impl Map for Members<'_> {
+            fn next(&mut self) -> Option<(Cow<'_, str>, &dyn Serialize)> {
+                self.1 += 1;
+                let (name, value): (_, &dyn Serialize) = match self.1 {
+                    1 => ("$schema", &self.0.schema),
+                    2 => ("format_version", &self.0.format_version),
+                    3 => ("repository", &self.0.repository),
+                    4 => ("name", &self.0.name),
+                    5 => ("version", &self.0.version),
+                    6 => ("archive_sha256", &self.0.archive_sha256),
+                    7 => ("package_key", &self.0.package_key),
+                    8 => ("previous_version", self.0.previous_version.as_ref()?),
+                    9 => (
+                        "previous_archive_sha256",
+                        self.0.previous_archive_sha256.as_ref()?,
+                    ),
+                    _ => return None,
+                };
+                Some((Cow::Borrowed(name), value))
+            }
+        }
+        Fragment::Map(Box::new(Members(self, 0)))
+    }
 }
 
 impl Origin {
+    /// The replaced version and archive SHA-256 from the last authenticated
+    /// same-key upgrade, if both are recorded.
+    pub fn previous(&self) -> Option<(&str, &str)> {
+        Some((
+            self.previous_version.as_deref()?,
+            self.previous_archive_sha256.as_deref()?,
+        ))
+    }
+
     pub fn validate(&self) -> Result<(), Error> {
         if self
             .schema
@@ -139,6 +188,21 @@ impl Origin {
             || !valid_digest(&self.archive_sha256)
         {
             return Err(Error::InvalidRepository);
+        }
+        match (&self.previous_version, &self.previous_archive_sha256) {
+            (None, None) => {}
+            (Some(version), Some(digest)) => {
+                if self.package_key.is_none() {
+                    return Err(Error::InvalidPackageKey);
+                }
+                if !crate::valid_version(version)
+                    || version == &self.version
+                    || !valid_digest(digest)
+                {
+                    return Err(Error::InvalidRepository);
+                }
+            }
+            _ => return Err(Error::InvalidRepository),
         }
         Ok(())
     }
@@ -376,6 +440,8 @@ mod tests {
             package_key: Some(
                 crate::PackageKey::new(1, &crate::SuitePublicKey::from_ed25519(&[42; 32])).unwrap(),
             ),
+            previous_version: None,
+            previous_archive_sha256: None,
         };
         assert_eq!(
             decode_origin(encode_origin(&origin).unwrap().as_bytes()).unwrap(),
@@ -389,6 +455,114 @@ mod tests {
     }
 
     #[test]
+    fn old_origin_without_previous_decodes_and_encodes_byte_for_byte() {
+        let fixture =
+            include_bytes!("../../../tests/fixtures/package-origin.json").trim_ascii_end();
+        let decoded = decode_origin(fixture).unwrap();
+        assert_eq!(decoded.previous(), None);
+        assert_eq!(decoded.version, "0.1.0");
+        let encoded = encode_origin(&decoded).unwrap();
+        assert!(!encoded.contains("previous"));
+        assert_eq!(encoded.as_bytes(), fixture);
+
+        let local = Origin {
+            schema: None,
+            format_version: ORIGIN_FORMAT_VERSION,
+            repository: None,
+            name: "dev.xila.clock".into(),
+            version: "0.1.0".into(),
+            archive_sha256: "a".repeat(64),
+            package_key: None,
+            previous_version: None,
+            previous_archive_sha256: None,
+        };
+        let encoded_local = encode_origin(&local).unwrap();
+        let expected_local = alloc::format!(
+            r#"{{"$schema":null,"format_version":3,"repository":null,"name":"dev.xila.clock","version":"0.1.0","archive_sha256":"{}","package_key":null}}"#,
+            "a".repeat(64)
+        );
+        assert_eq!(encoded_local, expected_local);
+        assert_eq!(decode_origin(encoded_local.as_bytes()).unwrap(), local);
+    }
+
+    #[test]
+    fn origin_previous_round_trips_and_validates() {
+        let mut origin = Origin {
+            schema: Some(ORIGIN_SCHEMA_URL.into()),
+            format_version: ORIGIN_FORMAT_VERSION,
+            repository: Some("xila".into()),
+            name: "dev.xila.clock".into(),
+            version: "0.2.0".into(),
+            archive_sha256: "b".repeat(64),
+            package_key: Some(
+                crate::PackageKey::new(1, &crate::SuitePublicKey::from_ed25519(&[42; 32])).unwrap(),
+            ),
+            previous_version: None,
+            previous_archive_sha256: None,
+        };
+        let plain = encode_origin(&origin).unwrap();
+        origin.previous_version = Some("0.1.0".into());
+        origin.previous_archive_sha256 = Some("a".repeat(64));
+        assert_eq!(origin.previous(), Some(("0.1.0", "a".repeat(64).as_str())));
+        let encoded = encode_origin(&origin).unwrap();
+        let expected_suffix = alloc::format!(
+            r#","previous_version":"0.1.0","previous_archive_sha256":"{}"}}"#,
+            "a".repeat(64)
+        );
+        assert_eq!(
+            encoded,
+            alloc::format!("{}{}", &plain[..plain.len() - 1], expected_suffix)
+        );
+        assert_eq!(decode_origin(encoded.as_bytes()).unwrap(), origin);
+
+        // Local authenticated origins and equal digests are accepted.
+        let mut local = origin.clone();
+        local.repository = None;
+        local.previous_archive_sha256 = Some("b".repeat(64));
+        assert_eq!(local.validate(), Ok(()));
+
+        // Unauthenticated origins cannot carry previous fields.
+        let mut untrusted = local;
+        untrusted.package_key = None;
+        assert_eq!(untrusted.validate(), Err(Error::InvalidPackageKey));
+
+        // Only one of the two fields is rejected.
+        let mut only_version = origin.clone();
+        only_version.previous_archive_sha256 = None;
+        assert_eq!(only_version.previous(), None);
+        assert_eq!(only_version.validate(), Err(Error::InvalidRepository));
+        let mut only_digest = origin.clone();
+        only_digest.previous_version = None;
+        assert_eq!(only_digest.previous(), None);
+        assert_eq!(only_digest.validate(), Err(Error::InvalidRepository));
+
+        // The record does not compare the order: a rollback command does.
+        let mut newer = origin.clone();
+        newer.previous_version = Some("0.3.0".into());
+        assert_eq!(newer.validate(), Ok(()));
+
+        // Invalid or equal previous versions and bad digests fail.
+        for bad_version in ["", "0.2.0", "0.1.0-bad/path"] {
+            let mut bad = origin.clone();
+            bad.previous_version = Some(bad_version.into());
+            assert_eq!(
+                bad.validate(),
+                Err(Error::InvalidRepository),
+                "{bad_version}"
+            );
+        }
+        for bad_digest in ["a".repeat(63), "A".repeat(64), "x".repeat(64)] {
+            let mut bad = origin.clone();
+            bad.previous_archive_sha256 = Some(bad_digest.clone());
+            assert_eq!(
+                bad.validate(),
+                Err(Error::InvalidRepository),
+                "{bad_digest}"
+            );
+        }
+    }
+
+    #[test]
     fn repository_origins_require_the_verified_package_key() {
         let mut origin = Origin {
             schema: None,
@@ -398,6 +572,8 @@ mod tests {
             version: "0.1.0".into(),
             archive_sha256: "a".repeat(64),
             package_key: None,
+            previous_version: None,
+            previous_archive_sha256: None,
         };
         assert_eq!(origin.validate(), Err(Error::InvalidPackageKey));
         origin.package_key = Some(
