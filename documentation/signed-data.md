@@ -57,6 +57,9 @@ exists for external signers.
 | Private seed file (host only) | `XILA-SEED-V1` `\0` `suite_byte` `seed` | 46 bytes for Ed25519 |
 | Private seed file of the TLS trust anchor publisher (host only) | `XILA-TLS-ANCHOR-SEED-V1` `\0` `suite_byte` `seed` | 57 bytes for Ed25519 |
 
+Each command that takes a private seed also takes an external signer file. See
+[External signer](#external-signer).
+
 The suite byte is the algorithm identifier
 (`Suite::from_byte` in `crates/verification/src/suite.rs`):
 
@@ -78,6 +81,75 @@ interface with an empty context. Each root role policy
 (`root_policy`, `repository_policy`, `package_policy` in `root.json`,
 `SuitePolicy` in `crates/manifest/src/trust.rs`) selects the allowed suites
 for that role, and a policy can only be tightened, never relaxed.
+
+## External signer
+
+An external signer file names a program that signs, so the private key can stay
+in a key server. It replaces the seed file in each command: `build`, `bundle
+build`, `manifest sign`, `registry sign`, `registry root`, `registry rotate`,
+`firmware sign`, `anchors sign` and `key public`. Decision record
+[0036](decisions/0036-sign-with-an-external-program.md) gives the reasons.
+
+```json
+{
+  "format": "XILA-SIGNER-V1",
+  "public_key": "ed25519+slh-dsa-sha2-128s:<Base64 of the public key payload>",
+  "command": ["/usr/local/bin/sign-with-key-server", "repository"]
+}
+```
+
+- `format` is `XILA-SIGNER-V1`, or `XILA-TLS-ANCHOR-SIGNER-V1` for the TLS trust
+  anchor publisher. As with the seed files, one role does not accept the format
+  of the other role.
+- `public_key` is the text that `key print` gives. It can have each suite that
+  `xila-package` verifies. A role accepts the same suites as with a seed file. The
+  firmware manifests and the trust anchors need `ed25519`.
+- `command` is the program and its arguments. No shell reads them. A program
+  without a directory separator comes from `PATH`. The program runs with the
+  rights and the environment of `xila-package`, so use only a file that you
+  trust. Do not put a secret value in `command`: other users of the computer can
+  read the arguments of a process.
+
+For each signature, the program receives:
+
+- the complete message on its standard input. For the objects with the common
+  framing, this is the message of [The signed message](#the-signed-message);
+- the name of the suite in the environment variable `XILA_SIGNATURE_SUITE`.
+
+The program writes the signature without the suite byte to its standard output,
+and exits with status 0. The sizes are 64 bytes for `ed25519` and 7,920 bytes for
+`ed25519+slh-dsa-sha2-128s`: the Ed25519 part, then the SLH-DSA part. Each part
+signs the complete message. `xila-package` verifies the signature with
+`public_key`. It refuses a signature that does not verify.
+
+`xila-package` has no time limit for the program. Set a limit in the program: a
+key server that does not answer stops the publication.
+
+`registry sign` runs the program one time for the index, one time for each entry
+and one time for each presentation document. If a signature fails, the command
+stops and leaves an output directory without `index.json`. Remove it before the
+next attempt.
+
+This example makes a hybrid signature. The transit engine of OpenBao holds the
+Ed25519 key (key type `ed25519`, without derivation). OpenBao 2.7.4 has no
+SLH-DSA, so OpenSSL 3.5 or later makes the second part with a key file. A person
+who copies this file cannot sign without the key server. The script needs the
+GNU core utilities. The OpenBao command was not run against a server.
+
+```sh
+#!/bin/sh
+# usage: sign-with-key-server <name of the key>
+set -eu
+message="$(mktemp)"
+trap 'rm -f "$message"' EXIT
+cat > "$message"
+signature="$(base64 -w0 "$message" |
+  timeout 30 bao write -field=signature "transit/sign/$1" input=-)"
+printf '%s' "${signature##*:}" | base64 -d
+if [ "$XILA_SIGNATURE_SUITE" = ed25519+slh-dsa-sha2-128s ]; then
+  openssl pkeyutl -sign -inkey "/etc/xila-signing/$1.pem" -in "$message"
+fi
+```
 
 ## Signed objects
 

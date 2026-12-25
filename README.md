@@ -100,7 +100,8 @@ cargo run -p xila-package-builder -- bundle archive ./Weather.app ./Weather.xpk
 ```
 
 For signed releases, pass `--signing-key /secure/private.seed` to `bundle
-build` (tagged private seed file) or export a signing payload and
+build` (tagged private seed file, or an [external signer
+file](documentation/signed-data.md#external-signer)) or export a signing payload and
 attach an externally produced detached signature with `bundle signing-payload`
 and `bundle attach-signature`. Every resource is covered through the signed
 manifest hashes, not only the Wasm. See

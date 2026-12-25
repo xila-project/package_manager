@@ -21,6 +21,11 @@ A seed file is not encrypted. The person who can read it can sign. If you lose
 the root seed, you cannot replace a key. You must then create a new registry and
 add it on each device.
 
+A program, for example a client of a key server, can sign in place of a seed file.
+Its key must have the suite that `root.json` requires. This guide requires hybrid
+keys. The release 0.8.0 of step 1 cannot read the file that names the program: use
+the build of `main`. See [External signer](signed-data.md#external-signer).
+
 This guide uses the suite `ed25519+slh-dsa-sha2-128s` (hybrid) for all the keys.
 A device needs the Cargo feature `slh-dsa-sha2-128s` of the installer to verify
 it. The Espressif board images that contain the installer enable it.

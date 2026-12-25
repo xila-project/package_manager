@@ -35,7 +35,7 @@ mod tests {
     use xila_package_verification::{Sha256Verifier, Suite, SuitePublicKey};
     use xila_package_writer::{SourceFile, write_package};
 
-    use crate::key::{SigningKey, read_seed};
+    use crate::key::{SigningKey, read_signing_key};
 
     /// Fixed, public test seeds. They sign only golden fixtures.
     const ROOT_SEED: [u8; 32] = [0x11; 32];
@@ -310,7 +310,7 @@ mod tests {
 
         // The seed files parse through the production key loader and match the
         // keys that produced the fixtures.
-        let read = |name: &str| read_seed(&directory.join(name)).unwrap();
+        let read = |name: &str| read_signing_key(&directory.join(name)).unwrap();
         assert_eq!(read("test-root.seed").public_key(), root_key.public_key());
         assert_eq!(
             read("test-repository.seed").public_key(),

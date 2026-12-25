@@ -722,7 +722,7 @@ pub fn rotate(
     new_public_key: &Path,
     output: &Path,
 ) -> Result<()> {
-    let previous = crate::key::read_seed(previous_seed)?;
+    let previous = crate::key::read_signing_key(previous_seed)?;
     let raw_key = read_public_key(new_public_key)?;
     let rotation = Rotation {
         schema: Some(ROTATION_SCHEMA_URL.into()),
@@ -810,7 +810,7 @@ pub fn root(
     package_policy: SuitePolicy,
 ) -> Result<()> {
     let (root_seed, root_id) = root_key;
-    let root_key = crate::key::read_seed(root_seed)?;
+    let root_key = crate::key::read_signing_key(root_seed)?;
     let (repository_public_key, repository_id) = repository;
     let repository_key = read_public_key(repository_public_key)?;
     let mut delegated = Vec::new();
@@ -936,7 +936,7 @@ fn write_signed_site(
         PolicyFloor::default(),
     )
     .map_err(|error| invalid(&format!("{ROOT_PATH}: {error}")))?;
-    let key = crate::key::read_seed(repository_seed)?;
+    let key = crate::key::read_signing_key(repository_seed)?;
     let public = key.public_key();
     if !trusted
         .root()
@@ -1005,12 +1005,10 @@ fn write_signed_site(
     let mut catalog_presentations = Vec::new();
     for document in read_presentations(registry)? {
         let destination = output.join(&document.relative);
+        let signature = key.sign_document(PRESENTATION_DOMAIN, &document.bytes)?;
         fs::create_dir_all(destination.parent().expect("listed files have a parent"))?;
         write_new_file(&destination, &document.bytes)?;
-        write_new_file(
-            &signature_path(&destination),
-            &key.sign_document(PRESENTATION_DOMAIN, &document.bytes)?,
-        )?;
+        write_new_file(&signature_path(&destination), &signature)?;
         catalog_presentations.push((document.relative, document.presentation));
     }
     let index = encode_index(&Index {
@@ -1021,11 +1019,10 @@ fn write_signed_site(
         files,
     })
     .map_err(|_| invalid("invalid index"))?;
+    // An external signer can fail here. The directory must not look complete.
+    let signature = key.sign_document(INDEX_DOMAIN, index.as_bytes())?;
     write_new_file(&output.join(INDEX_PATH), index.as_bytes())?;
-    write_new_file(
-        &signature_path(&output.join(INDEX_PATH)),
-        &key.sign_document(INDEX_DOMAIN, index.as_bytes())?,
-    )?;
+    write_new_file(&signature_path(&output.join(INDEX_PATH)), &signature)?;
     crate::catalog::write(
         output,
         version,
@@ -2059,6 +2056,41 @@ mod tests {
         .unwrap();
         assert_eq!(catalog.index_version, 2_000);
         assert!(catalog.packages.is_empty());
+    }
+
+    /// The site has no entry, so the program signs only the index.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_index_signature_leaves_no_index() {
+        let keys = new_keys();
+        let temp = tempfile::tempdir().unwrap();
+        let registry = temp.path().join("registry");
+        fs::create_dir(&registry).unwrap();
+        root(
+            (&keys.root_seed, "root-test"),
+            None,
+            (&keys.repository_public, "repository-test"),
+            None,
+            1,
+            &registry.join(ROOT_PATH),
+            SuitePolicy::Ed25519OrHybrid,
+        )
+        .unwrap();
+        let signer = temp.path().join("signer.json");
+        let key = encode_public_key(&read_public_key(&keys.repository_public).unwrap());
+        fs::write(
+            &signer,
+            format!(r#"{{"format":"XILA-SIGNER-V1","public_key":"{key}","command":["false"]}}"#),
+        )
+        .unwrap();
+        let site = temp.path().join("site");
+        let error = sign(&registry, &keys.root_public, &signer, &site, None, 30).unwrap_err();
+        assert!(
+            error.to_string().contains("external signer false"),
+            "{error}"
+        );
+        assert!(site.join(ROOT_PATH).exists());
+        assert!(!site.join(INDEX_PATH).exists());
     }
 
     #[test]

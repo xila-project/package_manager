@@ -277,7 +277,7 @@ fn read_public_key(path: &Path) -> Result<PublicKey> {
 }
 
 fn sign(input: &Path, output: &Path, signing_key: &Path) -> Result<()> {
-    let signer = key::read_seed_with_header(signing_key, key::ANCHOR_SEED_HEADER)?;
+    let signer = key::read_signing_key_with_header(signing_key, key::ANCHOR_SEED_HEADER)?;
     let public_key = signer.public_key();
     if public_key.suite() != Suite::Ed25519 {
         return Err(invalid("anchor files need an Ed25519 publisher key").into());
