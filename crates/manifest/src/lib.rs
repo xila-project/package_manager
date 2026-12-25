@@ -27,8 +27,9 @@ pub use developer::{
 };
 #[cfg(feature = "fleet")]
 pub use fleet::{
-    FLEET_KEY_ROTATION_DOMAIN, FLEET_LIST_DOMAIN, FLEET_LIST_FORMAT_VERSION, FleetList,
-    FleetPackage, FleetRegistry, MAX_FLEET_LIST_BYTES, decode_fleet_list, encode_fleet_list,
+    FLEET_FORMAT_VERSION, FLEET_KEY_ROTATION_DOMAIN, FLEET_LIST_DOMAIN, FLEET_LIST_FORMAT_VERSION,
+    FleetConfiguration, FleetList, FleetPackage, FleetRegistry, MAX_FLEET_LIST_BYTES,
+    decode_fleet_configuration, decode_fleet_list, encode_fleet_configuration, encode_fleet_list,
     fleet_list_path, fleet_rotation_path,
 };
 pub use indexed::IndexedManifest;
@@ -134,6 +135,9 @@ pub enum Error {
     /// A fleet list is malformed or outside its limits.
     #[cfg(feature = "fleet")]
     InvalidFleetList,
+    /// The fleet file of a device is malformed.
+    #[cfg(feature = "fleet")]
+    InvalidFleetConfiguration,
 }
 
 /// A complete Xila archive manifest describing identity and every payload file.

@@ -350,7 +350,7 @@ pub enum Command<'a> {
     /// Create, sign, verify and inspect signed firmware update files.
     #[cfg(feature = "firmware-update")]
     Firmware(firmware::FirmwareCommand<'a>),
-    /// Sign the package lists of a fleet of devices.
+    /// Sign and verify the package lists of a fleet of devices.
     #[cfg(feature = "fleet")]
     Fleet(fleet::FleetCommand<'a>),
     /// Generate or check registry entries for released, signed archives.

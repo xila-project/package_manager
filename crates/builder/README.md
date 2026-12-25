@@ -561,7 +561,7 @@ file system image directory that `XILA_TRUST_ANCHORS_DIRECTORY` names.
 Publishing the signed set as a registry package is not available yet
 ([issue 158](https://github.com/xila-project/package_manager/issues/158)).
 
-### 8. Sign the lists of a fleet
+### 8. Sign and verify the lists of a fleet
 
 The `fleet` command set writes the signed lists of the exact packages that each
 group of devices must run ([decision
@@ -592,6 +592,8 @@ entries of the list, with their signatures.
 ```sh
 # Write ./site/1/north.list. Add --dry-run to see only the difference.
 xila-package fleet sign ./north.json ./fleet.seed ./site --registries ./registries
+# Check all the lists of the site as a device does.
+xila-package fleet verify ./site ./fleet.pub
 ```
 
 `fleet sign` verifies each registry from its root key and refuses an expired
@@ -601,6 +603,15 @@ list unless you give `--allow-older`. It verifies the previous list of the site
 and gives the new list the next version. Without a change, it writes nothing.
 An [external signer file](../../documentation/signed-data.md#external-signer) can
 replace the seed file.
+
+```sh
+# Sign the change from the fleet key to the spare key, before you need it.
+xila-package fleet rotate com.example.greenhouses 2 ./fleet.seed ./spare.pub ./prepared/2.json
+# Write fleet.json and fleet.list for a device of the group, and show what it will follow.
+xila-package fleet device ./site north https://fleet.example.com ./fleet.pub ./image
+```
+
+See [Run a fleet](../../documentation/run-a-fleet.md) for the complete procedure.
 
 ## Compatibility and scope
 
