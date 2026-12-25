@@ -13,9 +13,10 @@ in the workspace and [registry trust](registry-trust.md) in this repository.
 
 ## The signed message
 
-The objects below use the same framing, except the firmware update manifest and
-the TLS trust anchor file. Their sections describe their own framing. The
-common framing is built by
+The objects below use the same framing, except the TLS trust anchor file. Its
+section describes its own framing. The firmware update manifest uses the common
+framing, but stores its signature without a suite byte. The common framing is
+built by
 `SuitePublicKey::document` and `SignedDocument::parts` in
 [`crates/verification/src/suite.rs`](../crates/verification/src/suite.rs):
 
@@ -333,16 +334,18 @@ has the private key: `xila-package` refuses a signature by another key.
   signs with `SigningKey::sign_document(SIGNED_DOMAIN, ...)` in
   `crates/builder/src/bundle.rs` and self-checks with `verify_signature`.
 
-### Firmware update manifest (format version 1)
+### Firmware update manifest (format version 2)
 
-- Exact bytes signed: `XILA-FIRMWARE-MANIFEST-V1\0`, then the body length
-  128 as a 32-bit little-endian integer, then the 128 bytes of the manifest
-  body (`signed_message` in `crates/firmware/src/lib.rs`).
-- Framing exception: the message has no suite byte and does not bind the
-  signer key. The signed format version 1 selects Ed25519 and SHA-256, and a
-  new suite needs a new format version.
-- Stored signature: a raw 64-byte Ed25519 signature after the body, at offset
-  128 of the update file.
+- Exact bytes signed: `XILA-FIRMWARE-MANIFEST-V2\0`, the tagged public key of
+  the signer (33 bytes), the body length 128 as a 32-bit little-endian integer,
+  then the 128 bytes of the manifest body (`signed_message` in
+  `crates/firmware/src/lib.rs`).
+- Algorithms: byte 11 of the body is the suite byte, `0x01` for `ed25519`.
+  Byte 54 is the hash algorithm of the image digest and the layout digest, `1`
+  for SHA-256. A reader refuses each other value.
+- Framing exception: the stored signature has no suite byte, because the signed
+  body names the suite. It is a raw 64-byte Ed25519 signature after the body, at
+  offset 128 of the update file.
 - Signed by: a firmware key that `root.json` delegates (section 5 of the
   specification).
 - Verified by: those firmware keys (`xila_firmware_manifest::verify`), then
