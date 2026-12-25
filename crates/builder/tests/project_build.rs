@@ -149,6 +149,8 @@ fn cargo_uses_the_current_artifact_and_the_project_configuration() {
 #[cfg(not(package_guest))]
 compile_error!("the guest Cargo configuration is required");
 
+mod note;
+
 fn main() {
     println!("current executable from the guest configuration");
 }
@@ -232,6 +234,8 @@ fn cargo_keeps_project_flags_and_removes_local_paths() {
             r#"
 #[cfg(not(project_flag))]
 compile_error!("the project flags are required");
+
+mod note;
 
 fn main() {
     println!("{} {}", location::location(), file!());
@@ -328,6 +332,8 @@ fn cargo_removes_local_paths_from_c_code_and_debug_information() {
     fs::write(
         project.join("src/main.rs"),
         r#"
+mod note;
+
 unsafe extern "C" {
     fn location() -> *const core::ffi::c_char;
 }
@@ -430,7 +436,7 @@ fn warns_about_a_local_path_that_no_flag_removes() {
     copy_fixture("cargo", &project);
     fs::write(
         project.join("src/main.rs"),
-        "fn main() { println!(\"{}/data\", env!(\"CARGO_MANIFEST_DIR\")); \
+        "mod note;\nfn main() { println!(\"{}/data\", env!(\"CARGO_MANIFEST_DIR\")); \
          println!(\"{}\", concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/data\")); }\n",
     )
     .unwrap();
@@ -523,6 +529,30 @@ fn make_builds_an_unsigned_package() {
 }
 
 #[test]
+fn refuses_a_program_for_another_machine() {
+    if !toolchain_available("make") {
+        return;
+    }
+    let directory = TempDir::new().unwrap();
+    copy_fixture("c-make", directory.path());
+    let target = "riscv32imac-unknown-none-elf";
+    let output = package(directory.path(), &["build", ".", "--target", target]);
+    assert!(!output.status.success());
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        errors.contains("executables/greeting: found an ELF file for 64-bit"),
+        "{errors}"
+    );
+    assert!(errors.contains(target), "{errors}");
+    assert!(
+        !directory
+            .path()
+            .join("target/example.xila.greeting-1.2.3.xpk")
+            .exists()
+    );
+}
+
+#[test]
 fn cmake_override_uses_the_requested_output_and_preserves_it() {
     if !toolchain_available("cmake") {
         return;
@@ -568,7 +598,7 @@ fn c_builds_remove_local_paths() {
         .unwrap();
         fs::write(
             project.join("main.c"),
-            "#include <stdio.h>\n#include \"location.h\"\n\
+            "#include <stdio.h>\n#include \"location.h\"\n#include \"note.h\"\n\
              int main(void) { puts(__FILE__); puts(library_location()); return 0; }\n",
         )
         .unwrap();

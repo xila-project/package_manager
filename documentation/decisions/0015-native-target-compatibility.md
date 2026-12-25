@@ -31,6 +31,22 @@ Native packages run on a specific target triple. `trust::compatible` used to com
 
 Native package groundwork for the native ABI work in Core. Executable-kind authorization (Wasm versus native) is a separate grant on the developer key.
 
+## Update 2026-12-24
+
+The manifest declares the target, and nothing compared it with the program. A
+package for RISC-V could hold an x86-64 program, and the error came only at the
+launch. The builder now compares the ELF header and the Xila version note of each
+native file with the manifest
+(https://github.com/xila-project/package_manager/issues/209).
+
+- Only the builder does this check. The same check at the installation would use
+  flash memory on each device, and the loader refuses the program there already.
+- An unknown architecture is an error, not a silent success.
+- The builder parses the few necessary fields itself. An ELF library would add a
+  dependency for about 100 lines of code.
+- The note is mandatory, as in the loader. It can declare an older minor version
+  than the manifest from Xila 1.0, but not a newer one.
+
 ## References
 
 - `crates/manifest/src/lib.rs` (`target_compatible`)

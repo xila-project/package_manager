@@ -15,6 +15,7 @@ pub mod firmware;
 #[cfg(test)]
 mod golden;
 mod key;
+mod native;
 mod presentation;
 mod project;
 mod registry;
@@ -235,7 +236,9 @@ fn pack(
     }
     let mut bytes = Vec::new();
     for declared in &manifest.files {
-        bytes.push(fs::read(safe_file(&root, &declared.path)?)?);
+        let content = fs::read(safe_file(&root, &declared.path)?)?;
+        native::validate_file(&declared.path, &content, &manifest)?;
+        bytes.push(content);
     }
     let sources: Vec<_> = manifest
         .files
