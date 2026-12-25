@@ -71,7 +71,7 @@ A shorter `--expires-in-days` limits the third case. The registry then signs mor
   no byte in the file without a withdrawal. A withdrawal adds at most 111 bytes
   to the file. With the split index, the member moves to the version line. The
   device then keeps one record, and the line buffer grows from 320 to 384 bytes.
-- Flash memory: not measured yet.
+- Flash memory: 728 bytes on `thumbv7em-none-eabihf`, without the planner.
 - CPU time: one more comparison for each record.
 - Security and stability: the refusal is in the library, not only in the command.
   It has no Cargo feature, because a reader without it refuses the index.
