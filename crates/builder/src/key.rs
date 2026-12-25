@@ -180,7 +180,7 @@ impl SigningKey {
         let mut signature = Vec::with_capacity(self.suite.signature_bytes()?);
         signature.push(self.suite as u8);
         if let Some((key, command)) = &self.external {
-            let length = signature.capacity() - 1;
+            let length = self.suite.signature_bytes()? - 1;
             signature.extend(run_signer(self.suite, command, &parts, length)?);
             key.verify_document(domain, bytes, &signature)
                 .map_err(refused)?;
@@ -802,6 +802,33 @@ mod tests {
             // The message is larger than the buffer of a pipe.
             let error = signer.sign_document(b"D\0", &[0; 200_000]).unwrap_err();
             assert!(error.to_string().contains(expected), "{error}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn external_signer_gives_the_exact_length_of_the_suite() {
+        let temp = tempfile::tempdir().unwrap();
+        for (suite, length) in [
+            (Suite::Ed25519, 64),
+            (Suite::SlhDsaSha2_128s, 7856),
+            (Suite::Ed25519SlhDsaSha2_128s, 7920),
+        ] {
+            let seed = &[42; 80][..seed_length(suite).unwrap()];
+            let key = SigningKey::from_seed(suite, seed).unwrap().public_key();
+            for (written, expected) in [
+                (
+                    length - 1,
+                    format!("expected a signature of {length} bytes"),
+                ),
+                (length, "does not verify".into()),
+                (length + 1, format!("more than {length} bytes")),
+            ] {
+                let script = format!("cat > /dev/null; head -c {written} /dev/zero");
+                let signer = external(temp.path(), "XILA-SIGNER-V1", &key, &script).unwrap();
+                let error = signer.sign_document(b"D\0", b"{}").unwrap_err();
+                assert!(error.to_string().contains(&expected), "{error}");
+            }
         }
     }
 
