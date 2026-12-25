@@ -207,7 +207,7 @@ fn sign(input: &Path, output: &Path, seed: &Path) -> Result<()> {
     let mut staged = stage(output)?;
     staged.write_all(&bytes)?;
     check_image(&mut input, &manifest, Some(staged.as_file_mut()))?;
-    let signature = key::read_seed(seed)?.sign_firmware(body)?;
+    let signature = key::read_signing_key(seed)?.sign_firmware(body)?;
     staged.seek(std::io::SeekFrom::Start(BODY_LENGTH as u64))?;
     staged.write_all(&signature)?;
     publish(staged, output)

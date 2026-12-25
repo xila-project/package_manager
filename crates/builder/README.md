@@ -275,8 +275,9 @@ and pass that seed to `registry root`. To require hybrid package keys,
 pass `--package-policy hybrid-required` to `registry root`.
 Generate a separate key pair for each package identifier. Store the private seed as a secret in the repository that builds that package.
 
-For a hardware signer, KMS or separate signing job, export the exact
-domain-separated signing message and attach the returned detached signature:
+To sign with a key server, pass an [external signer
+file](../../documentation/signed-data.md#external-signer) in place of the seed
+file. For a separate signing job, export the exact domain-separated signing message and attach the returned detached signature:
 
 ```sh
 xila-package bundle build ./weather ./Weather.app

@@ -57,6 +57,9 @@ exists for external signers.
 | Private seed file (host only) | `XILA-SEED-V1` `\0` `suite_byte` `seed` | 46 bytes for Ed25519 |
 | Private seed file of the TLS trust anchor publisher (host only) | `XILA-TLS-ANCHOR-SEED-V1` `\0` `suite_byte` `seed` | 57 bytes for Ed25519 |
 
+Each command that takes a private seed also takes an external signer file. See
+[External signer](#external-signer).
+
 The suite byte is the algorithm identifier
 (`Suite::from_byte` in `crates/verification/src/suite.rs`):
 
@@ -78,6 +81,52 @@ interface with an empty context. Each root role policy
 (`root_policy`, `repository_policy`, `package_policy` in `root.json`,
 `SuitePolicy` in `crates/manifest/src/trust.rs`) selects the allowed suites
 for that role, and a policy can only be tightened, never relaxed.
+
+## External signer
+
+An external signer file names a program that signs, so the private key can stay
+in a key server. It replaces the seed file in each command: `build`, `bundle
+build`, `manifest sign`, `registry sign`, `registry root`, `registry rotate`,
+`firmware sign`, `anchors sign` and `key public`. Decision record
+[0036](decisions/0036-sign-with-an-external-program.md) gives the reasons.
+
+```json
+{
+  "format": "XILA-SIGNER-V1",
+  "public_key": "ed25519:<Base64 of the 32-byte public key>",
+  "command": ["/usr/local/bin/sign-with-key-server", "repository"]
+}
+```
+
+- `format` is `XILA-SIGNER-V1`, or `XILA-TLS-ANCHOR-SIGNER-V1` for the TLS trust
+  anchor publisher. As with the seed files, one role does not accept the format
+  of the other role.
+- `public_key` uses the suite `ed25519`. The other suites need a seed file.
+- `command` is the program and its arguments. No shell reads them. A program
+  without a directory separator comes from `PATH`. The program runs with the
+  rights and the environment of `xila-package`, so use only a file that you
+  trust.
+
+For each signature, the program receives the complete message on its standard
+input. For the objects with the common framing, this is the message of [The
+signed message](#the-signed-message). The program writes the raw 64-byte Ed25519
+signature to its standard output and exits with status 0. `xila-package` verifies
+the signature with `public_key`. It refuses a signature that does not verify.
+
+`registry sign` runs the program one time for the index, one time for each entry
+and one time for each presentation document. If a signature fails, the command
+stops and leaves an output directory without `index.json`. Remove it before the
+next attempt.
+
+This example uses the transit engine of OpenBao. It was not run against a server.
+The key type is `ed25519`, without derivation.
+
+```sh
+#!/bin/sh
+set -eu
+signature="$(base64 -w0 | bao write -field=signature "transit/sign/$1" input=-)"
+printf '%s' "${signature##*:}" | base64 -d
+```
 
 ## Signed objects
 

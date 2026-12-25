@@ -722,7 +722,7 @@ pub fn rotate(
     new_public_key: &Path,
     output: &Path,
 ) -> Result<()> {
-    let previous = crate::key::read_seed(previous_seed)?;
+    let previous = crate::key::read_signing_key(previous_seed)?;
     let raw_key = read_public_key(new_public_key)?;
     let rotation = Rotation {
         schema: Some(ROTATION_SCHEMA_URL.into()),
@@ -810,7 +810,7 @@ pub fn root(
     package_policy: SuitePolicy,
 ) -> Result<()> {
     let (root_seed, root_id) = root_key;
-    let root_key = crate::key::read_seed(root_seed)?;
+    let root_key = crate::key::read_signing_key(root_seed)?;
     let (repository_public_key, repository_id) = repository;
     let repository_key = read_public_key(repository_public_key)?;
     let mut delegated = Vec::new();
@@ -936,7 +936,7 @@ fn write_signed_site(
         PolicyFloor::default(),
     )
     .map_err(|error| invalid(&format!("{ROOT_PATH}: {error}")))?;
-    let key = crate::key::read_seed(repository_seed)?;
+    let key = crate::key::read_signing_key(repository_seed)?;
     let public = key.public_key();
     if !trusted
         .root()

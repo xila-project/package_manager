@@ -293,7 +293,7 @@ fn manifest_signing_payload(manifest: &Path, public_key: &Path, output: &Path) -
 
 fn sign_manifest(manifest: &Path, signing_key: &Path, output: &Path) -> Result<()> {
     let raw = canonical_manifest(manifest)?;
-    let signer = key::read_seed(signing_key)?;
+    let signer = key::read_signing_key(signing_key)?;
     let signature = signer.sign_document(xila_package_manifest::SIGNED_DOMAIN, &raw)?;
     key::write_new(output, &signature, false)?;
     Ok(())
@@ -325,7 +325,8 @@ pub enum Command<'a> {
         /// New .xpk file (default `target/<identifier>-<version>.xpk` in the project).
         #[arg(long)]
         output: Option<&'a str>,
-        /// Tagged private seed file. Omit it for an unsigned package.
+        /// Tagged private seed file or external signer file. Omit it for an
+        /// unsigned package.
         #[arg(long)]
         signing_key: Option<&'a str>,
         /// Override the target triple in the project metadata.
@@ -418,7 +419,7 @@ pub enum RegistryOperation<'a> {
         name: &'a str,
         /// New package key generation.
         generation: u32,
-        /// Tagged private seed of the previous package key.
+        /// Private seed or external signer file of the previous package key.
         previous_seed: &'a str,
         /// Tagged public key of the new package key.
         new_public_key: &'a str,
@@ -474,7 +475,7 @@ pub enum RegistryOperation<'a> {
     /// Write a root-signed root.json (and root.json.sig) naming the root and
     /// repository keys. Run offline with the root key; never overwrites.
     Root {
-        /// Tagged private seed of the root key.
+        /// Private seed or external signer file of the root key.
         root_seed: &'a str,
         /// Identifier of the root key, e.g. root-2026.
         root_id: &'a str,
@@ -507,7 +508,8 @@ pub enum RegistryOperation<'a> {
         registry: &'a str,
         /// Tagged public key of the root key (as pinned on devices).
         root_public_key: &'a str,
-        /// Tagged private seed of a repository key listed in root.json.
+        /// Private seed or external signer file of a repository key listed in
+        /// root.json.
         repository_seed: &'a str,
         /// New output directory.
         output: &'a str,
@@ -683,9 +685,9 @@ pub enum KeyOperation<'a> {
         #[arg(long)]
         suite: Option<&'a str>,
     },
-    /// Derive the raw public key of an existing private seed.
+    /// Write the tagged public key of a private seed or an external signer.
     Public {
-        /// Existing tagged private seed file.
+        /// Existing tagged private seed file or external signer file.
         seed: &'a str,
         /// New suite-tagged public key file.
         public_key: &'a str,
@@ -735,7 +737,7 @@ pub enum BundleOperation<'a> {
         directory: &'a str,
         /// New output bundle directory (must not exist).
         output: &'a str,
-        /// Optional tagged private seed file outside source.
+        /// Optional private seed or external signer file outside source.
         #[arg(long)]
         signing_key: Option<&'a str>,
     },
@@ -804,7 +806,7 @@ pub enum ManifestOperation<'a> {
         public_key: &'a str,
         output: &'a str,
     },
-    /// Sign a canonical manifest with a tagged private seed.
+    /// Sign a canonical manifest with a private seed or an external signer.
     Sign {
         manifest: &'a str,
         signing_key: &'a str,

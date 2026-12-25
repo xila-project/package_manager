@@ -1,12 +1,13 @@
 //! Generate and load suite-tagged signing keys.
 
-use ed25519_dalek::SigningKey as Ed25519SigningKey;
+use ed25519_dalek::{Signature, SigningKey as Ed25519SigningKey, VerifyingKey};
 use slh_dsa::signature::{Keypair, MultipartSigner};
 use slh_dsa::{Sha2_128s, SigningKey as SlhDsaSigningKey};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::Path,
+    process::{Command, Stdio},
 };
 use xila_package_verification::{Suite, SuitePublicKey};
 use zeroize::Zeroizing;
@@ -19,7 +20,8 @@ const SEED_HEADER: &[u8] = b"XILA-SEED-V1\0";
 /// serve both the anchor role and the package, registry or firmware role.
 #[cfg(feature = "trust-anchors")]
 pub(crate) const ANCHOR_SEED_HEADER: &[u8] = b"XILA-TLS-ANCHOR-SEED-V1\0";
-const MAX_SEED_LENGTH: usize = 80;
+/// Limit of a seed file and of an external signer file.
+const MAX_KEY_FILE_BYTES: u64 = 4096;
 
 fn seed_length(suite: Suite) -> Result<usize> {
     match suite {
@@ -30,10 +32,92 @@ fn seed_length(suite: Suite) -> Result<usize> {
     }
 }
 
+/// A program that signs, so that the private key can stay in a key server.
+/// It receives the exact message on its standard input and writes the raw
+/// 64-byte Ed25519 signature to its standard output.
+#[derive(miniserde::Deserialize)]
+struct ExternalSigner {
+    /// The seed header with `SIGNER` in place of `SEED`: it keeps the roles
+    /// of the keys separate, as the headers of the seed files do.
+    format: String,
+    public_key: String,
+    /// The program and its arguments. No shell reads them.
+    command: Vec<String>,
+}
+
+impl ExternalSigner {
+    fn parse(bytes: &[u8], header: &[u8]) -> Result<SigningKey> {
+        let signer: Self = std::str::from_utf8(bytes)
+            .ok()
+            .and_then(|text| miniserde::json::from_str(text).ok())
+            .ok_or_else(|| invalid("invalid external signer file"))?;
+        let expected =
+            String::from_utf8_lossy(&header[..header.len() - 1]).replace("SEED", "SIGNER");
+        if signer.format != expected {
+            return Err(invalid(&format!(
+                "unsupported external signer format {:?}, expected {expected}",
+                signer.format
+            ))
+            .into());
+        }
+        let public_key = xila_package_manifest::decode_public_key(&signer.public_key)
+            .filter(|key| key.suite() == Suite::Ed25519 && key.validate().is_ok())
+            .ok_or_else(|| invalid("an external signer needs a valid ed25519 public key"))?;
+        if signer.command.is_empty() {
+            return Err(invalid("the command of the external signer is empty").into());
+        }
+        Ok(SigningKey {
+            suite: Suite::Ed25519,
+            ed25519: None,
+            slh_dsa: None,
+            external: Some((public_key, signer.command)),
+        })
+    }
+}
+
+/// Run `command` and accept only a signature of `message` by `public_key`.
+fn sign_externally(
+    public_key: &SuitePublicKey,
+    command: &[String],
+    message: &[u8],
+) -> Result<[u8; 64]> {
+    let program = &command[0];
+    let failure = |detail: &str| invalid(&format!("external signer {program}: {detail}"));
+    let mut child = Command::new(program)
+        .args(&command[1..])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|error| failure(&error.to_string()))?;
+    // The standard input closes at the end of this statement. The exit status
+    // explains a failed write better than the write error.
+    let written = child
+        .stdin
+        .take()
+        .expect("piped standard input")
+        .write_all(message);
+    let output = child.wait_with_output()?;
+    if !output.status.success() {
+        return Err(failure(&output.status.to_string()).into());
+    }
+    written.map_err(|error| failure(&error.to_string()))?;
+    let signature: [u8; 64] = output
+        .stdout
+        .try_into()
+        .map_err(|_| failure("expected a raw signature of 64 bytes"))?;
+    let key: &[u8; 32] = public_key.as_bytes()[1..].try_into()?;
+    VerifyingKey::from_bytes(key)?
+        .verify_strict(message, &Signature::from_bytes(&signature))
+        .map_err(|_| failure("the signature does not verify with the public key"))?;
+    Ok(signature)
+}
+
 pub struct SigningKey {
     suite: Suite,
     ed25519: Option<Ed25519SigningKey>,
     slh_dsa: Option<SlhDsaSigningKey<Sha2_128s>>,
+    /// Replaces the private components.
+    external: Option<(SuitePublicKey, Vec<String>)>,
 }
 
 impl SigningKey {
@@ -55,10 +139,14 @@ impl SigningKey {
             suite,
             ed25519,
             slh_dsa,
+            external: None,
         })
     }
 
     pub fn public_key(&self) -> SuitePublicKey {
+        if let Some((key, _)) = &self.external {
+            return *key;
+        }
         let mut payload = [0; 64];
         if let Some(key) = &self.ed25519 {
             payload[..32].copy_from_slice(key.verifying_key().as_bytes());
@@ -74,14 +162,25 @@ impl SigningKey {
         SuitePublicKey::from_payload(self.suite, &payload[..length]).expect("assembled public key")
     }
 
+    /// The Ed25519 component of a signature, or `None` for a suite without it.
+    fn ed25519_component(&self, parts: &[&[u8]]) -> Result<Option<[u8; 64]>> {
+        if let Some((key, command)) = &self.external {
+            return sign_externally(key, command, &parts.concat()).map(Some);
+        }
+        Ok(match &self.ed25519 {
+            Some(key) => Some(key.try_multipart_sign(parts)?.to_bytes()),
+            None => None,
+        })
+    }
+
     pub fn sign_document(&self, domain: &[u8], bytes: &[u8]) -> Result<Vec<u8>> {
         let key = self.public_key();
         let message = key.document(domain, bytes)?;
         let parts = message.parts();
         let mut signature = Vec::with_capacity(self.suite.signature_bytes()?);
         signature.push(self.suite as u8);
-        if let Some(key) = &self.ed25519 {
-            signature.extend_from_slice(&key.try_multipart_sign(&parts)?.to_bytes());
+        if let Some(component) = self.ed25519_component(&parts)? {
+            signature.extend_from_slice(&component);
         }
         if let Some(key) = &self.slh_dsa {
             signature.extend_from_slice(key.try_multipart_sign(&parts)?.to_bytes().as_slice());
@@ -108,12 +207,12 @@ impl SigningKey {
     /// framing. Formats that fix their own algorithm and domain use it.
     #[cfg(any(feature = "firmware-update", feature = "trust-anchors"))]
     pub(crate) fn sign_ed25519(&self, parts: &[&[u8]]) -> Result<[u8; 64]> {
-        let key = self
-            .ed25519
-            .as_ref()
-            .filter(|_| self.suite == Suite::Ed25519)
-            .ok_or_else(|| invalid("expected an Ed25519 signing key"))?;
-        Ok(key.try_multipart_sign(parts)?.to_bytes())
+        if self.suite != Suite::Ed25519 {
+            return Err(invalid("expected an Ed25519 signing key").into());
+        }
+        Ok(self
+            .ed25519_component(parts)?
+            .expect("the suite has an Ed25519 component"))
     }
 }
 
@@ -152,21 +251,29 @@ pub(super) fn write_new(path: &Path, bytes: &[u8], private: bool) -> io::Result<
     result
 }
 
-/// Read a seed file of the package, registry, root and firmware roles.
-pub fn read_seed(path: &Path) -> Result<SigningKey> {
-    read_seed_with_header(path, SEED_HEADER)
+/// Read the signing key of the package, registry, root and firmware roles: a
+/// seed file or an external signer file.
+pub fn read_signing_key(path: &Path) -> Result<SigningKey> {
+    read_signing_key_with_header(path, SEED_HEADER)
 }
 
-/// Read a tagged seed file that starts with `header`, refusing symlinks,
-/// special files and trailing bytes.
-pub(crate) fn read_seed_with_header(path: &Path, header: &[u8]) -> Result<SigningKey> {
+/// Read a tagged seed file that starts with `header`, or the external signer
+/// file of the same role. Symlinks, special files and trailing bytes are
+/// refused.
+pub(crate) fn read_signing_key_with_header(path: &Path, header: &[u8]) -> Result<SigningKey> {
     if !fs::symlink_metadata(path)?.is_file() {
         return Err(invalid("signing key must be a regular file").into());
     }
     let mut buffer = Zeroizing::new(Vec::new());
     File::open(path)?
-        .take((header.len() + 1 + MAX_SEED_LENGTH + 1) as u64)
+        .take(MAX_KEY_FILE_BYTES + 1)
         .read_to_end(&mut buffer)?;
+    if buffer.len() as u64 > MAX_KEY_FILE_BYTES {
+        return Err(invalid("signing key file is too large").into());
+    }
+    if buffer.starts_with(b"{") {
+        return ExternalSigner::parse(&buffer, header);
+    }
     let (suite, seed) = buffer
         .strip_prefix(header)
         .and_then(<[u8]>::split_first)
@@ -259,10 +366,10 @@ pub(crate) fn generate_encoded(
     Ok(())
 }
 
-/// Derive the raw public key of an existing private seed.
+/// Write the tagged public key of a seed file or an external signer file.
 pub fn public(seed_path: &Path, public_key_path: &Path) -> Result<()> {
     distinct(seed_path, public_key_path)?;
-    let key = read_seed(seed_path)?;
+    let key = read_signing_key(seed_path)?;
     write_new(public_key_path, key.public_key().as_bytes(), false)?;
     Ok(())
 }
@@ -277,7 +384,7 @@ mod tests {
         let (seed, public_key) = (temp.path().join("dev.seed"), temp.path().join("dev.pub"));
         generate(&seed, &public_key, Suite::Ed25519SlhDsaSha2_128s).unwrap();
 
-        let signer = read_seed(&seed).unwrap();
+        let signer = read_signing_key(&seed).unwrap();
         let verifier = read_public_key(&public_key).unwrap();
         let signature = signer.sign_document(b"domain", b"payload").unwrap();
         assert!(
@@ -592,6 +699,101 @@ mod tests {
         assert_eq!(fs::read(&public_key).unwrap(), b"keep");
     }
 
+    /// An external signer file of `format` that runs `script` with `sh`. The
+    /// first argument of the script is the test directory.
+    #[cfg(unix)]
+    fn external(
+        directory: &Path,
+        format: &str,
+        key: &SuitePublicKey,
+        script: &str,
+    ) -> Result<SigningKey> {
+        let path = directory.join("signer.json");
+        fs::write(
+            &path,
+            format!(
+                r#"{{"format":"{format}","public_key":"{}","command":["sh","-c","{script}","sh","{}"]}}"#,
+                xila_package_manifest::encode_public_key(key),
+                directory.display()
+            ),
+        )?;
+        read_signing_key(&path)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn external_signer_gives_the_signature_of_the_seed() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path();
+        let seed = SigningKey::from_seed(Suite::Ed25519, &[42; 32]).unwrap();
+        let (domain, bytes) = (b"XILA-TEST-V1\0", b"document");
+        let expected = seed.sign_document(domain, bytes).unwrap();
+        fs::write(directory.join("signature"), &expected[1..]).unwrap();
+        let signer = external(
+            directory,
+            "XILA-SIGNER-V1",
+            &seed.public_key(),
+            "cat > $1/message; cat $1/signature",
+        )
+        .unwrap();
+        assert_eq!(signer.public_key(), seed.public_key());
+        assert_eq!(signer.sign_document(domain, bytes).unwrap(), expected);
+        assert_eq!(
+            fs::read(directory.join("message")).unwrap(),
+            xila_package_manifest::signed_message(domain, &seed.public_key(), bytes).unwrap()
+        );
+        // The signature is correct, but for a different document.
+        let error = signer.sign_document(domain, b"other").unwrap_err();
+        assert!(error.to_string().contains("does not verify"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn external_signer_failures_stop_the_signature() {
+        let temp = tempfile::tempdir().unwrap();
+        let key = SigningKey::from_seed(Suite::Ed25519, &[42; 32])
+            .unwrap()
+            .public_key();
+        for (script, expected) in [
+            ("exit 3", "exit status: 3"),
+            ("cat > /dev/null; printf short", "64 bytes"),
+        ] {
+            let signer = external(temp.path(), "XILA-SIGNER-V1", &key, script).unwrap();
+            // The message is larger than the buffer of a pipe.
+            let error = signer.sign_document(b"D\0", &[0; 200_000]).unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn external_signer_files_keep_the_roles_separate() {
+        let temp = tempfile::tempdir().unwrap();
+        let key = |suite, length| {
+            SigningKey::from_seed(suite, &[42; 80][..length])
+                .unwrap()
+                .public_key()
+        };
+        let classical = key(Suite::Ed25519, 32);
+        let hybrid = key(Suite::Ed25519SlhDsaSha2_128s, 80);
+        for (format, key) in [
+            ("XILA-TLS-ANCHOR-SIGNER-V1", &classical),
+            ("XILA-SEED-V1", &classical),
+            ("XILA-SIGNER-V1", &hybrid),
+        ] {
+            assert!(external(temp.path(), format, key, "true").is_err());
+        }
+        #[cfg(feature = "trust-anchors")]
+        {
+            let _ = external(temp.path(), "XILA-TLS-ANCHOR-SIGNER-V1", &classical, "true");
+            let path = temp.path().join("signer.json");
+            assert!(read_signing_key_with_header(&path, ANCHOR_SEED_HEADER).is_ok());
+        }
+        let path = temp.path().join("large.json");
+        fs::write(&path, [b'{'; 5000]).unwrap();
+        assert!(read_signing_key(&path).is_err());
+    }
+
     #[test]
     fn rejects_malformed_seeds() {
         let temp = tempfile::tempdir().unwrap();
@@ -599,6 +801,6 @@ mod tests {
         fs::write(&seed, [0u8; 31]).unwrap();
         assert!(public(&seed, &temp.path().join("out.pub")).is_err());
         assert!(public(&seed, &seed).is_err());
-        assert!(read_seed(temp.path()).is_err());
+        assert!(read_signing_key(temp.path()).is_err());
     }
 }

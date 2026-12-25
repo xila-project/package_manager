@@ -158,7 +158,7 @@ pub fn init(options: InitOptions<'_>) -> Result<()> {
 }
 
 fn sign_manifest(raw_manifest: &[u8], key_path: &Path) -> Result<Vec<u8>> {
-    let signer = crate::key::read_seed(key_path)?;
+    let signer = crate::key::read_signing_key(key_path)?;
     let signature = signer.sign_document(xila_package_manifest::SIGNED_DOMAIN, raw_manifest)?;
     verify_signature(raw_manifest, &signature, &signer.public_key())
         .map_err(|_| invalid("signature self-check failed"))?;
