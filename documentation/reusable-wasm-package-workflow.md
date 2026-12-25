@@ -52,7 +52,7 @@ commit rather than the default `main`.
 To reuse a published Linux x86_64 `xila-package` executable instead of
 installing Rust and compiling `xila-package-builder` in every `package` and
 `sign` job, set both `builder-release` (for example
-`xila-package-builder-v0.8.0`) and `builder-sha256` (the lowercase hexadecimal
+`xila-package-builder-v0.11.0`) and `builder-sha256` (the lowercase hexadecimal
 SHA-256 digest of `xila-package-x86_64-unknown-linux-gnu.tar.gz`). When set,
 both `package` and `sign` download that release archive, verify its SHA-256
 digest, check that `xila-package --version` matches the release tag, and skip
@@ -70,8 +70,8 @@ commit, because the script of that commit does not copy data files.
       wasm-artifact: weather-wasm
       manifest-path: packaging/manifest.json
       builder-ref: <pinned-commit>
-      builder-release: xila-package-builder-v0.8.0
-      builder-sha256: 49c09a6706437153ed4602930bb0d9725698530b22a248830923b43e3d15ea38
+      builder-release: xila-package-builder-v0.11.0
+      builder-sha256: f6c72fd9d5cc9b0c2c4bdaf402667188076b415cf296aaf7c93a507bbb09f99e
 ```
 
 A **previous job must upload** the Wasm file using

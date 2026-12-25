@@ -132,17 +132,23 @@ seed. Add both the JSON and its detached signature to the checkout. Use the new
 key and generation for subsequent versions of the same identifier. Keep the
 rotation history available so a device can skip package versions.
 
-If the current seed is lost, the namespace owner must prove ownership again
-through the registry's recovery process. The regular rotation and installer
-paths require the previous key's signature. Recovery cannot upgrade an
-existing installation through those paths. Any registry recovery policy must
-address existing devices separately.
+Make a backup of the seed. There is no recovery process for a lost seed. Without the
+seed, and without a rotation that the seed signed before, the identifier gets no more
+updates: the registry check and the installer require the signature of the previous
+key. An installed version stays. The proof that you own the namespace does not
+replace the seed.
 
 The migration uses the new entry, index and origin formats and reverse-DNS
 identifiers for all packages. The old developer-key and namespace
 authorization formats are retired. Published releases and tags are preserved.
 
 ## Withdraw a version
+
+> [!WARNING]
+> Do not sign a withdrawal while a device in use has an installer without
+> [applications#722](https://github.com/xila-project/applications/pull/722). That
+> installer refuses the complete index, so the device can install and upgrade no
+> package from the registry. Update the firmware of the devices first.
 
 A published version can have a security problem. The registry can withdraw it with
 a reason ([decision 0035](decisions/0035-withdraw-a-version-in-the-signed-index.md)):

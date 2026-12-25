@@ -28,7 +28,7 @@ Read in the documentation and the source of OpenBao on 25 December 2026:
 - It signs with ML-DSA (`mldsa-44`, `mldsa-65`, `mldsa-87`) since version 2.7.0 of 23 September 2026.
 - It does not sign with SLH-DSA. The latest version was 2.7.4.
 
-So OpenBao can make only the Ed25519 part of the present hybrid. A program must make the SLH-DSA part with a key file. A thief of this file cannot sign, because both parts must verify.
+So OpenBao can make only the Ed25519 part of the present hybrid. A program must make the SLH-DSA part with a key file. A thief of this file cannot sign while Ed25519 is secure, because both parts must verify. If Ed25519 is broken, only this file protects the signature, and the publication job can copy it.
 
 The suite `ed25519+ml-dsa-44` would let OpenBao make both parts. Its identifier is reserved, but no verifier exists. It needs an ML-DSA verifier on each device, a public key of 1,312 bytes and a signature of 2,420 bytes for the second part. The size of a public key is a constant of 65 bytes in all the crates now. This is a separate decision, with a measurement of flash memory and RAM.
 
