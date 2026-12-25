@@ -7,7 +7,11 @@ nightly_version = "nightly-2026-10-12"
 [tools]
 # Keep the compiler aligned with Xila core. Native mise integration makes Cargo
 # commands use mr-boxington without a global shell setup or a second wrapper.
-rust = { version = "{{ vars.rust_version }}", profile = "minimal", components = ["clippy", "rustfmt", "llvm-tools-preview"], mr_boxington = true }
+rust = { version = "{{ vars.rust_version }}", profile = "minimal", components = [
+  "clippy",
+  "rustfmt",
+  "llvm-tools-preview",
+], mr_boxington = true }
 mr-boxington = "1.26.0"
 "cargo:cargo-llvm-cov" = "0.9.1"
 

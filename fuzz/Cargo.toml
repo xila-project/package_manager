@@ -17,11 +17,17 @@ xila-firmware-manifest = { path = "../crates/firmware" }
 libfuzzer-sys = "0.4"
 miniserde = { version = "0.1.46", default-features = false }
 ed25519-dalek = { version = "3.0", default-features = false }
-xila-package-manifest = { path = "../crates/manifest", features = ["fleet", "presentation"] }
+xila-package-manifest = { path = "../crates/manifest", features = [
+  "fleet",
+  "presentation",
+] }
 xila-package-bundle = { path = "../crates/bundle" }
 xila-package-reader = { path = "../crates/reader" }
 xila-package-writer = { path = "../crates/writer" }
-xila-package-verification = { path = "../crates/verification", features = ["sha256", "ed25519"] }
+xila-package-verification = { path = "../crates/verification", features = [
+  "sha256",
+  "ed25519",
+] }
 xila-package-manager = { path = "../crates/manager", features = ["fleet"] }
 
 [[bin]]
