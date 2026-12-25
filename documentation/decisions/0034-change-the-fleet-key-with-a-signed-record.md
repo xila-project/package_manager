@@ -25,7 +25,7 @@ The device has no second recovery key. After a theft of the fleet key and of the
 ## Impact on the design priorities
 
 - RAM: no static data. One record of at most 1,024 bytes and its signature are in memory at a time.
-- Flash memory: 112 bytes for `Fleet::next_key`, measured on 25 December 2026 as in record 0033.
+- Flash memory: 160 bytes for `Fleet::next_key`, measured on 25 December 2026 as in record 0033.
 - CPU time: one signature verification for each record, only after a change of the key.
 - Security and stability: a stolen key without the fleet source has no effect. The owner can publish a prepared record at once.
 - Maintainability: `verify_rotation` and the new function share one implementation, with the domain as an argument.
