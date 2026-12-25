@@ -643,6 +643,14 @@ The index expires, so download the files again for each installation. The device
 verifies everything again. It can still refuse the files when it accepted a later
 root or index before.
 
+**A device without a network does not learn that the registry removed a repository
+key.** A root has no expiry date. The device and this command accept each signed
+root from the `root_version` of the repository file. A person who has a removed key
+can thus prepare files with the older root, and the device accepts them. Only HTTPS
+protects the download against an older root. Run this command yourself, and do not
+use a directory from another person. The command prints the version of the root:
+compare it with the version that the registry publishes.
+
 The command needs `curl` in `PATH`. It ignores the configuration file of `curl`,
 uses only HTTPS and follows at most 5 redirects.
 

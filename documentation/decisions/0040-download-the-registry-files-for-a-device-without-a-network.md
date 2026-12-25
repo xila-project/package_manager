@@ -16,7 +16,8 @@ The installer of a device can read the signed registry files from a local direct
 - The repository file of the device gives the address and the root key. The archive gives the name and the version.
 - `RegistryCopy` verifies the files. `fleet sign` already uses this code for a local copy of a registry. It now reads its files from a directory or from a download, and the download keeps each file that the verification reads. So the directory has the files that a device needs, and no second list of files exists.
 - The command also verifies all rotation records up to the key of the version, because it does not know which key the device installed.
-- The program `curl` makes the requests. Each file has the size limit of its format.
+- The program `curl` makes the requests. Each file has the size limit of a device. For the index, this is `MAX_DEVICE_INDEX_BYTES` of `xila-package-manifest`, which is smaller than the limit of the format. The installer must use the same constant.
+- When the pinned key did not sign the present root, the command follows `roots/`. It stops at the first missing file or refused signature, as the installer does. The present root gives the last version, but its signature is not yet verified at this point, so it must not set the number of downloads.
 - The files go to a temporary directory. It gets the name `OUTPUT` only after all checks.
 
 `RegistryCopy` followed `roots/` also when the repository file named the version of the present root. An installer refuses this. The code now has the same rule.
@@ -24,7 +25,7 @@ The installer of a device can read the signed registry files from a local direct
 ## Impact on the design priorities
 
 - RAM, flash memory and CPU time: no change on a device. This is host code.
-- Security and stability: the server and the connection are not trusted. The device verifies all files again.
+- Security and stability: the signatures protect the content of the files, and the device verifies them again. They do not protect against an older root, because a root has no expiry date. Only HTTPS gives this protection. Limit that stays: a device without a network does not learn that a new root removed a repository key. It accepts a directory with the older root and a new index from the removed key.
 - Maintainability: one verification for `fleet sign` and for the download. No new crate.
 
 ## Alternatives that were rejected
@@ -36,6 +37,7 @@ The installer of a device can read the signed registry files from a local direct
 
 ## Consequences
 
-- The tests use a function in place of `curl`. The only test that starts `curl` checks that it refuses other protocols.
+- The tests use a function in place of `curl`. One test starts `curl`. It reads local files, because the protocol is a parameter that only a test changes. The command line accepts only HTTPS.
 - A computer without `curl` gets an error message.
+- `fleet sign` also refuses an index that is larger than the limit of a device.
 - Copying the directory to the device is not part of this command.

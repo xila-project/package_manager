@@ -22,7 +22,10 @@ impl<F: Fn(&str, usize) -> Result<Vec<u8>>> RegistryFiles for Download<'_, F> {
     }
 
     fn read(&self, relative: &str, limit: usize) -> Result<Vec<u8>> {
-        let bytes = (self.fetch)(&self.repository.file_url(relative), limit)?;
+        let url = self.repository.file_url(relative);
+        // Each error names the file, also when `fetch` does not.
+        let bytes =
+            (self.fetch)(&url, limit).map_err(|error| invalid(&format!("{url}: {error}")))?;
         let path = self.directory.join(relative);
         fs::create_dir_all(path.parent().expect("a file has a parent"))?;
         write_new_file(&path, &bytes)?;
@@ -89,14 +92,19 @@ fn download_with(
     Ok(())
 }
 
-/// GET `url` with `curl`. The signatures protect the content, so the
-/// verification does not trust the connection.
+/// GET `url`. The signatures protect the content of a file. Only HTTPS protects
+/// against an older root, because a root has no expiry date.
 fn fetch(url: &str, limit: usize) -> Result<Vec<u8>> {
+    curl(url, limit, "=https")
+}
+
+/// Only a test uses `protocols` other than HTTPS.
+fn curl(url: &str, limit: usize, protocols: &str) -> Result<Vec<u8>> {
     let mut child = Command::new("curl")
         // Ignore the configuration file of the user. It must be the first one.
         .arg("--disable")
         .args(["--silent", "--show-error", "--fail", "--globoff"])
-        .args(["--proto", "=https", "--proto-redir", "=https"])
+        .args(["--proto", protocols, "--proto-redir", protocols])
         .args(["--location", "--max-redirs", "5"])
         .args(["--connect-timeout", "30", "--max-time", "120"])
         .args(["--url", url])
@@ -111,10 +119,10 @@ fn fetch(url: &str, limit: usize) -> Result<Vec<u8>> {
     let status = child.wait()?;
     read?;
     if bytes.len() > limit {
-        return Err(invalid(&format!("{url}: larger than {limit} bytes")).into());
+        return Err(invalid(&format!("larger than {limit} bytes")).into());
     }
     if !status.success() {
-        return Err(invalid(&format!("{url}: the download failed")).into());
+        return Err(invalid("the download failed").into());
     }
     Ok(bytes)
 }
@@ -124,7 +132,9 @@ mod tests {
     use super::*;
     use crate::key::SigningKey;
     use std::cell::RefCell;
-    use xila_package_manifest::{FORMAT_VERSION, Manifest, SIGNED_DOMAIN, XilaVersion};
+    use xila_package_manifest::{
+        FORMAT_VERSION, MAX_DEVICE_INDEX_BYTES, Manifest, SIGNED_DOMAIN, XilaVersion,
+    };
     use xila_package_writer::{SourceFile, write_package};
 
     const URL: &str = "https://registry.example.com";
@@ -334,10 +344,11 @@ mod tests {
         let entry = "packages/com/example/gateway/2.0.0.json";
         for path in [ROOT_PATH, INDEX_PATH, entry, rotation] {
             for name in [path.to_string(), format!("{path}{SIGNATURE_SUFFIX}")] {
-                let file = publisher.path("site").join(name);
+                let file = publisher.path("site").join(&name);
                 let original = fs::read(&file).unwrap();
                 fs::remove_file(&file).unwrap();
-                publisher.refusal("2.0.0");
+                let error = publisher.refusal("2.0.0");
+                assert!(error.contains(&name), "{error}");
                 let mut changed = original.clone();
                 *changed.last_mut().unwrap() ^= 1;
                 fs::write(&file, changed).unwrap();
@@ -346,7 +357,7 @@ mod tests {
                     error.contains(path) || error.contains("rotations: "),
                     "{error}"
                 );
-                fs::write(&file, vec![b' '; 2 * 1024 * 1024]).unwrap();
+                fs::write(&file, vec![b' '; MAX_DEVICE_INDEX_BYTES + 1]).unwrap();
                 assert!(publisher.refusal("2.0.0").contains("size limit"));
                 fs::write(&file, original).unwrap();
             }
@@ -420,8 +431,50 @@ mod tests {
         publisher.publish();
         let versions = ["roots/1.json", "roots/2.json"];
         publisher.accept("1.0.0", &[&FIRST[..], &versions].concat());
-        fs::remove_file(publisher.path("site/roots/2.json")).unwrap();
-        assert!(publisher.refusal("1.0.0").contains("2.json"));
+        // A step must hold the version of its name.
+        let first = publisher.path("site/roots/1.json");
+        let second = publisher.path("site/roots/2.json");
+        fs::copy(&second, &first).unwrap();
+        fs::copy(signature_path(&second), signature_path(&first)).unwrap();
+        let error = publisher.refusal("1.0.0");
+        assert!(error.contains("holds version 2"), "{error}");
+        publisher.publish();
+        fs::remove_file(second).unwrap();
+        let error = publisher.refusal("1.0.0");
+        assert!(error.contains("roots/2.json"), "{error}");
+    }
+
+    /// A server without a trusted key must not select the number of downloads.
+    #[test]
+    fn stops_at_the_first_refused_root_version() {
+        let publisher = Publisher::new();
+        let foreign = publisher.path("foreign.json");
+        root(
+            (&publisher.path("next-root.seed"), "next"),
+            None,
+            (&publisher.path("keys/repository.pub"), "repository"),
+            None,
+            1_000,
+            &foreign,
+            SuitePolicy::Ed25519,
+        )
+        .unwrap();
+        fs::create_dir_all(publisher.path("site/roots")).unwrap();
+        for path in [ROOT_PATH, "roots/1.json", "roots/2.json"] {
+            let file = publisher.path("site").join(path);
+            fs::copy(&foreign, &file).unwrap();
+            fs::copy(signature_path(&foreign), signature_path(&file)).unwrap();
+        }
+        let error = publisher.refusal("1.0.0");
+        assert!(error.contains("roots/1.json"), "{error}");
+        assert!(error.contains("not made by a trusted key"), "{error}");
+        let requests = [
+            "root.json",
+            "root.json.sig",
+            "roots/1.json",
+            "roots/1.json.sig",
+        ];
+        assert_eq!(*publisher.requests.borrow(), requests);
     }
 
     #[test]
@@ -433,15 +486,21 @@ mod tests {
         assert!(publisher.requests.borrow().is_empty());
     }
 
-    /// Without a protocol limit, curl would read the first address.
+    /// Local files replace the server, so the test needs no network.
     #[test]
-    fn the_download_accepts_only_https() {
-        let file = tempfile::NamedTempFile::new().unwrap();
-        for url in [
-            format!("file://{}", file.path().display()),
-            "http://127.0.0.1:9/root.json".into(),
-        ] {
-            assert!(fetch(&url, 10).is_err(), "{url}");
-        }
+    fn curl_reads_a_file_within_the_limit_and_only_with_the_protocol() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("file");
+        fs::write(&path, b"0123456789").unwrap();
+        let url = format!("file://{}", path.display());
+        let refusal = |result: Result<Vec<u8>>| result.unwrap_err().to_string();
+
+        assert_eq!(curl(&url, 10, "=file").unwrap(), b"0123456789");
+        assert!(refusal(curl(&url, 9, "=file")).contains("larger than 9 bytes"));
+        let missing = refusal(curl(&format!("{url}.missing"), 10, "=file"));
+        assert!(missing.contains("the download failed"), "{missing}");
+        // The command line uses `fetch`, which refuses the same file.
+        let refused = refusal(fetch(&url, 10));
+        assert!(refused.contains("the download failed"), "{refused}");
     }
 }

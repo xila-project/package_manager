@@ -1402,7 +1402,7 @@ impl<F: RegistryFiles> RegistryCopy<F> {
         let trusted = Self::root(&files, repository)?;
         let (index, signature) = files.read_signed(
             INDEX_PATH,
-            xila_package_manifest::MAX_INDEX_BYTES,
+            xila_package_manifest::MAX_DEVICE_INDEX_BYTES,
             trusted.repository_signature_limit(),
         )?;
         let index = trusted
@@ -1435,20 +1435,40 @@ impl<F: RegistryFiles> RegistryCopy<F> {
                 files.read_signed(relative, MAX_MANIFEST_BYTES, MAX_SIGNATURE_BYTES)?;
             RootFile::new(&files.location(relative), bytes, signature)
         };
+        let refused = |relative: &str, error: trust::Error| {
+            failure(&files.location(relative), &error.to_string())
+        };
         let current = read(ROOT_PATH)?;
-        let mut result = bootstrap(&current);
-        if matches!(result, Err(trust::Error::InvalidSignature))
-            && (1..current.version).contains(&repository.root_version)
+        let result = bootstrap(&current);
+        if !matches!(result, Err(trust::Error::InvalidSignature))
+            || !(1..current.version).contains(&repository.root_version)
         {
-            result = bootstrap(&read(&root_version_path(repository.root_version))?);
-            for version in repository.root_version + 1..current.version {
-                let next = read(&root_version_path(version))?;
-                result = result.and_then(|root| root.update(&next.bytes, &next.signature));
-            }
-            // The last version is the current root itself.
-            result = result.and_then(|root| root.update(&current.bytes, &current.signature));
+            return result.map_err(|error| refused(ROOT_PATH, error));
         }
-        result.map_err(|error| failure(&files.location(ROOT_PATH), &error.to_string()))
+        // A root with a refused signature gives `current.version`, so it must not
+        // set the number of files. Stop at the first step without a trusted
+        // signature, as a device does.
+        let mut trusted: Option<TrustedRoot> = None;
+        for version in repository.root_version..current.version {
+            let path = root_version_path(version);
+            let file = read(&path)?;
+            let step = match &trusted {
+                None => bootstrap(&file),
+                Some(previous) => previous.update(&file.bytes, &file.signature),
+            }
+            .map_err(|error| refused(&path, error))?;
+            if step.version() != version {
+                return Err(failure(
+                    &files.location(&path),
+                    &format!("the file holds version {}", step.version()),
+                ));
+            }
+            trusted = Some(step);
+        }
+        trusted
+            .expect("the range of versions is not empty")
+            .update(&current.bytes, &current.signature)
+            .map_err(|error| refused(ROOT_PATH, error))
     }
 
     /// The verified entry of `name` at `version`.
