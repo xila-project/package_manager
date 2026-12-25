@@ -94,13 +94,37 @@ its name in `remove`.
 xila-package fleet device ./site north https://fleet.example.com ./fleet.pub ./image
 ```
 
-The command verifies the site and writes `fleet.json` and `fleet.list`. Put them
-in `/configuration/system/packages/` of the image. The device then refuses each
-list that is older than this one, also at its first connection.
+The command verifies the site and writes `fleet.json` and `fleet.list`. It shows the
+fleet, the group, the version of the list and its packages. Read them: the owner of
+the fleet key can select the programs of this device, and the device asks no
+question. Put the two files in `/configuration/system/packages/` of the image. The
+device then refuses each list that is older than this one, also at its first
+connection.
+
+A fleet source can ask for an `Authorization` header. Put the value of this header
+in the file `fleet.credential` in the same directory, with the mode `0600`. The
+command does not write this file.
 
 `--allow-services` approves the services of the listed packages. They start at
 each boot without a login. A native service can take full control of the device.
 `--restart` permits a restart after a change of a package with services.
+
+## Add a device that already runs
+
+A device needs no new image to enter a fleet. Write the files as for an image, then
+move them to the device. On the device, root copies them to
+`/configuration/system/packages/` in this order:
+
+1. If the device is in another fleet, leave it first, as described below. The device
+   could otherwise send the new credential to the earlier fleet source.
+2. Copy `fleet.list`.
+3. If the fleet source needs it, copy `fleet.credential` and give it the mode `0600`.
+4. Copy `fleet.json` last. The device is in the fleet when this file is there.
+
+A power cut during these steps thus leaves the device outside the fleet.
+
+To leave the fleet, root removes `fleet.json` first, then `fleet.list` and
+`fleet.credential`. The installed packages stay.
 
 ## Change the fleet key
 

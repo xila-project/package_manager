@@ -607,7 +607,7 @@ replace the seed file.
 ```sh
 # Sign the change from the fleet key to the spare key, before you need it.
 xila-package fleet rotate com.example.greenhouses 2 ./fleet.seed ./spare.pub ./prepared/2.json
-# Write fleet.json and fleet.list for the storage image of a device of the group.
+# Write fleet.json and fleet.list for a device of the group, and show what it will follow.
 xila-package fleet device ./site north https://fleet.example.com ./fleet.pub ./image
 ```
 

@@ -16,7 +16,10 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-use xila_package_manager::{fleet::Fleet, trust::SignedRotation};
+use xila_package_manager::{
+    fleet::Fleet,
+    trust::{self, SignedRotation},
+};
 use xila_package_manifest::{
     Error, FLEET_FORMAT_VERSION, FLEET_KEY_ROTATION_DOMAIN, FLEET_LIST_DOMAIN,
     FLEET_LIST_FORMAT_VERSION, FleetConfiguration, FleetList, FleetPackage, FleetRegistry,
@@ -84,8 +87,9 @@ pub enum Operation<'a> {
         /// New record JSON file. The signature goes next to it.
         output: &'a str,
     },
-    /// Write `fleet.json` and `fleet.list` for the storage image of a device.
-    /// Never overwrites.
+    /// Verify the site, write `fleet.json` and `fleet.list` for a device, and
+    /// show what the device will follow. Put the files in its storage image, or
+    /// copy them to a device that runs. Never overwrites.
     Device {
         /// Local directory of the fleet source.
         site: &'a str,
@@ -166,20 +170,24 @@ pub fn execute(command: FleetCommand<'_>) -> Result<()> {
             directory,
             allow_services,
             restart,
-        } => device(
-            Path::new(site),
-            Path::new(public_key),
-            Path::new(directory),
-            |fleet, key| FleetConfiguration {
-                format_version: FLEET_FORMAT_VERSION,
-                address: address.trim_end_matches('/').into(),
-                fleet,
-                group: group.into(),
-                key,
-                allow_services,
-                restart,
-            },
-        ),
+        } => {
+            let lines = device(
+                Path::new(site),
+                Path::new(public_key),
+                Path::new(directory),
+                |fleet, key| FleetConfiguration {
+                    format_version: FLEET_FORMAT_VERSION,
+                    address: address.trim_end_matches('/').into(),
+                    fleet,
+                    group: group.into(),
+                    key,
+                    allow_services,
+                    restart,
+                },
+            )?;
+            lines.iter().for_each(|line| println!("{line}"));
+            Ok(())
+        }
     }
 }
 
@@ -598,7 +606,7 @@ fn device(
     public_key: &Path,
     directory: &Path,
     configuration: impl FnOnce(String, PackageKey) -> FleetConfiguration,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     let (lists, key) = verify_site(site, public_key)?;
     let configuration = configuration(lists[0].fleet.clone(), key);
     let text = encode_fleet_configuration(&configuration)
@@ -607,9 +615,11 @@ fn device(
         fleet_list_path(&configuration.group)
             .map_err(|error| manifest_error("invalid group name", error))?,
     );
-    if !lists.iter().any(|list| list.group == configuration.group) {
-        return Err(failure(&path, "the site has no list of this group"));
-    }
+    let accepted = lists
+        .iter()
+        .find(|list| list.group == configuration.group)
+        .ok_or_else(|| failure(&path, "the site has no list of this group"))?;
+    let lines = enrolment(&configuration, accepted)?;
     let list = read_bounded(&path, MAX_FILE_BYTES)?;
     fs::create_dir_all(directory)?;
     let output = directory.join("fleet.json");
@@ -618,7 +628,41 @@ fn device(
         fs::remove_file(output)?;
         return Err(error);
     }
-    Ok(())
+    Ok(lines)
+}
+
+/// What a device with `configuration` and `list` follows. The device asks no
+/// question, so the owner sees this on the computer.
+fn enrolment(configuration: &FleetConfiguration, list: &FleetList) -> Result<Vec<String>> {
+    let key = configuration
+        .key
+        .public_key_bytes()
+        .map_err(|error| manifest_error("invalid fleet key", error))?;
+    let mut lines = vec![
+        format!("Fleet {}, group {}", list.fleet, list.group),
+        format!("Address {}", configuration.address),
+        format!(
+            "Fleet key {}, generation {}",
+            trust::fingerprint(&key),
+            list.key_generation
+        ),
+        format!("List version {}", list.version),
+    ];
+    for (url, package) in selected(list) {
+        lines.push(format!(
+            "Install {} {} from {url}",
+            package.name, package.version
+        ));
+    }
+    lines.extend(list.remove.iter().map(|name| format!("Remove {name}")));
+    if configuration.allow_services {
+        lines.push("The services of the listed packages are approved.".into());
+    }
+    if configuration.restart {
+        lines.push("The device can restart after a change of a service.".into());
+    }
+    lines.push("The owner of the fleet key can select the programs of this device.".into());
+    Ok(lines)
 }
 
 /// The fleet name of a list file before its verification.
@@ -1312,6 +1356,7 @@ mod tests {
         .unwrap();
         assert_eq!(configuration.address, "https://fleet.example.com");
         assert!(configuration.allow_services && !configuration.restart);
+        assert_eq!(configuration.group, "north");
         // The device has a floor before its first connection.
         let fleet = Fleet {
             name: &configuration.fleet,
@@ -1321,5 +1366,45 @@ mod tests {
         let saved = fs::read(owner.path("image/fleet.list")).unwrap();
         assert!(fleet.floor(saved).is_ok());
         assert!(device("north", "https://fleet.example.com").is_err());
+    }
+
+    #[test]
+    fn shows_what_a_device_will_follow() {
+        let owner = Owner::new();
+        owner
+            .sign(&source("north", "1.0.0", "\"com.example.old\""))
+            .unwrap();
+        let show = |output: &str, approved: bool| {
+            super::device(
+                &owner.path("site"),
+                &owner.path("fleet.pub"),
+                &owner.path(output),
+                |fleet, key| FleetConfiguration {
+                    format_version: FLEET_FORMAT_VERSION,
+                    address: "https://fleet.example.com".into(),
+                    fleet,
+                    group: "north".into(),
+                    key,
+                    allow_services: approved,
+                    restart: approved,
+                },
+            )
+            .unwrap()
+            .join("\n")
+        };
+        let text = show("image", false);
+        for expected in [
+            ", group north\nAddress https://fleet.example.com\nFleet key ",
+            ", generation 1\nList version 1\nInstall ",
+            &format!(" 1.0.0 from {URL}\n"),
+            "\nRemove com.example.old\nThe owner of the fleet key can select the programs",
+        ] {
+            assert!(text.contains(expected), "{expected}: {text}");
+        }
+        let text = show("approved", true);
+        assert!(
+            text.contains("are approved.\nThe device can restart"),
+            "{text}"
+        );
     }
 }
