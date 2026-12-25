@@ -1,20 +1,28 @@
-//! Reading of the canonical registry index.
+//! Reading of the signed registry index as a stream.
 //!
-//! The parser accepts the same documents as `decode_index` with
-//! `require_canonical`: only the canonical bytes are possible, so it compares
-//! them and needs no JSON parser.
+//! [`IndexReader`] hashes `index.json` while it arrives and keeps only the
+//! records that the caller wants, so a device never holds the complete file. It
+//! accepts the same documents as `decode_index` with `require_canonical`: only
+//! the canonical bytes are possible, so it compares them and needs no JSON
+//! parser.
+//!
+//! Nothing read is trusted before the signature check at the end. Until then no
+//! value leaves the reader: an index with a wrong signature gives only
+//! [`Error::InvalidSignature`], also when its content is wrong too.
 
 use alloc::{string::String, vec::Vec};
 use core::{cmp::Ordering, mem};
 
 use xila_package_manifest::{
-    self as manifest, INDEX_FORMAT_VERSION, INDEX_SCHEMA_URL, Index, IndexFile, MAX_MANIFEST_BYTES,
-    MAX_WITHDRAWAL_REASON_BYTES,
+    self as manifest, INDEX_DOMAIN, INDEX_FORMAT_VERSION, INDEX_SCHEMA_URL, Index, IndexFile,
+    MAX_INDEX_BYTES, MAX_MANIFEST_BYTES, MAX_WITHDRAWAL_REASON_BYTES, SemanticVersion, Suite,
+    SuitePublicKey,
     trust::{MAX_INDEX_FILES, valid_listed_path},
     valid_withdrawal_reason,
 };
+use xila_package_verification::DocumentVerifier;
 
-use crate::trust::{Error, Result};
+use crate::trust::{Error, Result, verification_error};
 
 const MAX_PATH_BYTES: usize = 512;
 const DIGEST_BYTES: usize = 64;
@@ -25,6 +33,49 @@ const _: () = assert!(INDEX_FORMAT_VERSION == 3);
 
 const INVALID: Error = Error::Metadata(manifest::Error::InvalidIndex);
 const NONCANONICAL: Error = Error::Metadata(manifest::Error::NoncanonicalDocument);
+
+/// The records that an [`IndexReader`] keeps.
+#[derive(Clone, Copy, Debug)]
+pub enum Wanted<'a> {
+    Everything,
+    /// The versions and the key rotations of these packages.
+    Packages(&'a [String]),
+    /// For each package whose name contains this text (in any ASCII case), the
+    /// newest version that is not withdrawn. A prerelease is kept only when the
+    /// package has no release. An empty text selects each package.
+    Search(&'a str),
+}
+
+/// The package name path of a listed file, the text between the last `/` and
+/// `.json`, and whether the file is a package version.
+fn parts(path: &str) -> Option<(&str, &str, bool)> {
+    let (directory, file) = path.strip_suffix(".json")?.rsplit_once('/')?;
+    let (kind, labels) = directory.split_once('/')?;
+    Some((labels, file, kind == "packages"))
+}
+
+/// Whether a version is a release, then its order. The greatest one is wanted.
+fn rank(version: &str) -> Option<(bool, SemanticVersion<'_>)> {
+    let version = SemanticVersion::parse(version)?;
+    Some((version.prerelease.is_none(), version))
+}
+
+fn contains(labels: &str, query: &str) -> bool {
+    // The name has a dot where the path has a slash.
+    let name = labels.as_bytes().windows(query.len().max(1));
+    query.is_empty()
+        || name.into_iter().any(|part| {
+            part.iter().zip(query.as_bytes()).all(|(a, b)| {
+                let a = if *a == b'/' { b'.' } else { *a };
+                a.eq_ignore_ascii_case(b)
+            })
+        })
+}
+
+/// The bytes that one kept record needs.
+fn record_bytes(path: &str, withdrawn: Option<&str>) -> usize {
+    size_of::<IndexFile>() + path.len() + DIGEST_BYTES + withdrawn.map_or(0, str::len)
+}
 
 /// A copy, or an error in place of a panic when the memory is not sufficient.
 fn copy(text: &str) -> Result<String> {
@@ -49,7 +100,10 @@ enum State {
     End,
 }
 
-struct Parser {
+struct Parser<'a> {
+    wanted: Wanted<'a>,
+    /// The bytes that the next records can use.
+    available: usize,
     state: State,
     /// The exact bytes that must come before the next state, in two pieces.
     expected: &'static [u8],
@@ -74,9 +128,11 @@ struct Parser {
     files: Vec<IndexFile>,
 }
 
-impl Parser {
-    fn new() -> Self {
+impl<'a> Parser<'a> {
+    fn new(wanted: Wanted<'a>, limit: usize) -> Self {
         Self {
+            wanted,
+            available: limit,
             state: State::Schema,
             expected: b"{\"$schema\":",
             then: b"",
@@ -249,19 +305,71 @@ impl Parser {
         Ok(())
     }
 
-    /// Keep the present record.
+    /// Keep the present record if the caller wants it.
     fn keep(&mut self, withdrawn: Option<&str>) -> Result<()> {
         self.count += 1;
         if self.count > MAX_INDEX_FILES {
             return Err(INVALID);
         }
         let path = str::from_utf8(&self.path[..self.path_length]).map_err(|_| INVALID)?;
+        let mut replaced = None;
+        match self.wanted {
+            Wanted::Everything => {}
+            Wanted::Packages(names) => {
+                let wanted = parts(path).is_some_and(|(labels, _, _)| {
+                    names
+                        .iter()
+                        .any(|name| labels.split('/').eq(name.split('.')))
+                });
+                if !wanted {
+                    return Ok(());
+                }
+            }
+            Wanted::Search(query) => {
+                let Some((labels, version, true)) = parts(path) else {
+                    return Ok(());
+                };
+                let (Some(rank_here), None) = (rank(version), withdrawn) else {
+                    return Ok(());
+                };
+                if !contains(labels, query) {
+                    return Ok(());
+                }
+                // The files of one directory follow each other. Only those of a
+                // package with a longer name can come between them.
+                let directory = &path[..path.len() - version.len() - ".json".len()];
+                for (index, file) in self.files.iter().enumerate().rev() {
+                    if !file.path.starts_with(directory) {
+                        break;
+                    }
+                    if let Some((kept, version, _)) = parts(&file.path)
+                        && kept == labels
+                    {
+                        if rank(version) >= Some(rank_here) {
+                            return Ok(());
+                        }
+                        replaced = Some(index);
+                        break;
+                    }
+                }
+            }
+        }
+        let freed = replaced.map_or(0, |index: usize| {
+            let file = &self.files[index];
+            record_bytes(&file.path, file.withdrawn.as_deref())
+        });
+        self.available = (self.available + freed)
+            .checked_sub(record_bytes(path, withdrawn))
+            .ok_or(Error::OutOfMemory)?;
         let file = IndexFile {
             path: copy(path)?,
             sha256: copy(str::from_utf8(&self.digest).map_err(|_| INVALID)?)?,
             size: self.size,
             withdrawn: withdrawn.map(copy).transpose()?,
         };
+        if let Some(index) = replaced {
+            self.files.remove(index);
+        }
         self.files.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
         self.files.push(file);
         Ok(())
@@ -281,11 +389,106 @@ impl Parser {
     }
 }
 
-/// Decode the canonical bytes of an index, without its `schema`.
-pub(crate) fn parse(bytes: &[u8]) -> Result<Index> {
-    let mut parser = Parser::new();
-    bytes.iter().try_for_each(|&byte| parser.byte(byte))?;
-    parser.finish()
+/// Authenticates `index.json` while it arrives, created by
+/// [`TrustedRoot::read_index`](crate::trust::TrustedRoot::read_index).
+pub struct IndexReader<'a> {
+    /// One for each repository key with the suite of the signature: the signed
+    /// message contains the key.
+    verifiers: Vec<DocumentVerifier<'a>>,
+    /// The bytes that must still come. `None` after a byte too many.
+    remaining: Option<usize>,
+    parser: Parser<'a>,
+    /// The first problem of the content. [`finish`](Self::finish) reports it only
+    /// when the signature is correct.
+    problem: Option<Error>,
+}
+
+impl<'a> IndexReader<'a> {
+    pub(crate) fn new(
+        keys: impl Iterator<Item = Result<SuitePublicKey>>,
+        length: usize,
+        signature: &'a [u8],
+        wanted: Wanted<'a>,
+        limit: usize,
+    ) -> Result<Self> {
+        if length > MAX_INDEX_BYTES {
+            return Err(manifest::Error::TooLarge.into());
+        }
+        let suite = Suite::from_signature(signature).map_err(verification_error)?;
+        let mut verifiers = Vec::new();
+        for key in keys {
+            let key = key?;
+            if key.suite() != suite {
+                continue;
+            }
+            // `TrustedRoot::from_root` refuses a key of a suite that this build
+            // cannot check. A key that cannot start here is skipped. Without
+            // another key, the index is refused.
+            if let Ok(verifier) = key.verify_document_stream(INDEX_DOMAIN, length, signature) {
+                verifiers
+                    .try_reserve_exact(1)
+                    .map_err(|_| Error::OutOfMemory)?;
+                verifiers.push(verifier);
+            }
+        }
+        if verifiers.is_empty() {
+            return Err(Error::InvalidSignature);
+        }
+        Ok(Self {
+            verifiers,
+            remaining: Some(length),
+            parser: Parser::new(wanted, limit),
+            problem: None,
+        })
+    }
+
+    /// Add the next bytes of the file, in a chunk of any size. A problem is
+    /// reported by [`finish`](Self::finish).
+    pub fn update(&mut self, chunk: &[u8]) {
+        self.remaining = self
+            .remaining
+            .and_then(|remaining| remaining.checked_sub(chunk.len()));
+        if self.remaining.is_none() {
+            return;
+        }
+        for verifier in &mut self.verifiers {
+            verifier.update(chunk);
+        }
+        if self.problem.is_none()
+            && let Err(problem) = chunk.iter().try_for_each(|&byte| self.parser.byte(byte))
+        {
+            self.problem = Some(problem);
+            self.parser.files = Vec::new();
+        }
+    }
+
+    /// Check the signature, then the document. `minimum_version` is the highest
+    /// index version already accepted (an equal version is the same
+    /// publication). `now` is the current Unix time, or `None` without a
+    /// trustworthy clock.
+    ///
+    /// The result has only the wanted records, and no `schema`.
+    pub fn finish(self, minimum_version: u64, now: Option<u64>) -> Result<Index> {
+        if self.remaining != Some(0)
+            || !self
+                .verifiers
+                .into_iter()
+                .any(|verifier| verifier.verify().is_ok())
+        {
+            return Err(Error::InvalidSignature);
+        }
+        if let Some(problem) = self.problem {
+            return Err(problem);
+        }
+        let index = self.parser.finish()?;
+        if index.version < minimum_version {
+            return Err(Error::Rollback);
+        }
+        if now.is_some_and(|now| now >= index.expires) {
+            return Err(Error::Expired);
+        }
+        Ok(index)
+    }
 }
 
 #[cfg(test)]
@@ -293,6 +496,12 @@ mod tests {
     use super::*;
     use alloc::{format, vec};
     use xila_package_manifest::{decode_index, encode_index, require_canonical};
+
+    fn parse(bytes: &[u8]) -> Result<Index> {
+        let mut parser = Parser::new(Wanted::Everything, usize::MAX);
+        bytes.iter().try_for_each(|&byte| parser.byte(byte))?;
+        parser.finish()
+    }
 
     /// The parser and the JSON decoder must agree on each document.
     fn compare(bytes: &[u8]) -> bool {
@@ -419,7 +628,7 @@ mod tests {
         // The byte limit is reached long before this count, so only the parser
         // is asked.
         for count in [MAX_INDEX_FILES, MAX_INDEX_FILES + 1] {
-            let mut parser = Parser::new();
+            let mut parser = Parser::new(Wanted::Packages(&[]), 0);
             let mut read = |bytes: &[u8]| bytes.iter().try_for_each(|&byte| parser.byte(byte));
             read(b"{\"$schema\":null,\"format_version\":3,\"version\":1,\"expires\":2,\"files\":[")
                 .unwrap();

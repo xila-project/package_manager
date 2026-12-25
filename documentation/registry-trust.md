@@ -198,8 +198,10 @@ in `roots/`, so do not add that file to the checkout.
    `roots/` in turn from the saved version (see
    [Changing the root key](#changing-the-root-key)). Read detached signatures
    within the limit derived from the trusted signing keys.
-2. Authenticate the index with `verify_index`. Pass the highest accepted
-   index version and the current time. Without a time, the function does not
+2. Fetch the signature of the index, then authenticate the index with
+   `read_index` while it arrives. Give the `Content-Length` of the response as
+   the length. Pass the highest accepted
+   index version and the current time. Without a time, the reader does not
    check the expiry. Persist the accepted versions and check each entry and
    rotation with `check_listed`. It refuses the entry of a withdrawn version.
 3. Authenticate the selected entry with `verify_entry`. Check that the

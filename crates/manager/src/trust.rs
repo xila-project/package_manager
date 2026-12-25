@@ -10,13 +10,13 @@ use core::fmt;
 
 pub use xila_package_manifest::rotation::rotation_path;
 use xila_package_manifest::{
-    self as manifest, ENTRY_DOMAIN, INDEX_DOMAIN, Index, IndexFile, NamedKey, PackageKey,
-    ROOT_DOMAIN, ROTATION_DOMAIN, RegistryEntry, Root, Suite, SuitePolicy, XilaVersion,
-    decode_registry_entry, decode_root, decode_rotation, decode_sha256,
+    self as manifest, ENTRY_DOMAIN, Index, IndexFile, NamedKey, PackageKey, ROOT_DOMAIN,
+    ROTATION_DOMAIN, RegistryEntry, Root, Suite, SuitePolicy, XilaVersion, decode_registry_entry,
+    decode_root, decode_rotation, decode_sha256,
 };
 use xila_package_verification::{MAX_SIGNATURE_BYTES, Sha256Verifier, SuitePublicKey};
 
-use crate::index;
+use crate::index::{IndexReader, Wanted};
 
 /// Why registry metadata was rejected. None of these may be ignored.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,7 +37,8 @@ pub enum Error {
     Withdrawn,
     /// The package key is invalid or the rotation chain does not authorize it.
     Unauthorized,
-    /// The records of the index do not fit in the memory.
+    /// The wanted records of the index are above the limit or do not fit in the
+    /// memory.
     OutOfMemory,
 }
 
@@ -67,7 +68,7 @@ impl fmt::Display for Error {
 
 pub type Result<T> = core::result::Result<T, Error>;
 
-fn verification_error(error: xila_package_verification::Error) -> Error {
+pub(crate) fn verification_error(error: xila_package_verification::Error) -> Error {
     match error {
         xila_package_verification::Error::UnsupportedSuite => Error::UnsupportedSuite,
         _ => Error::InvalidSignature,
@@ -437,7 +438,7 @@ impl TrustedRoot {
     /// Authenticate `index.json`. `minimum_version` is the highest index
     /// version already accepted (an equal version is the same publication).
     /// `now` is the current Unix time, or `None` without a trustworthy clock.
-    /// The result has no `schema`.
+    /// A device uses [`read_index`](Self::read_index), which needs less memory.
     pub fn verify_index(
         &self,
         bytes: &[u8],
@@ -445,18 +446,27 @@ impl TrustedRoot {
         minimum_version: u64,
         now: Option<u64>,
     ) -> Result<Index> {
-        if bytes.len() > manifest::MAX_INDEX_BYTES {
-            return Err(manifest::Error::TooLarge.into());
-        }
-        signer(self.repository_keys(), INDEX_DOMAIN, bytes, sig)?;
-        let index = index::parse(bytes)?;
-        if index.version < minimum_version {
-            return Err(Error::Rollback);
-        }
-        if now.is_some_and(|now| now >= index.expires) {
-            return Err(Error::Expired);
-        }
-        Ok(index)
+        let mut reader = self.read_index(bytes.len(), sig, Wanted::Everything, usize::MAX)?;
+        reader.update(bytes);
+        reader.finish(minimum_version, now)
+    }
+
+    /// Start to authenticate an `index.json` of `length` bytes that arrives in
+    /// chunks. The signature covers the length, so the caller must know it before
+    /// the first byte. The reader keeps only the `wanted` records.
+    ///
+    /// The records are in memory before the signature check, so the server
+    /// chooses their number. Above `limit` bytes of records, the result is
+    /// [`Error::OutOfMemory`]. The list doubles when it is full, so the heap can
+    /// reach about 1.8 times this value for a short time.
+    pub fn read_index<'a>(
+        &self,
+        length: usize,
+        signature: &'a [u8],
+        wanted: Wanted<'a>,
+        limit: usize,
+    ) -> Result<IndexReader<'a>> {
+        IndexReader::new(self.repository_keys(), length, signature, wanted, limit)
     }
 
     /// Authenticate one registry entry by its own signature. Without an index
@@ -759,8 +769,9 @@ mod tests {
     use alloc::vec;
     use ed25519_dalek::{Signer, SigningKey};
     use xila_package_manifest::{
-        Archive, INDEX_FORMAT_VERSION, INDEX_SCHEMA_URL, ROOT_SCHEMA_URL, TRUST_FORMAT_VERSION,
-        encode_index, encode_public_key, encode_registry_entry, encode_root, signed_message,
+        Archive, INDEX_DOMAIN, INDEX_FORMAT_VERSION, INDEX_SCHEMA_URL, ROOT_SCHEMA_URL,
+        TRUST_FORMAT_VERSION, encode_index, encode_public_key, encode_registry_entry, encode_root,
+        signed_message,
     };
 
     fn key(seed: u8) -> SigningKey {

@@ -1,12 +1,14 @@
 //! The registry signature checks make no heap allocation: each document is
 //! fed to Ed25519 in parts, and trusted keys are expanded on the stack.
-//! Only decoding an authenticated document allocates.
+//! Only decoding an authenticated document allocates. The index is the
+//! exception: its reader keeps the hash state and the wanted records.
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::Cell,
 };
 
 use ed25519_dalek::{Signer, SigningKey};
+use xila_package_manager::index::Wanted;
 use xila_package_manager::trust::{self, PolicyFloor, SignedRotation, TrustedRoot};
 use xila_package_manifest::{
     self as manifest, ENTRY_DOMAIN, INDEX_DOMAIN, INDEX_FORMAT_VERSION, INDEX_SCHEMA_URL, Index,
@@ -165,11 +167,6 @@ fn signature_checks_do_not_allocate() {
         assert!(trusted.update(root.as_bytes(), &root_signature).is_err());
         assert!(
             trusted
-                .verify_index(index.as_bytes(), &index_signature, 0, None)
-                .is_err()
-        );
-        assert!(
-            trusted
                 .verify_entry(index.as_bytes(), &entry_signature)
                 .is_err()
         );
@@ -187,4 +184,14 @@ fn signature_checks_do_not_allocate() {
         assert!(trust::check_listed(&decoded, "packages/dev/xila/clock/1.0.0.json", b"x").is_err());
     });
     assert_eq!(count, 0);
+
+    // One allocation for the hash state. A record that nobody wants adds none.
+    let count = allocations(|| {
+        let mut reader = trusted
+            .read_index(index.len(), &index_signature, Wanted::Packages(&[]), 0)
+            .unwrap();
+        reader.update(index.as_bytes());
+        assert!(reader.finish(0, None).is_err());
+    });
+    assert_eq!(count, 1);
 }

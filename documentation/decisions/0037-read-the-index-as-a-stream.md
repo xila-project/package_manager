@@ -1,6 +1,6 @@
 # 0037. Read the registry index as a stream
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-25
 - Source: Recorded (https://github.com/xila-project/package_manager/issues/110)
 - Crates: verification, manager
@@ -76,8 +76,8 @@ first row.
   `IndexReader` value has 792 bytes, in the stack or the future of the caller. It is
   not in the table. A package with 600 versions needs 131,776 bytes without a limit, and
   36,064 bytes with a limit of 32 KiB.
-- Flash memory: 1,840 bytes more on `thumbv7em-none-eabihf` (99,808 to 101,648), and
-  1,904 bytes more with the hybrid suite. The code to download is not included.
+- Flash memory: 1,848 bytes more on `thumbv7em-none-eabihf` (99,808 to 101,656), and
+  1,912 bytes more with the hybrid suite. The code to download is not included.
 - CPU time: the same hash and signature checks. The state machine reads each byte one
   time, and no decoder allocates for each record. Not measured on a board.
 - Security and stability: too many wanted records are an error, not a stop of the
