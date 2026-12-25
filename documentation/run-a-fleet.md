@@ -118,10 +118,38 @@ move them to the device. On the device, root copies them to
 1. If the device is in another fleet, leave it first, as described below. The device
    could otherwise send the new credential to the earlier fleet source.
 2. Copy `fleet.list`.
-3. If the fleet source needs it, copy `fleet.credential` and give it the mode `0600`.
-4. Copy `fleet.json` last. The device is in the fleet when this file is there.
+3. If the fleet source needs it, copy `fleet.credential` as described below.
+4. Copy `fleet.json` last, under another name. Then rename it to `fleet.json` with `mv`.
+   The device is in the fleet when this file is there.
 
-A power cut during these steps thus leaves the device outside the fleet.
+`cp` writes a file in several steps, and `mv` changes the name in one step. A power cut
+during these steps thus leaves the device outside the fleet, and never with an
+incomplete `fleet.json`.
+
+```sh
+cd /configuration/system/packages
+sudo cp /temporary/fleet/fleet.list fleet.list
+sudo cp /temporary/fleet/fleet.json fleet.json.new
+sudo mv fleet.json.new fleet.json
+```
+
+No other user of the device must be able to read the credential, also during the copy.
+Before you move the files to the device, make a directory that only you can read:
+
+```sh
+mkdir /temporary/fleet
+chmod 0700 /temporary/fleet
+```
+
+`cp` gives a new file the default mode, but it keeps the mode of an existing file. Make
+the file first, then copy the value and remove the first copy:
+
+```sh
+sudo touch fleet.credential
+sudo chmod 0600 fleet.credential
+sudo cp /temporary/fleet/fleet.credential fleet.credential
+sudo rm /temporary/fleet/fleet.credential
+```
 
 To leave the fleet, root removes `fleet.json` first, then `fleet.list` and
 `fleet.credential`. The installed packages stay.
