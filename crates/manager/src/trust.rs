@@ -623,16 +623,22 @@ pub fn verify_rotation(
     current: &PackageKey,
     signed: SignedRotation<'_>,
 ) -> Result<PackageKey> {
+    verify_rotation_in(ROTATION_DOMAIN, name, current, signed)
+}
+
+/// [`verify_rotation`] for the record of one signature domain. The key of a
+/// package and the key of a fleet have the same record in different domains.
+pub(crate) fn verify_rotation_in(
+    domain: &[u8],
+    name: &str,
+    current: &PackageKey,
+    signed: SignedRotation<'_>,
+) -> Result<PackageKey> {
     if signed.bytes.len() > manifest::MAX_ROTATION_BYTES {
         return Err(manifest::Error::TooLarge.into());
     }
     let current_key = parse_package_key(current)?;
-    signer(
-        [Ok(current_key)],
-        ROTATION_DOMAIN,
-        signed.bytes,
-        signed.signature,
-    )?;
+    signer([Ok(current_key)], domain, signed.bytes, signed.signature)?;
     let rotation = decode_rotation(signed.bytes)?;
     manifest::require_canonical(&rotation, signed.bytes)?;
     if rotation.name != name

@@ -8,12 +8,12 @@
 use alloc::vec::Vec;
 
 use xila_package_manifest::{
-    self as manifest, FLEET_LIST_DOMAIN, FleetList, MAX_FLEET_LIST_BYTES, PackageKey, Suite,
-    SuitePublicKey, decode_fleet_list,
+    self as manifest, FLEET_KEY_ROTATION_DOMAIN, FLEET_LIST_DOMAIN, FleetList,
+    MAX_FLEET_LIST_BYTES, PackageKey, Suite, SuitePublicKey, decode_fleet_list,
 };
 use xila_package_verification::{MAX_SIGNATURE_BYTES, Sha256Verifier};
 
-use crate::trust::{Error, Result, signer, verification_error};
+use crate::trust::{Error, Result, SignedRotation, signer, verification_error, verify_rotation_in};
 
 /// Maximum length of a list file that this build can verify: the largest
 /// signature, then the document. Use it as the limit of the download.
@@ -37,8 +37,9 @@ pub struct Fleet<'a> {
 /// The version and the digest of the last accepted list. An older list, or
 /// another list with the same version, is refused.
 pub struct Floor {
-    generation: u32,
-    version: u64,
+    /// A list with this generation and this version is the saved one.
+    pub generation: u32,
+    pub version: u64,
     digest: [u8; 32],
 }
 
@@ -47,8 +48,8 @@ impl Fleet<'_> {
     /// its key generation and its version. Save the file before the first
     /// change of a package.
     ///
-    /// [`Error::InvalidSignature`] can mean that the fleet key changed. Each
-    /// other error refuses the list.
+    /// [`Error::InvalidSignature`] can mean that the fleet key changed: see
+    /// [`Fleet::next_key`]. Each other error refuses the list.
     pub fn verify_list(&self, file: &[u8], floor: Option<&Floor>) -> Result<FleetList> {
         let (list, document) = self.open(file)?;
         // A new key starts a new floor. The holder of the previous key can have
@@ -75,6 +76,20 @@ impl Fleet<'_> {
             version: list.version,
             digest: digest(document)?,
         })
+    }
+
+    /// Verify the record of the change to the next generation of the fleet key.
+    /// The present key must sign it, for this fleet.
+    ///
+    /// Call this function only when [`Fleet::verify_list`] returns
+    /// [`Error::InvalidSignature`]. Then verify the same list file with the
+    /// returned key, and continue with the next record on the same error. Save
+    /// the key only when the list is accepted: a record alone has no effect, so
+    /// an incorrect record cannot block a device. Save the key first, then the
+    /// list. After a power cut between the two, [`Fleet::floor`] refuses the
+    /// saved list of the previous key.
+    pub fn next_key(&self, record: SignedRotation<'_>) -> Result<PackageKey> {
+        verify_rotation_in(FLEET_KEY_ROTATION_DOMAIN, self.name, self.key, record)
     }
 
     fn open<'f>(&self, file: &'f [u8]) -> Result<(FleetList, &'f [u8])> {
@@ -143,7 +158,8 @@ mod tests {
     use ed25519_dalek::{Signer, SigningKey};
     use xila_package_manifest::{
         FLEET_LIST_FORMAT_VERSION, FleetPackage, FleetRegistry, INDEX_DOMAIN, ROTATION_DOMAIN,
-        encode_fleet_list, signed_message,
+        ROTATION_FORMAT_VERSION, Rotation, encode_fleet_list, encode_public_key, encode_rotation,
+        signed_message,
     };
 
     const FLEET: &str = "com.example.greenhouses";
@@ -451,5 +467,176 @@ mod tests {
             Some(Error::OtherFleet)
         );
         assert_eq!(join(FLEET, "north", 8).err(), Some(Error::InvalidSignature));
+    }
+
+    /// A record from the key of `previous` to the key of `next`, and its
+    /// signature by the key of `signer`.
+    fn record(
+        name: &str,
+        generation: u32,
+        (previous, next): (u8, u8),
+        signer: u8,
+        domain: &[u8],
+    ) -> (String, Vec<u8>) {
+        let record = encode_rotation(&Rotation {
+            schema: None,
+            format_version: ROTATION_FORMAT_VERSION,
+            name: name.into(),
+            generation,
+            previous_key: encode_public_key(&public(previous)),
+            new_key: encode_public_key(&public(next)),
+        })
+        .unwrap();
+        let signature = signature(signer, domain, record.as_bytes());
+        (record, signature)
+    }
+
+    fn signed((record, signature): &(String, Vec<u8>)) -> SignedRotation<'_> {
+        SignedRotation {
+            bytes: record.as_bytes(),
+            signature,
+        }
+    }
+
+    fn next_key(record: &(String, Vec<u8>)) -> Result<PackageKey> {
+        let key = key(1, 7);
+        Fleet {
+            name: FLEET,
+            group: "north",
+            key: &key,
+        }
+        .next_key(signed(record))
+    }
+
+    const CHANGE: &[u8] = FLEET_KEY_ROTATION_DOMAIN;
+
+    #[test]
+    fn a_key_change_needs_the_domain_of_the_fleet() {
+        let fleet = record(FLEET, 2, (7, 8), 7, CHANGE);
+        assert_eq!(next_key(&fleet), Ok(key(2, 8)));
+        // One key can sign for a package and for a fleet with the same name.
+        let package = record(FLEET, 2, (7, 8), 7, ROTATION_DOMAIN);
+        assert_eq!(next_key(&package), Err(Error::InvalidSignature));
+        let verify = |record| crate::trust::verify_rotation(FLEET, &key(1, 7), signed(record));
+        assert_eq!(verify(&package), Ok(key(2, 8)));
+        assert_eq!(verify(&fleet), Err(Error::InvalidSignature));
+    }
+
+    #[test]
+    fn a_key_change_is_for_the_next_generation_of_this_fleet() {
+        for (record, error) in [
+            // The new key or a third key signs instead of the present key.
+            (record(FLEET, 2, (7, 8), 8, CHANGE), Error::InvalidSignature),
+            (record(FLEET, 2, (7, 8), 9, CHANGE), Error::InvalidSignature),
+            (
+                record("com.example.offices", 2, (7, 8), 7, CHANGE),
+                Error::Unauthorized,
+            ),
+            (record(FLEET, 3, (7, 8), 7, CHANGE), Error::Unauthorized),
+            (record(FLEET, 2, (9, 8), 7, CHANGE), Error::Unauthorized),
+        ] {
+            assert_eq!(next_key(&record), Err(error), "{}", record.0);
+        }
+    }
+
+    /// The device keeps the previous key until a firmware update.
+    #[cfg(not(feature = "slh-dsa-sha2-128s"))]
+    #[test]
+    fn a_change_to_a_hybrid_key_needs_the_slh_dsa_feature() {
+        let mut payload = [1; 64];
+        payload[..32].copy_from_slice(&public(8).as_bytes()[1..]);
+        let hybrid = SuitePublicKey::from_payload(Suite::Ed25519SlhDsaSha2_128s, &payload).unwrap();
+        let (document, _) = record(FLEET, 2, (7, 8), 7, CHANGE);
+        let document =
+            document.replace(&encode_public_key(&public(8)), &encode_public_key(&hybrid));
+        let signature = signature(7, CHANGE, document.as_bytes());
+        assert_eq!(
+            next_key(&(document, signature)),
+            Err(Error::UnsupportedSuite)
+        );
+    }
+
+    #[test]
+    fn refuses_a_changed_and_a_long_record() {
+        let (document, correct) = record(FLEET, 2, (7, 8), 7, CHANGE);
+        assert_eq!(
+            next_key(&(document.clone(), correct.clone())),
+            Ok(key(2, 8))
+        );
+        // The signature is correct for these two documents.
+        let signed = |document: String| {
+            let signature = signature(7, CHANGE, document.as_bytes());
+            (document, signature)
+        };
+        assert_eq!(
+            next_key(&signed(document.replacen(":2", ": 2", 1))),
+            Err(Error::Metadata(manifest::Error::NoncanonicalDocument))
+        );
+        let padding = " ".repeat(manifest::MAX_ROTATION_BYTES);
+        assert_eq!(
+            next_key(&signed(format!("{document}{padding}"))),
+            Err(Error::Metadata(manifest::Error::TooLarge))
+        );
+        for record in [
+            (
+                document.replace(FLEET, "com.example.greenhousez"),
+                correct.clone(),
+            ),
+            (document.clone(), correct[..64].to_vec()),
+            (document, vec![]),
+        ] {
+            assert_eq!(next_key(&record), Err(Error::InvalidSignature));
+        }
+    }
+
+    #[test]
+    fn a_device_follows_two_key_changes_to_the_list() {
+        let first = key(1, 7);
+        let fleet = |key| Fleet {
+            name: FLEET,
+            group: "north",
+            key,
+        };
+        // The holder of the first key signed the highest version.
+        let saved = file(7, &text(&list(u64::MAX)));
+        let floor = fleet(&first).floor(saved.clone()).unwrap();
+        let mut new = list(1);
+        new.key_generation = 3;
+        let new = file(9, &text(&new));
+        let verify = |key| fleet(key).verify_list(&new, Some(&floor));
+
+        assert_eq!(verify(&first).err(), Some(Error::InvalidSignature));
+        let records = [
+            record(FLEET, 2, (7, 8), 7, CHANGE),
+            record(FLEET, 3, (8, 9), 8, CHANGE),
+        ];
+        let second = fleet(&first).next_key(signed(&records[0])).unwrap();
+        assert_eq!(verify(&second).err(), Some(Error::InvalidSignature));
+        let third = fleet(&second).next_key(signed(&records[1])).unwrap();
+        // The records in the wrong order, and a record a second time.
+        for (key, record) in [
+            (&first, &records[1]),
+            (&second, &records[0]),
+            (&third, &records[0]),
+            (&third, &records[1]),
+        ] {
+            assert_eq!(
+                fleet(key).next_key(signed(record)),
+                Err(Error::InvalidSignature)
+            );
+        }
+        // The floor of another key does not refuse the list.
+        assert_eq!(verify(&third).unwrap().version, 1);
+
+        // A power cut left the new key and the saved list of the first key.
+        assert_eq!(
+            fleet(&third).floor(saved.clone()).err(),
+            Some(Error::InvalidSignature)
+        );
+        // The first key signs no accepted list any more.
+        assert_eq!(
+            fleet(&third).verify_list(&saved, None).err(),
+            Some(Error::InvalidSignature)
+        );
     }
 }

@@ -29,7 +29,7 @@ The fleet key selects packages. It authorizes nothing: the registry entry and th
 ## Impact on the design priorities
 
 - RAM: no static data. One decoded list of at most 32 names is in memory at a time. A list of 28 packages has a file of 4,110 bytes. Its check uses at most 4,220 more bytes of heap, with or without a saved list. This was measured on 25 December 2026 on the 32-bit target `wasm32-wasip1` with the test `fleet_memory`.
-- Flash memory: 0 bytes with the feature off. With it, 6,612 bytes for `floor`, `verify_list` and `first_list`, measured on 25 December 2026 for `thumbv7em-none-eabihf` beside the present trust code, with `opt-level = "z"` and link-time optimization.
+- Flash memory: 0 bytes with the feature off. With it, 6,460 bytes for `floor`, `verify_list` and `first_list`, measured on 25 December 2026 for `thumbv7em-none-eabihf` beside the present trust code, with `opt-level = "z"` and link-time optimization.
 - CPU time: one signature verification for the saved list and one for the new list, and at most two SHA-256 of a document. The comparison of the names is quadratic, for at most 32 names.
 - Security and stability: a list of another fleet, group or key generation, an older list and a changed list are refused. A person with only the fleet key cannot install a package that a trusted registry does not list.
 - Maintainability: one more document that uses the existing functions for the signature, the names and the canonical form.

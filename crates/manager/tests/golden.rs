@@ -198,4 +198,9 @@ fn domains_match_the_manifest_constants() {
         xila_package_manifest::FLEET_LIST_DOMAIN,
         b"XILA-FLEET-LIST-V1\0"
     );
+    #[cfg(feature = "fleet")]
+    assert_eq!(
+        xila_package_manifest::FLEET_KEY_ROTATION_DOMAIN,
+        b"XILA-FLEET-KEY-ROTATION-V1\0"
+    );
 }
