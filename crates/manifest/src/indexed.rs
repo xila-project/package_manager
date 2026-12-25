@@ -8,21 +8,15 @@
 //! the caller asks for it.
 
 use alloc::{string::String, vec::Vec};
+use core::{ops::Range, slice::from_ref};
 use miniserde::Deserialize;
 
 use crate::{
     Error, FORMAT_VERSION, MAX_FILES, Manifest, ManifestFile, Metadata, SCHEMA_URL, XilaVersion,
-    add_entry_size, capability::unknown_optional, decode_versioned, paths_collide,
-    require_canonical, require_canonical_with_inventory, validate_entry_digest,
-    validate_entry_path, validate_head,
+    add_entry_size, capability::unknown_optional, compare, consume, decode_versioned,
+    paths_collide, require_canonical_with_inventory, validate_entry_digest, validate_entry_path,
+    validate_head,
 };
-
-/// Longest accepted JSON text of one inventory entry. A canonical entry holds
-/// a path of at most 200 bytes (400 bytes when every byte needs an
-/// escape), a 20-digit size and a 64-digit hexadecimal digest.
-const MAX_ENTRY_BYTES: usize = 640;
-/// Bytes before the path of a canonical entry: `{"path":"`.
-const PATH_OFFSET: usize = 9;
 
 /// The fields of a manifest other than its file inventory.
 #[derive(Deserialize)]
@@ -43,23 +37,30 @@ struct Head {
 struct Span {
     start: u16,
     length: u16,
-    /// Length of the path as written in the JSON, with escapes.
-    path_length: u16,
+    /// [`path_hash`] of the path, to find a repeated path without decoding each
+    /// other entry.
+    path_hash: u16,
 }
 
-/// A validated manifest in canonical JSON, with its file inventory decoded on
-/// demand.
+impl Span {
+    fn range(&self) -> Range<usize> {
+        let start = usize::from(self.start);
+        start..start + usize::from(self.length)
+    }
+}
+
+/// A validated manifest, with its file inventory decoded on demand.
 ///
-/// A manifest is accepted only when its bytes equal the canonical encoding of
-/// the same fields, as for [`require_canonical`]. [`bytes`](Self::bytes) is
-/// therefore the exact document that a publisher signs.
+/// [`bytes`](Self::bytes) is the exact document that a publisher signs.
 #[derive(Debug, PartialEq)]
 pub struct IndexedManifest {
     /// Every field except the inventory. `files` is always empty.
     head: Manifest,
-    /// The `$schema` member is present. Its value is always `SCHEMA_URL`.
+    /// The `$schema` member is `SCHEMA_URL`. Another text is ignored.
     schema: bool,
     bytes: Vec<u8>,
+    /// Position in `bytes` of the text between the brackets of `capabilities`.
+    capabilities: Range<usize>,
     spans: Vec<Span>,
 }
 
@@ -67,13 +68,43 @@ impl IndexedManifest {
     /// Validate `bytes` as a canonical manifest and take ownership of them.
     ///
     /// The checks are those of [`decode`](crate::decode) and of
-    /// [`require_canonical`]. The heap use is the size of `bytes`, six bytes
-    /// for each file and a transient copy of the fields other than the
-    /// inventory.
+    /// [`require_canonical`](crate::require_canonical). Use this function for
+    /// bytes that no signature authenticates.
     pub fn decode(bytes: Vec<u8>) -> Result<Self, Error> {
+        let mut manifest = Self::decode_signed(bytes)?;
+        manifest.head.schema = manifest.schema().map(String::from);
+        require_canonical_with_inventory(&manifest.head, &manifest.bytes, &mut |rest| {
+            for index in 0..manifest.spans.len() {
+                if index > 0 {
+                    consume(rest, b",")?;
+                }
+                compare(&manifest.file(index)?, rest, None)?;
+            }
+            Ok(())
+        })?;
+        manifest.head.schema = None;
+        Ok(manifest)
+    }
+
+    /// Validate the manifest in `bytes` and take ownership of them. Call this
+    /// only for bytes that a trusted key signed: verify the signature first, or
+    /// read the manifest of a bundle that was verified at its installation.
+    /// Without a signature check, use only the name and the version, and only to
+    /// select the registry entry that then authenticates the complete archive.
+    ///
+    /// A later publisher can add members, so this ignores each member that it
+    /// does not know, and the text of `$schema`. When a member is repeated, the
+    /// last one counts, but a repeated `files` or `capabilities` is an error, and
+    /// so is an escape sequence in the name of a top-level member. A publisher
+    /// refuses each repeated member before it signs (decision record 0041).
+    ///
+    /// The heap use is the size of `bytes`, six bytes for each file and the
+    /// fields other than the inventory.
+    pub fn decode_signed(bytes: Vec<u8>) -> Result<Self, Error> {
         let head: Head = decode_versioned(&bytes, FORMAT_VERSION)?;
+        let schema = head.schema.as_deref() == Some(SCHEMA_URL);
         let head = Manifest {
-            schema: head.schema,
+            schema: None,
             format_version: head.format_version,
             name: head.name,
             version: head.version,
@@ -85,74 +116,43 @@ impl IndexedManifest {
         };
         validate_head(&head)?;
 
-        // The bytes must be the canonical encoding of these fields around an
-        // inventory, so that the inventory is the only part that needs a check
-        // of its own.
-        let length = bytes.len();
-        let mut spans = Vec::new();
+        let mut spans: Vec<Span> = Vec::new();
         let mut total = 0_u64;
-        let mut read_inventory = |rest: &mut &[u8]| -> Result<(), Error> {
-            if rest.first() == Some(&b']') {
-                return Ok(());
+        let capabilities = read_inventory(&bytes, |start, end| {
+            if spans.len() >= MAX_FILES {
+                return Err(Error::InvalidFileList);
             }
-            loop {
-                if spans.len() >= MAX_FILES {
-                    return Err(Error::InvalidFileList);
-                }
-                let current: &[u8] = rest;
-                let start = length - current.len();
-                let end = object_end(&bytes, start)?;
-                let entry = decode_entry(&bytes[start..end])?;
-                require_canonical(&entry, &bytes[start..end])?;
-                let shortcut = validate_entry_path(&entry)?;
-                let path_length = escaped_length(&entry.path);
-                let path = |start: usize, length: usize| {
-                    &bytes[start + PATH_OFFSET..start + PATH_OFFSET + length]
-                };
-                if spans.iter().any(|previous: &Span| {
-                    paths_collide(
-                        path(
-                            usize::from(previous.start),
-                            usize::from(previous.path_length),
-                        ),
-                        path(start, path_length),
-                        shortcut,
-                    )
-                }) {
+            let entry = decode_entry(&bytes[start..end])?;
+            let shortcut = validate_entry_path(&entry)?;
+            let path_hash = path_hash(&entry.path);
+            for previous in spans.iter().filter(|span| span.path_hash == path_hash) {
+                let previous = decode_entry(&bytes[previous.range()])?;
+                if paths_collide(previous.path.as_bytes(), entry.path.as_bytes(), shortcut) {
                     return Err(Error::DuplicatePath);
                 }
-                validate_entry_digest(&entry)?;
-                total = add_entry_size(total, &entry)?;
-                spans.push(Span {
-                    start: u16::try_from(start).map_err(|_| Error::TooLarge)?,
-                    length: u16::try_from(end - start).map_err(|_| Error::TooLarge)?,
-                    path_length: u16::try_from(path_length).map_err(|_| Error::TooLarge)?,
-                });
-                *rest = &current[end - start..];
-                match rest.strip_prefix(b",") {
-                    Some(next) => *rest = next,
-                    None => return Ok(()),
-                }
             }
-        };
-        require_canonical_with_inventory(&head, &bytes, &mut read_inventory)?;
+            validate_entry_digest(&entry)?;
+            total = add_entry_size(total, &entry)?;
+            spans.push(Span {
+                start: u16::try_from(start).map_err(|_| Error::TooLarge)?,
+                length: u16::try_from(end - start).map_err(|_| Error::TooLarge)?,
+                path_hash,
+            });
+            Ok(())
+        })?;
         if spans.is_empty() {
             return Err(Error::InvalidFileList);
         }
-        let schema = head.schema.is_some();
-        let head = Manifest {
-            schema: None,
-            ..head
-        };
         Ok(Self {
             head,
             schema,
             bytes,
+            capabilities,
             spans,
         })
     }
 
-    /// The exact canonical JSON of the manifest.
+    /// The exact JSON of the manifest.
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -162,34 +162,20 @@ impl IndexedManifest {
     ///
     /// An installer stores this form as the record of what the administrator
     /// approved. A later firmware that defines the name then does not find it.
-    /// The result is canonical, but the publisher did not sign it.
+    /// The publisher did not sign the result, which
+    /// [`decode_signed`](Self::decode_signed) reads.
     pub fn bytes_without_unknown_capabilities(&self) -> Vec<u8> {
-        const KEY: &[u8] = b"\"capabilities\":[";
-        // The text is canonical: a quote in an earlier value has an escape, and
-        // the form of a capability has no bracket. Both positions exist.
-        let start = self
-            .bytes
-            .windows(KEY.len())
-            .position(|window| window == KEY)
-            .map_or(0, |position| position + KEY.len());
-        let end = self.bytes[start..]
-            .iter()
-            .position(|byte| *byte == b']')
-            .map_or(start, |position| start + position);
+        let Range { start, end } = self.capabilities;
         let mut bytes = Vec::with_capacity(self.bytes.len());
         bytes.extend_from_slice(&self.bytes[..start]);
-        for entry in self.bytes[start..end].split(|byte| *byte == b',') {
-            let unknown = unknown_optional(self.capabilities()).any(|name| {
-                entry
-                    .strip_prefix(b"\"")
-                    .and_then(|entry| entry.strip_suffix(b"?\""))
-                    == Some(name.as_bytes())
-            });
-            if !unknown {
+        for entry in self.capabilities() {
+            if unknown_optional(from_ref(entry)).next().is_none() {
                 if bytes.len() > start {
                     bytes.push(b',');
                 }
-                bytes.extend_from_slice(entry);
+                bytes.push(b'"');
+                bytes.extend_from_slice(entry.as_bytes());
+                bytes.push(b'"');
             }
         }
         bytes.extend_from_slice(&self.bytes[end..]);
@@ -237,14 +223,13 @@ impl IndexedManifest {
 
     /// Decode the inventory entry at `index`, in manifest order.
     ///
-    /// [`decode`](Self::decode) already decoded every entry, so an error other
+    /// The constructors already decoded every entry, so an error other
     /// than an index past the end means that the stored bytes are corrupt.
     /// The error makes that visible. The caller must not treat it as an
     /// absent entry.
     pub fn file(&self, index: usize) -> Result<ManifestFile, Error> {
         let span = self.spans.get(index).ok_or(Error::InvalidFileList)?;
-        let start = usize::from(span.start);
-        decode_entry(&self.bytes[start..start + usize::from(span.length)])
+        decode_entry(&self.bytes[span.range()])
     }
 
     /// Decode every inventory entry in manifest order.
@@ -268,49 +253,104 @@ fn decode_entry(bytes: &[u8]) -> Result<ManifestFile, Error> {
     miniserde::json::from_str(source).map_err(|_| Error::InvalidJson)
 }
 
-/// Length of a path as a JSON string, without the quotes.
-///
-/// `validate_path` has already rejected `\` and control characters, and the
-/// writer does not escape any other character except `"`. Each `"` therefore
-/// takes one more byte (`\"`). The index compares the paths on these bytes.
-fn escaped_length(path: &str) -> usize {
-    path.len() + path.matches('"').count()
+/// A hash that is equal for paths that differ only in ASCII case, as
+/// [`paths_collide`] needs. Paths with an equal hash are compared.
+fn path_hash(path: &str) -> u16 {
+    path.bytes().fold(0, |hash: u16, byte| {
+        hash.wrapping_mul(31)
+            .wrapping_add(u16::from(byte.to_ascii_lowercase()))
+    })
 }
 
-/// Index after the object that starts at `start`. Strings and their escapes
-/// are skipped, so braces inside them do not count.
-fn object_end(bytes: &[u8], start: usize) -> Result<usize, Error> {
-    if bytes.get(start) != Some(&b'{') {
-        return Err(Error::NoncanonicalDocument);
+/// Index after the string whose first byte after the quote is at `position`.
+fn string_end(bytes: &[u8], mut position: usize) -> Result<usize, Error> {
+    loop {
+        match bytes.get(position) {
+            Some(b'"') => return Ok(position + 1),
+            Some(b'\\') => position += 2,
+            Some(_) => position += 1,
+            None => return Err(Error::InvalidJson),
+        }
     }
-    let limit = bytes.len().min(start + MAX_ENTRY_BYTES);
-    let mut depth = 0_usize;
-    let mut in_string = false;
-    let mut escaped = false;
-    for (index, &byte) in bytes[start..limit].iter().enumerate() {
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if byte == b'\\' {
-                escaped = true;
-            } else if byte == b'"' {
-                in_string = false;
+}
+
+/// Index after `expected`, if it is the next byte that is not white space.
+fn after(bytes: &[u8], position: usize, expected: u8) -> Option<usize> {
+    let space = bytes[position..]
+        .iter()
+        .take_while(|byte| byte.is_ascii_whitespace())
+        .count();
+    let position = position + space;
+    (bytes.get(position) == Some(&expected)).then_some(position + 1)
+}
+
+/// Call `entry` with the start and the end of each object in the top-level
+/// `files` array, and return the position of the entries of `capabilities`. The
+/// JSON decoder already accepted `bytes`, so their syntax is correct. A second
+/// one of these members, another value in `files` and an escape sequence in a
+/// top-level name, which can hide a member, are errors.
+fn read_inventory(
+    bytes: &[u8],
+    mut entry: impl FnMut(usize, usize) -> Result<(), Error>,
+) -> Result<Range<usize>, Error> {
+    let mut capabilities = None;
+    let (mut found, mut inside) = (false, false);
+    let (mut depth, mut start, mut position) = (0_usize, 0, 0);
+    while let Some(&byte) = bytes.get(position) {
+        let token = position;
+        position += 1;
+        if byte == b'"' {
+            position = string_end(bytes, position)?;
+            if depth == 1
+                && let Some(value) = after(bytes, position, b':')
+            {
+                let name = &bytes[token..position];
+                let files = name == b"\"files\"";
+                if name.contains(&b'\\') || files && found {
+                    return Err(Error::InvalidFileList);
+                }
+                if files {
+                    position = after(bytes, value, b'[').ok_or(Error::InvalidFileList)?;
+                    (found, inside, depth) = (true, true, 2);
+                    continue;
+                }
+                if name == b"\"capabilities\"" {
+                    let start = after(bytes, value, b'[').ok_or(Error::InvalidCapability)?;
+                    // A valid entry contains no bracket.
+                    let length = bytes[start..].iter().position(|byte| *byte == b']');
+                    let end = start + length.ok_or(Error::InvalidCapability)?;
+                    if capabilities.replace(start..end).is_some() {
+                        return Err(Error::InvalidCapability);
+                    }
+                }
             }
-            continue;
+        }
+        // Only objects can be elements of the inventory.
+        if inside
+            && depth == 2
+            && !matches!(byte, b'{' | b',' | b']')
+            && !byte.is_ascii_whitespace()
+        {
+            return Err(Error::InvalidFileList);
         }
         match byte {
-            b'"' => in_string = true,
-            b'{' => depth += 1,
-            b'}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Ok(start + index + 1);
+            b'{' | b'[' => {
+                depth += 1;
+                if inside && depth == 3 {
+                    start = token;
                 }
+            }
+            b'}' | b']' => {
+                depth = depth.checked_sub(1).ok_or(Error::InvalidJson)?;
+                if inside && depth == 2 {
+                    entry(start, position)?;
+                }
+                inside &= depth > 1;
             }
             _ => {}
         }
     }
-    Err(Error::InvalidFileList)
+    capabilities.ok_or(Error::InvalidCapability)
 }
 
 #[cfg(test)]
@@ -374,6 +414,30 @@ mod tests {
             assert_eq!(bytes, encoded(&manifest), "{entries:?}");
             assert!(IndexedManifest::decode(bytes).is_ok());
         }
+    }
+
+    #[test]
+    fn finds_the_capabilities_in_a_text_that_is_not_canonical() {
+        let mut manifest = example();
+        manifest.capabilities = vec!["devices.later?".to_string()];
+        let text = String::from_utf8(encoded(&manifest)).unwrap();
+        let entries = "\"capabilities\":[\"devices.later?\"]";
+        assert!(text.contains(entries));
+        let read = |from: &str, to: &str| {
+            IndexedManifest::decode_signed(text.replacen(from, to, 1).into_bytes())
+        };
+        manifest.capabilities.clear();
+        for (from, to) in [
+            ("{", "{\"x\":{\"capabilities\":[\"storage\"]},"),
+            (entries, "\"capabilities\" : [ \"devices.later?\" ]"),
+            (entries, "\"capabilities\":[\"devices.\\u006cater?\"]"),
+        ] {
+            let bytes = read(from, to).unwrap().bytes_without_unknown_capabilities();
+            let kept = IndexedManifest::decode_signed(bytes).unwrap();
+            assert_eq!(kept.to_manifest(), Ok(manifest.clone()), "{to}");
+        }
+        let second = "\"capabilities\":[\"storage\"],\"capabilities\":[\"devices.later?\"]";
+        assert_eq!(read(entries, second), Err(Error::InvalidCapability));
     }
 
     #[test]
@@ -471,7 +535,7 @@ mod tests {
         for candidate in changed {
             let indexed = IndexedManifest::decode(candidate.clone());
             match crate::decode(&candidate) {
-                Ok(parsed) if require_canonical(&parsed, &candidate).is_ok() => {
+                Ok(parsed) if crate::require_canonical(&parsed, &candidate).is_ok() => {
                     assert_eq!(indexed.unwrap().to_manifest().unwrap(), parsed);
                 }
                 _ => assert!(indexed.is_err(), "{:?}", core::str::from_utf8(&candidate)),
@@ -502,34 +566,60 @@ mod tests {
     }
 
     #[test]
-    fn escaped_length_matches_the_writer() {
-        for path in [
-            "resources/plain",
-            "resources/a \"quoted\" name",
-            "resources/\"\"",
-            "resources/caf\u{e9} \u{4e2d}\u{6587} \u{1f600}",
-            "resources// ' < > & ~ {}",
+    fn signed_bytes_can_have_unknown_members_and_another_schema_text() {
+        let mut expected = example();
+        let text = String::from_utf8(encoded(&expected)).unwrap();
+        let read = |from: &str, to: &str| {
+            assert!(text.contains(from), "{from}");
+            let changed = text.replacen(from, to, 1).into_bytes();
+            assert!(IndexedManifest::decode(changed.clone()).is_err(), "{to}");
+            IndexedManifest::decode_signed(changed).and_then(|manifest| manifest.to_manifest())
+        };
+        let long = format!("\"size\":3,\"x\":\"{}\",", "b".repeat(700));
+        for (from, to) in [
+            // Text that looks like an inventory.
+            ("{\"$schema\"", "{\"x\":{\"files\":[1]},\"$schema\""),
+            (",\"files\":", ",\"x\":\"files\", \"files\" : "),
+            ("\"size\":3,", "\"size\":3,\"x\":[{\"path\":\"}\\\"\"}],"),
+            ("\"author\":null}}", "\"author\":null,\"x\":0},\"y\":[[]]}"),
+            ("\"size\":3,", &long),
         ] {
-            assert_eq!(
-                escaped_length(path),
-                miniserde::json::to_string(path).len() - 2,
-                "{path}"
-            );
+            assert_eq!(read(from, to), Ok(expected.clone()), "{to}");
         }
+        let files = "\"files\":[";
+        for (from, to) in [
+            // A second inventory, before and after the first one.
+            ("{\"$schema\"", "{\"files\":[],\"$schema\""),
+            ("],\"metadata\"", "],\"files\":[],\"metadata\""),
+            ("],\"metadata\"", "],\"\\u0066iles\":[],\"metadata\""),
+            (files, "\"files\":[1,"),
+            (files, "\"files\":[\"\","),
+            (files, "\"files\":[[],"),
+            (files, "\"files\":{},\"x\":["),
+        ] {
+            assert_eq!(read(from, to), Err(Error::InvalidFileList), "{to}");
+        }
+        // The same path with an escape sequence.
+        let escaped = "\\u0065xecutables/calculator.wasm";
+        assert_eq!(
+            read("shortcuts/calculator.json", escaped),
+            Err(Error::DuplicatePath)
+        );
+        // The last repeated member counts, so this path is refused.
+        let repeated = "\"size\":3,\"path\":\"../escape\"";
+        assert_eq!(read("\"size\":3", repeated), Err(Error::InvalidPath));
+        expected.schema = None;
+        assert_eq!(read(SCHEMA_URL, "https://example.com"), Ok(expected));
     }
 
     #[test]
-    fn rejects_an_oversized_entry() {
+    fn finds_a_repeated_path_behind_an_equal_hash() {
+        assert_eq!(path_hash("resources/a_"), path_hash("resources/b@"));
         let mut manifest = example();
-        manifest.files[0].path = format!("resources/{}", "a".repeat(190));
+        manifest.files = vec![file("resources/a_", 1, 'a'), file("resources/b@", 1, 'b')];
         assert!(IndexedManifest::decode(encoded(&manifest)).is_ok());
-        let bytes = encoded(&manifest);
-        let text = core::str::from_utf8(&bytes).unwrap();
-        let padded = text.replacen(
-            "\"size\":3",
-            &format!("\"x\":\"{}\",\"size\":3", "b".repeat(700)),
-            1,
-        );
-        assert!(IndexedManifest::decode(padded.into_bytes()).is_err());
+        manifest.files.push(file("resources/a_", 1, 'c'));
+        let refused = IndexedManifest::decode(encoded(&manifest)).unwrap_err();
+        assert_eq!(refused, Error::DuplicatePath);
     }
 }

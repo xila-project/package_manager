@@ -43,9 +43,12 @@ that protect it afterwards.
 
 `decode` builds a complete `Manifest`, which holds a `String` for each path and
 each digest beside the JSON it came from. A device that keeps the JSON anyway
-uses `IndexedManifest::decode(Vec<u8>)` instead. It applies the checks of
-`decode`, requires canonical JSON and keeps the bytes, the fields other than
-the inventory and six bytes for each file. `file(index)` decodes one inventory
+uses `IndexedManifest` instead. It keeps the bytes, the fields other than the
+inventory and six bytes for each file. `IndexedManifest::decode(Vec<u8>)`
+applies the checks of `decode` and requires canonical JSON. For bytes that a
+trusted key signed, `decode_signed` ignores the members that it does not know
+([decision record 0041](../../documentation/decisions/0041-accept-added-members-in-signed-documents.md)).
+`file(index)` decodes one inventory
 entry on demand, and `to_manifest()` builds the complete `Manifest`. Both
 return a `Result`: an error means that the stored bytes are corrupt.
 `RegistryEntry::check_indexed_manifest` compares the registry fields with an

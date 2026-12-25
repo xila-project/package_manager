@@ -43,10 +43,20 @@ exists for external signers.
 - The length prefix prevents ambiguity between differently sized documents.
 - `document_bytes` are the exact stored bytes: for registry files, the exact
   file bytes; for a package manifest, the exact `.xila/manifest.json` entry
-  bytes. The device additionally requires the bytes to be the canonical
-  Miniserde serialization of the decoded document
-  (`manifest::require_canonical`, applied in `crates/manager/src/trust.rs`
-  and in `crates/reader/src/stream.rs`).
+  bytes. `xila-package` writes and accepts only the canonical Miniserde
+  serialization of a document, with the exact `$schema`. A device verifies the
+  signature over the exact bytes, then ignores the members that it does not know
+  and the text of `$schema` ([Growth of the formats](#growth-of-the-formats)).
+
+## Growth of the formats
+
+An unknown additional member is information only. It comes after the present
+members of its object, and `format_version` stays the same. A change that a
+device must not ignore increases `format_version`, which is an exact check.
+
+A device refuses additional members where no trusted key signed the bytes.
+[Decision 0041](decisions/0041-accept-added-members-in-signed-documents.md) has
+the list of the checks and the behaviour for a repeated member.
 
 ## Signature and key encodings
 
@@ -330,7 +340,7 @@ has the private key: `xila-package` refuses a signature by another key.
 - Verified by: that package key. On the device, `StreamingVerifier` verifies
   the signature in parts while buffering at most 64 KiB of manifest
   (`verify_signature` in `crates/bundle/src/lib.rs`, called from
-  `crates/reader/src/stream.rs`), then requires the canonical form. The host
+  `crates/reader/src/stream.rs`), then decodes it. The host
   signs with `SigningKey::sign_document(SIGNED_DOMAIN, ...)` in
   `crates/builder/src/bundle.rs` and self-checks with `verify_signature`.
 
