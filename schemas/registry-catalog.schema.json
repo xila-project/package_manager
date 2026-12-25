@@ -184,7 +184,7 @@
         },
         "latest_version": {
           "$ref": "#/$defs/version",
-          "description": "Latest version selected by semantic version ordering."
+          "description": "Latest version selected by semantic version ordering. A withdrawn version is selected only when all versions are withdrawn."
         },
         "versions": {
           "type": "array",
@@ -254,6 +254,29 @@
               "type": "null"
             }
           ]
+        },
+        "withdrawn": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "version",
+              "reason"
+            ],
+            "properties": {
+              "version": {
+                "$ref": "#/$defs/version"
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^(?! )[ !#-\\[\\]-~]*[!#-\\[\\]-~](?![\\s\\S])"
+              }
+            }
+          },
+          "description": "Withdrawn versions of this package, newest first. Devices refuse to install them."
         }
       }
     }

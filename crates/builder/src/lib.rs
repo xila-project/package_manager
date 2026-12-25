@@ -425,6 +425,36 @@ pub enum RegistryOperation<'a> {
         /// New rotation JSON file. The signature goes next to it.
         output: &'a str,
     },
+    /// Withdraw a published version: devices refuse to install it, and an
+    /// upgrade skips it. Edits the registry checkout, needs no key, and applies
+    /// at the next `registry sign`.
+    Withdraw {
+        /// Registry root containing packages.
+        root: &'a str,
+        /// Package identifier.
+        name: &'a str,
+        /// Published version.
+        version: &'a str,
+        /// Why the version must not be installed: 1 to 96 printable ASCII
+        /// characters, for the warning of the device.
+        #[arg(long)]
+        reason: &'a str,
+        /// Check and print the change, but write nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Take back the withdrawal of a version. Applies at the next `registry sign`.
+    Reinstate {
+        /// Registry root containing packages and withdrawals.
+        root: &'a str,
+        /// Package identifier.
+        name: &'a str,
+        /// Withdrawn version.
+        version: &'a str,
+        /// Check and print the change, but write nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Verify the chain from a trusted entry to an offered entry.
     CheckRotation {
         /// Registry root containing rotations.
@@ -989,6 +1019,19 @@ pub fn execute(command_line: CommandLine<'_>) -> Result<()> {
                 Path::new(new_public_key),
                 Path::new(output),
             ),
+            RegistryOperation::Withdraw {
+                root,
+                name,
+                version,
+                reason,
+                dry_run,
+            } => registry::withdraw(Path::new(root), name, version, Some(reason), dry_run),
+            RegistryOperation::Reinstate {
+                root,
+                name,
+                version,
+                dry_run,
+            } => registry::withdraw(Path::new(root), name, version, None, dry_run),
             RegistryOperation::CheckRotation {
                 root,
                 previous,

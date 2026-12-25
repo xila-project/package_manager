@@ -114,6 +114,9 @@ for that role, and a policy can only be tightened, never relaxed.
 - The index lists every entry and rotation file by path, SHA-256 and size,
   sorted by path; the device checks each fetched file against its listing
   (`check_listed` in `crates/manager/src/trust.rs`).
+- The record of a withdrawn version has a fourth member, `withdrawn`, with the
+  reason. In another record the member is absent, and `null` is not canonical
+  ([decision 0035](decisions/0035-withdraw-a-version-in-the-signed-index.md)).
 
 ### Registry entry `packages/<identifier>/<version>.json` (format version 5)
 

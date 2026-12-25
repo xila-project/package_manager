@@ -128,6 +128,7 @@ fn signature_checks_do_not_allocate() {
             path: "packages/dev/xila/clock/1.0.0.json".into(),
             sha256: "a".repeat(64),
             size: 1,
+            withdrawn: None,
         }],
     })
     .unwrap();

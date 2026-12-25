@@ -32,6 +32,13 @@ pub const CATALOG_PATH: &str = "catalog.json";
 /// browser fetch while bounding download and parse cost as the registry grows.
 pub const CATALOG_PAGE_SIZE: usize = 500;
 
+/// One withdrawn version of a package.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WithdrawnVersion {
+    pub version: String,
+    pub reason: String,
+}
+
 /// One package summary in the unsigned website catalog.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CatalogPackage {
@@ -43,6 +50,8 @@ pub struct CatalogPackage {
     pub targets: Vec<String>,
     pub xila_version: XilaVersion,
     pub capabilities: Vec<String>,
+    /// Newest version that is not withdrawn. When all versions are withdrawn,
+    /// the newest one.
     pub latest_version: String,
     pub versions: Vec<String>,
     pub entry_path: String,
@@ -53,6 +62,8 @@ pub struct CatalogPackage {
     pub presentation_path: Option<String>,
     /// Desk icon copied from that presentation document.
     pub icon: Option<Icon>,
+    /// Withdrawn versions, newest first. A device refuses to install them.
+    pub withdrawn: Vec<WithdrawnVersion>,
 }
 
 /// Unpaged `catalog.json` or one `catalog/<page>.json` page.
@@ -87,10 +98,12 @@ fn compare_versions_descending(left: &str, right: &str) -> Ordering {
 /// Build deterministic catalog package summaries sorted by identifier.
 ///
 /// `presentations` holds the checked presentation documents with their
-/// registry paths.
+/// registry paths. `withdrawals` holds the reason of each withdrawn version by
+/// the path of its entry.
 pub fn summarize(
     entries: &[(String, RegistryEntry)],
     presentations: &[(String, Presentation)],
+    withdrawals: &BTreeMap<String, String>,
 ) -> Result<Vec<CatalogPackage>> {
     let mut grouped: BTreeMap<&str, Vec<(&str, &RegistryEntry)>> = BTreeMap::new();
     for (path, entry) in entries {
@@ -107,7 +120,11 @@ pub fn summarize(
                 .then_with(|| path_a.cmp(path_b))
         });
 
-        let (latest_path, latest) = versions[0];
+        let (latest_path, latest) = versions
+            .iter()
+            .find(|(path, _)| !withdrawals.contains_key(*path))
+            .copied()
+            .unwrap_or(versions[0]);
         let presentation = presentations.iter().find(|(_, presentation)| {
             presentation.name == latest.name && presentation.version == latest.version
         });
@@ -148,6 +165,15 @@ pub fn summarize(
             archive_size: latest.archive.size,
             presentation_path: presentation.map(|(path, _)| path.clone()),
             icon: presentation.and_then(|(_, presentation)| presentation.icon.clone()),
+            withdrawn: versions
+                .iter()
+                .filter_map(|(path, entry)| {
+                    Some(WithdrawnVersion {
+                        version: entry.version.clone(),
+                        reason: withdrawals.get(*path)?.clone(),
+                    })
+                })
+                .collect(),
         });
     }
 
@@ -161,12 +187,14 @@ pub fn write(
     index_version: u64,
     entries: &[(String, RegistryEntry)],
     presentations: &[(String, Presentation)],
+    withdrawals: &BTreeMap<String, String>,
 ) -> Result<()> {
     write_with_page_size(
         output,
         index_version,
         entries,
         presentations,
+        withdrawals,
         CATALOG_PAGE_SIZE,
     )
 }
@@ -176,12 +204,13 @@ fn write_with_page_size(
     index_version: u64,
     entries: &[(String, RegistryEntry)],
     presentations: &[(String, Presentation)],
+    withdrawals: &BTreeMap<String, String>,
     page_size: usize,
 ) -> Result<()> {
     if page_size == 0 {
         return Err(invalid("catalog page size must be at least 1").into());
     }
-    let packages = summarize(entries, presentations)?;
+    let packages = summarize(entries, presentations, withdrawals)?;
     if packages.len() <= page_size {
         let catalog = Catalog {
             schema: Some(CATALOG_SCHEMA_URL.into()),
@@ -270,7 +299,7 @@ mod tests {
     #[test]
     fn empty_registry_produces_empty_catalog() {
         let temp = tempfile::tempdir().unwrap();
-        write(temp.path(), 1_800_000_000, &[], &[]).unwrap();
+        write(temp.path(), 1_800_000_000, &[], &[], &BTreeMap::new()).unwrap();
         assert!(!temp.path().join("catalog").exists());
         let raw = fs::read_to_string(temp.path().join(CATALOG_PATH)).unwrap();
         let decoded: Catalog = miniserde::json::from_str(&raw).unwrap();
@@ -313,7 +342,7 @@ mod tests {
         // The size comes from the latest version, here the third entry.
         entries[2].1.archive.size = 4096;
 
-        let packages = summarize(&entries, &[]).unwrap();
+        let packages = summarize(&entries, &[], &BTreeMap::new()).unwrap();
         assert_eq!(packages.len(), 1);
         let clock = &packages[0];
         assert_eq!(clock.name, "dev.xila.clock");
@@ -333,6 +362,30 @@ mod tests {
         );
         assert_eq!(clock.entry_path, "packages/dev/xila/clock/1.0.0-rc.1.json");
         assert_eq!(clock.archive_size, 4096);
+    }
+
+    #[test]
+    fn the_latest_version_is_not_a_withdrawn_one() {
+        let entries = ["0.1.0", "0.2.0", "0.3.0"]
+            .map(|version| sample_entry("dev.xila.clock", version, "wasm32-wasip1", None, vec![]));
+        let withdraw = |indices: &[usize]| {
+            let withdrawals = indices
+                .iter()
+                .map(|index| (entries[*index].0.clone(), format!("reason {index}")))
+                .collect();
+            summarize(&entries, &[], &withdrawals).unwrap().remove(0)
+        };
+        let clock = withdraw(&[2]);
+        assert_eq!(clock.latest_version, "0.2.0");
+        assert_eq!(clock.entry_path, "packages/dev/xila/clock/0.2.0.json");
+        assert_eq!(clock.versions, ["0.3.0", "0.2.0", "0.1.0"]);
+        assert_eq!(clock.withdrawn.len(), 1);
+        assert_eq!(clock.withdrawn[0].version, "0.3.0");
+        assert_eq!(clock.withdrawn[0].reason, "reason 2");
+        let clock = withdraw(&[0, 1, 2]);
+        assert_eq!(clock.latest_version, "0.3.0");
+        assert_eq!(clock.withdrawn.len(), 3);
+        assert!(withdraw(&[]).withdrawn.is_empty());
     }
 
     #[test]
@@ -364,6 +417,7 @@ mod tests {
                 presentation("dev.xila.clock", "0.2.0", "Cl"),
                 presentation("dev.xila.notes", "0.9.0", "No"),
             ],
+            &BTreeMap::new(),
         )
         .unwrap();
         assert_eq!(
@@ -407,9 +461,10 @@ mod tests {
             42,
             &[c1.clone(), b2.clone(), a1.clone(), b1.clone()],
             &[],
+            &BTreeMap::new(),
         )
         .unwrap();
-        write(second.path(), 42, &[a1, b1, b2, c1], &[]).unwrap();
+        write(second.path(), 42, &[a1, b1, b2, c1], &[], &BTreeMap::new()).unwrap();
 
         let bytes_first = fs::read(first.path().join(CATALOG_PATH)).unwrap();
         let bytes_second = fs::read(second.path().join(CATALOG_PATH)).unwrap();
@@ -443,7 +498,7 @@ mod tests {
             .collect();
 
         let temp = tempfile::tempdir().unwrap();
-        write_with_page_size(temp.path(), 99, &entries, &[], 2).unwrap();
+        write_with_page_size(temp.path(), 99, &entries, &[], &BTreeMap::new(), 2).unwrap();
 
         let top_raw = fs::read_to_string(temp.path().join(CATALOG_PATH)).unwrap();
         let top: CatalogPages = miniserde::json::from_str(&top_raw).unwrap();

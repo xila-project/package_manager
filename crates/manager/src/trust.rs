@@ -10,9 +10,9 @@ use core::fmt;
 
 pub use xila_package_manifest::rotation::rotation_path;
 use xila_package_manifest::{
-    self as manifest, ENTRY_DOMAIN, INDEX_DOMAIN, Index, NamedKey, PackageKey, ROOT_DOMAIN,
-    ROTATION_DOMAIN, RegistryEntry, Root, Suite, SuitePolicy, XilaVersion, decode_index,
-    decode_registry_entry, decode_root, decode_rotation, decode_sha256,
+    self as manifest, ENTRY_DOMAIN, INDEX_DOMAIN, Index, IndexFile, NamedKey, PackageKey,
+    ROOT_DOMAIN, ROTATION_DOMAIN, RegistryEntry, Root, Suite, SuitePolicy, XilaVersion,
+    decode_index, decode_registry_entry, decode_root, decode_rotation, decode_sha256,
 };
 use xila_package_verification::{MAX_SIGNATURE_BYTES, Sha256Verifier, SuitePublicKey};
 
@@ -30,6 +30,9 @@ pub enum Error {
     Expired,
     /// The file is absent from the index, or differs from its listed hash/size.
     NotListed,
+    /// The registry withdrew this version, or every version of the package.
+    /// Never install it. [`withdrawal`] gives the reason.
+    Withdrawn,
     /// The package key is invalid or the rotation chain does not authorize it.
     Unauthorized,
 }
@@ -49,6 +52,7 @@ impl fmt::Display for Error {
             Self::Rollback => f.write_str("metadata version is older than an accepted one"),
             Self::Expired => f.write_str("registry index has expired"),
             Self::NotListed => f.write_str("file is not listed in the index with this hash"),
+            Self::Withdrawn => f.write_str("withdrawn by the registry"),
             Self::Unauthorized => {
                 f.write_str("package key is invalid or is not authorized by the installed key")
             }
@@ -543,9 +547,20 @@ pub fn signature_limit(keys: impl IntoIterator<Item = SuitePublicKey>) -> usize 
         .unwrap_or(MAX_SIGNATURE_BYTES)
 }
 
-/// Require `bytes` to be exactly the file the index lists at `path`.
+/// Require `bytes` to be exactly the file the index lists at `path`, and the
+/// entry of a version that is not withdrawn. An installer that checks each entry
+/// with this function never installs a withdrawn version.
 pub fn check_listed(index: &Index, path: &str, bytes: &[u8]) -> Result<()> {
     let file = index.file(path).ok_or(Error::NotListed)?;
+    if file.withdrawn.is_some() {
+        return Err(Error::Withdrawn);
+    }
+    check_file(file, bytes)
+}
+
+/// Require `bytes` to have the size and SHA-256 of `file`. This also accepts the
+/// entry of a withdrawn version, so use [`check_listed`] for an installation.
+pub fn check_file(file: &IndexFile, bytes: &[u8]) -> Result<()> {
     let expected = decode_sha256(&file.sha256).map_err(|_| Error::NotListed)?;
     let mut hasher = Sha256Verifier::new();
     hasher.update(bytes).map_err(|_| Error::NotListed)?;
@@ -692,18 +707,40 @@ pub fn compatible(entry: &RegistryEntry, target: &str, running: XilaVersion) -> 
 /// `version` if given (it must be listed), otherwise every listed semantic
 /// version newest first (prereleases excluded). Fetch them in order and keep
 /// the first [`compatible`] one.
+///
+/// Withdrawn versions are not candidates. The result is [`Error::Withdrawn`]
+/// for a withdrawn exact version, or when no version is left because of a
+/// withdrawal.
 pub fn candidates(index: &Index, name: &str, version: Option<&str>) -> Result<Vec<String>> {
     match version {
         Some(version) => {
             let path = entry_path(name, version);
-            index.file(&path).ok_or(Error::NotListed)?;
-            Ok(alloc::vec![path])
+            match index.file(&path) {
+                None => Err(Error::NotListed),
+                Some(file) if file.withdrawn.is_some() => Err(Error::Withdrawn),
+                Some(_) => Ok(alloc::vec![path]),
+            }
         }
-        None => Ok(manifest::index_versions(index, name, false)
-            .into_iter()
-            .map(|version| entry_path(name, version))
-            .collect()),
+        None => {
+            let versions = manifest::index_versions(index, name, false);
+            let mut withdrawn = manifest::index_withdrawn_versions(index, name);
+            if versions.is_empty() && withdrawn.next().is_some() {
+                return Err(Error::Withdrawn);
+            }
+            Ok(versions
+                .into_iter()
+                .map(|version| entry_path(name, version))
+                .collect())
+        }
     }
+}
+
+/// Why the registry withdrew `version` of `name`, or `None` when it did not.
+/// The index must come from [`TrustedRoot::verify_index`]: then the text is
+/// short printable ASCII. Use this to warn about an installed version, which
+/// stays installed and continues to run.
+pub fn withdrawal<'a>(index: &'a Index, name: &str, version: &str) -> Option<&'a str> {
+    index.file(&entry_path(name, version))?.withdrawn.as_deref()
 }
 
 /// Registry-relative path of the entry for `name` at `version`.
@@ -717,9 +754,8 @@ mod tests {
     use alloc::vec;
     use ed25519_dalek::{Signer, SigningKey};
     use xila_package_manifest::{
-        Archive, INDEX_FORMAT_VERSION, INDEX_SCHEMA_URL, IndexFile, ROOT_SCHEMA_URL,
-        TRUST_FORMAT_VERSION, encode_index, encode_public_key, encode_registry_entry, encode_root,
-        signed_message,
+        Archive, INDEX_FORMAT_VERSION, INDEX_SCHEMA_URL, ROOT_SCHEMA_URL, TRUST_FORMAT_VERSION,
+        encode_index, encode_public_key, encode_registry_entry, encode_root, signed_message,
     };
 
     fn key(seed: u8) -> SigningKey {
@@ -1363,6 +1399,7 @@ mod tests {
                 path: path.clone(),
                 sha256: sha256_hex(entry.as_bytes()),
                 size: entry.len() as u64,
+                withdrawn: None,
             }],
         })
         .unwrap();
@@ -1449,6 +1486,7 @@ mod tests {
             path: path.into(),
             sha256: "a".repeat(64),
             size: 1,
+            withdrawn: None,
         };
         let index = Index {
             schema: Some(INDEX_SCHEMA_URL.into()),
@@ -1476,6 +1514,95 @@ mod tests {
             candidates(&index, "dev.xila.clock", Some("9.9.9")).err(),
             Some(Error::NotListed)
         );
+    }
+
+    #[test]
+    fn a_withdrawn_version_is_refused_and_an_old_index_cannot_hide_it() {
+        let trusted = trusted();
+        let entry = encode_registry_entry(&entry()).unwrap();
+        let name = "dev.xila.clock";
+        let path = entry_path(name, "0.1.0");
+        let publish = |version: u64, withdrawn: &[Option<&str>]| {
+            let files = withdrawn
+                .iter()
+                .enumerate()
+                .map(|(index, reason)| IndexFile {
+                    path: entry_path(name, &format!("0.{}.0", index + 1)),
+                    sha256: sha256_hex(entry.as_bytes()),
+                    size: entry.len() as u64,
+                    withdrawn: reason.map(Into::into),
+                })
+                .collect();
+            let index = encode_index(&Index {
+                schema: Some(INDEX_SCHEMA_URL.into()),
+                format_version: INDEX_FORMAT_VERSION,
+                version,
+                expires: version + 100,
+                files,
+            })
+            .unwrap();
+            let sig = sign(&key(2), INDEX_DOMAIN, index.as_bytes());
+            (index, sig)
+        };
+        let accept = |(bytes, sig): &(String, Vec<u8>), floor, now| {
+            trusted.verify_index(bytes.as_bytes(), sig, floor, now)
+        };
+        let reason = "unsafe parser";
+        let before = publish(100, &[None, None]);
+        let after = publish(110, &[Some(reason), None]);
+
+        let index = accept(&after, 100, Some(120)).unwrap();
+        assert_eq!(withdrawal(&index, name, "0.1.0"), Some(reason));
+        assert_eq!(withdrawal(&index, name, "0.2.0"), None);
+        assert_eq!(withdrawal(&index, name, "9.9.9"), None);
+        let find = |version| candidates(&index, name, version);
+        assert_eq!(find(Some("0.1.0")), Err(Error::Withdrawn));
+        assert_eq!(find(None), Ok(vec![entry_path(name, "0.2.0")]));
+        assert_eq!(manifest::index_packages(&index), [name]);
+        // The bytes are the published ones, but nobody can install them.
+        let listed = check_listed(&index, &path, entry.as_bytes());
+        assert_eq!(listed, Err(Error::Withdrawn));
+        assert_eq!(check_file(&index.files[0], entry.as_bytes()), Ok(()));
+        assert_eq!(check_file(&index.files[0], b"{}"), Err(Error::NotListed));
+
+        // Every version withdrawn: not the same as a package that is missing.
+        let all = accept(&publish(120, &[Some(reason), Some(reason)]), 110, None).unwrap();
+        assert_eq!(candidates(&all, name, None), Err(Error::Withdrawn));
+        assert!(manifest::index_packages(&all).is_empty());
+        assert_eq!(candidates(&all, "dev.xila.notes", None), Ok(vec![]));
+
+        // A replayed index is refused by the version floor, and by its expiry
+        // on a device that never accepted the later index.
+        assert_eq!(accept(&before, 110, None).err(), Some(Error::Rollback));
+        assert_eq!(accept(&before, 0, Some(200)).err(), Some(Error::Expired));
+        // Until then, such a device accepts it: the limit in record 0035.
+        assert!(accept(&before, 0, Some(199)).is_ok());
+
+        // An index without the state, or with another one, is not authentic.
+        let (bytes, sig) = &after;
+        for altered in [
+            bytes.replace(",\"withdrawn\":\"unsafe parser\"", ""),
+            bytes.replace(reason, "unsafe Parser"),
+        ] {
+            assert_ne!(altered, *bytes);
+            assert_eq!(
+                accept(&(altered, sig.clone()), 0, None).err(),
+                Some(Error::InvalidSignature)
+            );
+        }
+        // Signed, but malformed.
+        for (replacement, error) in [
+            ("null", manifest::Error::NoncanonicalDocument),
+            ("\"\"", manifest::Error::InvalidIndex),
+            ("true", manifest::Error::InvalidJson),
+        ] {
+            let altered = bytes.replace("\"unsafe parser\"", replacement);
+            let sig = sign(&key(2), INDEX_DOMAIN, altered.as_bytes());
+            assert_eq!(
+                accept(&(altered, sig), 0, None).err(),
+                Some(Error::Metadata(error))
+            );
+        }
     }
 
     #[test]

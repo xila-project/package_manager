@@ -142,6 +142,25 @@ The migration uses the new entry, index and origin formats and reverse-DNS
 identifiers for all packages. The old developer-key and namespace
 authorization formats are retired. Published releases and tags are preserved.
 
+## Withdraw a version
+
+A published version can have a security problem. The registry can withdraw it with
+a reason ([decision 0035](decisions/0035-withdraw-a-version-in-the-signed-index.md)):
+
+```sh
+xila-package registry withdraw ./registry dev.xila.clock 0.1.0 --reason "Unsafe parser, use 0.2.0" --dry-run
+```
+
+Without `--dry-run`, the command writes `withdrawals/dev/xila/clock/0.1.0.json`.
+`registry reinstate` removes this file. Sign and publish the registry after each
+change. The index then has the member `withdrawn` in the record of the version.
+
+- A device refuses to install the version, and an upgrade skips it.
+- An installed version stays and runs. `trust::withdrawal` gives the reason for a
+  warning.
+- The entry and the archive stay published and immutable.
+- A device that did not see the new index can accept an old one until it expires.
+
 ## Changing the root key
 
 `roots/<version>.json` holds each version of `root.json` with its signature, the
@@ -182,7 +201,7 @@ in `roots/`, so do not add that file to the checkout.
 2. Authenticate the index with `verify_index`. Pass the highest accepted
    index version and the current time. Without a time, the function does not
    check the expiry. Persist the accepted versions and check each entry and
-   rotation with `check_listed`.
+   rotation with `check_listed`. It refuses the entry of a withdrawn version.
 3. Authenticate the selected entry with `verify_entry`. Check that the
    requested identifier and version match the entry. Obtain its signing key
    with `package_key`.
