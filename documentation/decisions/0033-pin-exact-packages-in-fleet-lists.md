@@ -29,7 +29,7 @@ The fleet key selects packages. It authorizes nothing: the registry entry and th
 ## Impact on the design priorities
 
 - RAM: no static data. One decoded list of at most 32 names is in memory at a time. A list of 28 packages has a file of 4,110 bytes. The check of a new list uses at most 3,908 more bytes of heap, and the check of the saved list uses none. This was measured on 25 December 2026 on the 32-bit target `wasm32-wasip1` with the test `fleet_memory`. The check also uses about 768 bytes of stack, calculated from its arrays.
-- Flash memory: 0 bytes with the feature off. With it, 4,748 bytes for `floor`, `verify_list` and `first_list`, measured on 25 December 2026 for `thumbv7em-none-eabihf` beside the present trust code, with `opt-level = "z"` and link-time optimization.
+- Flash memory: 0 bytes with the feature off. With it, 4,748 bytes for `floor`, `verify_list` and a third entry function that is removed now, measured on 25 December 2026 for `thumbv7em-none-eabihf` beside the present trust code, with `opt-level = "z"` and link-time optimization. The present size was not measured again.
 - CPU time: one signature verification for the saved list and one for the new list, and at most two SHA-256 of a document. The comparison of the names is quadratic, for at most 32 names.
 - Security and stability: a list of another fleet, group or key generation, an older list and a changed list are refused. A person with only the fleet key cannot install a package that a trusted registry does not list.
 - Maintainability: one more document that uses the existing functions for the signature and the names. The device has its own parser for this document, of about 280 lines. A change of the format must change this parser and `decode_fleet_list`.
@@ -47,7 +47,7 @@ The fleet key selects packages. It authorizes nothing: the registry entry and th
 ## Consequences
 
 - [Record 0002](0002-miniserde-json-and-canonical-encodings.md) wants one decoder for signed bytes. The fleet list now has a second one, as the index in [record 0037](0037-read-the-index-as-a-stream.md). The device parser reads only the canonical form, in one pass. The comparison tests and the fuzz target check that the two accept the same documents.
-- In `Fleet` and `first_list`, a signed list with an incorrect JSON syntax or another `format_version` gives `NoncanonicalDocument`. `decode_fleet_list` gives `InvalidJson` or `UnsupportedVersion`.
+- In `Fleet`, a signed list with an incorrect JSON syntax or another `format_version` gives `NoncanonicalDocument`. `decode_fleet_list` gives `InvalidJson` or `UnsupportedVersion`.
 - A device without a saved list accepts each old list that the present key signed. A storage image can contain the present list.
 - An unknown field is refused, so a new field needs format 2 and the path `2/<group>.list`. An older device continues to read format 1.
 - A person with the fleet key and the fleet source can select each version that the trusted registries list, and can sign a very high version.

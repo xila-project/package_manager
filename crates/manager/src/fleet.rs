@@ -10,7 +10,7 @@ use alloc::{string::String, vec::Vec};
 use xila_package_manifest::{
     self as manifest, FLEET_KEY_ROTATION_DOMAIN, FLEET_LIST_DOMAIN, FLEET_LIST_FORMAT_VERSION,
     FleetList, FleetPackage, FleetRegistry, MAX_FLEET_LIST_BYTES, MAX_KEY_GENERATION, PackageKey,
-    Suite, SuitePublicKey, decode_sha256, fleet::MAX_FLEET_LIST_NAMES, metadata::MAX_URL_LENGTH,
+    Suite, decode_sha256, fleet::MAX_FLEET_LIST_NAMES, metadata::MAX_URL_LENGTH,
     registry::valid_key_identifier, repository::valid_registry_url, valid_identifier,
     valid_version,
 };
@@ -67,13 +67,7 @@ impl Fleet<'_> {
     pub fn verify_list(&self, file: &[u8], floor: Option<&Floor>) -> Result<FleetList> {
         let document = self.verify_document(file)?;
         let mut list = empty_list();
-        parse_for(
-            document,
-            self.name,
-            self.group,
-            Some(self.key.generation),
-            Some(&mut list),
-        )?;
+        self.parse(document, Some(&mut list))?;
         // A new key starts a new floor. The holder of the previous key can have
         // signed a very high version.
         if let Some(floor) = floor.filter(|floor| floor.generation == list.key_generation)
@@ -93,13 +87,7 @@ impl Fleet<'_> {
     /// block the device.
     pub fn floor(&self, saved: Vec<u8>) -> Result<Floor> {
         let document = self.verify_document(&saved)?;
-        let header = parse_for(
-            document,
-            self.name,
-            self.group,
-            Some(self.key.generation),
-            None,
-        )?;
+        let header = self.parse(document, None)?;
         Ok(Floor {
             generation: header.generation,
             version: header.version,
@@ -121,43 +109,32 @@ impl Fleet<'_> {
         verify_rotation_in(FLEET_KEY_ROTATION_DOMAIN, self.name, self.key, record)
     }
 
+    /// Authenticate a list file and return the bytes of its document.
     fn verify_document<'f>(&self, file: &'f [u8]) -> Result<&'f [u8]> {
         self.key.validate()?;
-        verify_file(&self.key.public_key_bytes()?, file)
+        let key = self.key.public_key_bytes()?;
+        let suite = file.first().ok_or(Error::InvalidSignature)?;
+        let length = Suite::from_byte(*suite)
+            .and_then(Suite::signature_bytes)
+            .map_err(verification_error)?;
+        let (signature, document) = file
+            .split_at_checked(length)
+            .ok_or(Error::InvalidSignature)?;
+        if document.len() > MAX_FLEET_LIST_BYTES {
+            return Err(manifest::Error::TooLarge.into());
+        }
+        verify_signer(&key, FLEET_LIST_DOMAIN, document, signature)?;
+        Ok(document)
     }
-}
 
-/// Verify the first list of a device, which knows the public key but not its
-/// generation. Store the returned key: the signed list gives its generation.
-///
-/// Nothing shows the age of this list. Show its version to the person.
-pub fn first_list(
-    name: &str,
-    group: &str,
-    key: &SuitePublicKey,
-    file: &[u8],
-) -> Result<(FleetList, PackageKey)> {
-    let document = verify_file(key, file)?;
-    let mut list = empty_list();
-    parse_for(document, name, group, None, Some(&mut list))?;
-    let key = PackageKey::new(list.key_generation, key)?;
-    Ok((list, key))
-}
-
-/// Authenticate a list file and return the bytes of its document.
-fn verify_file<'f>(key: &SuitePublicKey, file: &'f [u8]) -> Result<&'f [u8]> {
-    let suite = file.first().ok_or(Error::InvalidSignature)?;
-    let length = Suite::from_byte(*suite)
-        .and_then(Suite::signature_bytes)
-        .map_err(verification_error)?;
-    let (signature, document) = file
-        .split_at_checked(length)
-        .ok_or(Error::InvalidSignature)?;
-    if document.len() > MAX_FLEET_LIST_BYTES {
-        return Err(manifest::Error::TooLarge.into());
+    /// Read an authenticated document of this fleet, this group and this key.
+    fn parse(&self, document: &[u8], output: Option<&mut FleetList>) -> Result<Header> {
+        let (header, fleet, group) = parse_document(document, output)?;
+        if fleet != self.name || group != self.group || header.generation != self.key.generation {
+            return Err(Error::OtherFleet);
+        }
+        Ok(header)
     }
-    verify_signer(key, FLEET_LIST_DOMAIN, document, signature)?;
-    Ok(document)
 }
 
 struct Header {
@@ -418,31 +395,14 @@ fn parse_document<'a>(
     ))
 }
 
-fn parse_for(
-    document: &[u8],
-    name: &str,
-    group: &str,
-    generation: Option<u32>,
-    output: Option<&mut FleetList>,
-) -> Result<Header> {
-    let (header, fleet, list_group) = parse_document(document, output)?;
-    if fleet != name
-        || list_group != group
-        || generation.is_some_and(|expected| expected != header.generation)
-    {
-        return Err(Error::OtherFleet);
-    }
-    Ok(header)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use alloc::{format, vec};
     use ed25519_dalek::{Signer, SigningKey};
     use xila_package_manifest::{
-        INDEX_DOMAIN, ROTATION_DOMAIN, ROTATION_FORMAT_VERSION, Rotation, encode_fleet_list,
-        encode_public_key, encode_rotation, signed_message,
+        INDEX_DOMAIN, ROTATION_DOMAIN, ROTATION_FORMAT_VERSION, Rotation, SuitePublicKey,
+        encode_fleet_list, encode_public_key, encode_rotation, signed_message,
     };
 
     const FLEET: &str = "com.example.greenhouses";
@@ -734,22 +694,6 @@ mod tests {
         let mut other = list(u64::MAX);
         other.key_generation = 2;
         assert_eq!(error(file(7, &text(&other))), Some(Error::OtherFleet));
-    }
-
-    #[test]
-    fn the_first_list_gives_the_generation_of_the_key() {
-        let mut first = list(12);
-        first.key_generation = 3;
-        let file = file(7, &text(&first));
-        let join =
-            |fleet: &str, group: &str, seed: u8| first_list(fleet, group, &public(seed), &file);
-        assert_eq!(join(FLEET, "north", 7), Ok((first.clone(), key(3, 7))));
-        assert_eq!(join(FLEET, "south", 7).err(), Some(Error::OtherFleet));
-        assert_eq!(
-            join("com.example.offices", "north", 7).err(),
-            Some(Error::OtherFleet)
-        );
-        assert_eq!(join(FLEET, "north", 8).err(), Some(Error::InvalidSignature));
     }
 
     /// A record from the key of `previous` to the key of `next`, and its

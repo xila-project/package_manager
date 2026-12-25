@@ -2,10 +2,7 @@
 
 use ed25519_dalek::{Signer, SigningKey};
 use libfuzzer_sys::fuzz_target;
-use xila_package_manager::{
-    fleet::{Fleet, first_list},
-    trust::SignedRotation,
-};
+use xila_package_manager::{fleet::Fleet, trust::SignedRotation};
 use xila_package_manifest::{
     FLEET_LIST_DOMAIN, PackageKey, SuitePublicKey, decode_fleet_list, encode_fleet_list,
     signed_message,
@@ -46,7 +43,6 @@ fuzz_target!(|data: &[u8]| {
     if let Some((signature, bytes)) = data.split_at_checked(65) {
         let _ = fleet.next_key(SignedRotation { bytes, signature });
     }
-    let _ = first_list(fleet.name, fleet.group, &public_key, data);
     if let Ok(list) = fleet.verify_list(data, None) {
         // A list is always at its own floor.
         let floor = fleet.floor(data.to_vec()).unwrap();
