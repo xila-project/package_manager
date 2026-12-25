@@ -23,8 +23,7 @@ add it on each device.
 
 A program, for example a client of a key server, can sign in place of a seed file.
 Its key must have the suite that `root.json` requires. This guide requires hybrid
-keys. The release 0.10.0 of step 1 cannot read the file that names the program: use a
-later release. See [External signer](signed-data.md#external-signer).
+keys. See [External signer](signed-data.md#external-signer).
 
 This guide uses the suite `ed25519+slh-dsa-sha2-128s` (hybrid) for all the keys.
 A device needs the Cargo feature `slh-dsa-sha2-128s` of the installer to verify
@@ -35,14 +34,14 @@ it. The Espressif board images that contain the installer enable it.
 The commands need Linux, `curl`, `jq`, the GNU core utilities, and Rust 1.95 or
 later for the example package. Run all of them in one working directory.
 
-Download `xila-package` 0.10.0 and verify its SHA-256. This example is for Linux
+Download `xila-package` 0.11.0 and verify its SHA-256. This example is for Linux
 on x86-64.
 
 ```sh
-release=https://github.com/xila-project/package_manager/releases/download/xila-package-builder-v0.10.0
+release=https://github.com/xila-project/package_manager/releases/download/xila-package-builder-v0.11.0
 archive=xila-package-x86_64-unknown-linux-gnu.tar.gz
 curl --fail --location --remote-name "$release/$archive"
-echo "6702cdf8e75f437792d5cf3fdb3bd93835cfdae49e4ceafe82bb39df026f7843  $archive" | sha256sum --check
+echo "f6c72fd9d5cc9b0c2c4bdaf402667188076b415cf296aaf7c93a507bbb09f99e  $archive" | sha256sum --check
 tar -xzf "$archive"
 ```
 
@@ -376,7 +375,7 @@ These facts are correct on 23 December 2026, for Platforms commit `981dd1d8`.
 - **Clock.** The device needs a network time synchronization before the first
   HTTPS connection. Network time is not authenticated
   ([core#1008](https://github.com/xila-project/core/issues/1008)).
-- **Withdrawal.** A release after 0.10.0 can
+- **Withdrawal.** `xila-package` can
   [withdraw a version](registry-trust.md#withdraw-a-version). Do not use this yet:
   an installer without this function refuses the complete index of a registry
   that has a withdrawn version

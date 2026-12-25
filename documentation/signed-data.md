@@ -160,6 +160,8 @@ bytes of the SLH-DSA key. This example makes `public_key` for the keys of the
 script above, with `repository` as the name of the key:
 
 ```sh
+sudo install -d -m 700 -o "$(id -un)" /etc/xila-signing
+bao write -f transit/keys/repository type=ed25519
 openssl genpkey -algorithm SLH-DSA-SHA2-128s -out /etc/xila-signing/repository.pem
 ed25519="$(bao read -format=json transit/keys/repository |
   jq --raw-output '.data.latest_version as $version | .data.keys["\($version)"].public_key')"
@@ -170,9 +172,12 @@ payload="$({
 printf 'ed25519+slh-dsa-sha2-128s:%s\n' "$payload"
 ```
 
-The first command makes a new private key: do it one time. Only the user who signs
-may read the file. For the suite `ed25519`, `public_key` is `ed25519:` and the text
-in `$ed25519`. As with the script, the OpenBao command was not run against a server.
+Run the first three commands one time, as the user who signs. They make the
+directory, which only this user can read, and the two private keys. Do not rotate
+the key on the server without a new `root.json`, because `transit/sign` then uses the
+new version and `xila-package` refuses its signatures. For the suite `ed25519`,
+`public_key` is `ed25519:` and the text in `$ed25519`. As with the script, the OpenBao
+commands were not run against a server.
 
 Write the result in the signer file. Then make the public key file, which the other
 commands read:
@@ -182,7 +187,8 @@ xila-package key public repository.json repository.pub
 xila-package key print repository.pub
 ```
 
-`key public` does not run the program. The first signature shows that the program
+`key public` reads a signer file in the release 0.11.0 or later. It does not run the
+program. The first signature shows that the program
 has the private key: `xila-package` refuses a signature by another key.
 
 ## Signed objects
