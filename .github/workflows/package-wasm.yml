@@ -37,7 +37,7 @@ on:
         type: string
         default: "main"
       builder-release:
-        description: "Optional xila-package-builder release tag (for example xila-package-builder-v0.8.0) used to download a published Linux x86_64 executable instead of compiling from source; requires builder-sha256"
+        description: "Optional xila-package-builder release tag (for example xila-package-builder-v0.11.0) used to download a published Linux x86_64 executable instead of compiling from source; requires builder-sha256"
         required: false
         type: string
         default: ""
