@@ -136,6 +136,7 @@ fn trust_chain_seed() -> Vec<u8> {
         path: path.into(),
         sha256: sha256_hex(bytes.as_bytes()),
         size: bytes.len() as u64,
+        withdrawn: None,
     };
     let index = Index {
         schema: Some(INDEX_SCHEMA_URL.into()),

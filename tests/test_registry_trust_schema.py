@@ -58,6 +58,19 @@ class RegistryTrustSchemaTests(unittest.TestCase):
         index["files"].append({"path": "rotations/dev/xila/clock/2.json", "sha256": "a" * 64, "size": 200})
         INDEX_VALIDATOR.validate(index)
 
+    def test_withdrawn_versions(self):
+        index = copy.deepcopy(INDEX_FIXTURE)
+        for reason in ["a", "Unsafe parser, use 0.2.0 or later", "a" * 96]:
+            index["files"][0]["withdrawn"] = reason
+            INDEX_VALIDATOR.validate(index)
+        for reason in ["", " a", "a ", "a" * 97, "two\nlines", "a\n", 'a "quote"', "a \\", "\u202e", None, True]:
+            index["files"][0]["withdrawn"] = reason
+            with self.subTest(reason=reason):
+                self.assertFalse(INDEX_VALIDATOR.is_valid(index))
+        # A key rotation cannot be withdrawn.
+        index["files"][0].update(path="rotations/dev/xila/clock/2.json", withdrawn="leaked key")
+        self.assertFalse(INDEX_VALIDATOR.is_valid(index))
+
     def test_rejects_invalid_indexes(self):
         for change in [
             lambda i: i.update(version=0),

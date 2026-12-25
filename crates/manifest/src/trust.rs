@@ -1,7 +1,10 @@
 //! Registry trust metadata and versioned signature domains.
 
-use alloc::{string::String, vec::Vec};
-use miniserde::{Deserialize, Serialize};
+use alloc::{borrow::Cow, boxed::Box, string::String, vec::Vec};
+use miniserde::{
+    Deserialize, Serialize,
+    ser::{Fragment, Map},
+};
 
 use crate::{
     Error, MAX_MANIFEST_BYTES, Suite, SuitePublicKey, decode_public_key,
@@ -34,6 +37,8 @@ pub const MAX_ROLE_KEYS: usize = 4;
 /// and verify a single entry's own signature instead (without freshness).
 pub const MAX_INDEX_BYTES: usize = 1024 * 1024;
 pub const MAX_INDEX_FILES: usize = 8192;
+/// Maximum length of the reason of a withdrawal.
+pub const MAX_WITHDRAWAL_REASON_BYTES: usize = 96;
 
 /// Registry-relative path of version `version` of `root.json`. A device that
 /// does not know the signer of the current root follows these files.
@@ -211,13 +216,51 @@ impl Root {
 }
 
 /// One file listed in the index.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct IndexFile {
     /// Path relative to the registry root, e.g. `packages/dev/xila/clock/0.1.0.json`.
     pub path: String,
     /// Lowercase hexadecimal SHA-256 of the exact file bytes.
     pub sha256: String,
     pub size: u64,
+    /// Why the registry withdrew this package version, see
+    /// [`valid_withdrawal_reason`]. The canonical JSON has no `withdrawn`
+    /// member when the version is not withdrawn (decision record 0035).
+    pub withdrawn: Option<String>,
+}
+
+/// Like the derived implementation, but without a member for `None`.
+impl Serialize for IndexFile {
+    fn begin(&self) -> Fragment<'_> {
+        struct Members<'a>(&'a IndexFile, u8);
+        impl Map for Members<'_> {
+            fn next(&mut self) -> Option<(Cow<'_, str>, &dyn Serialize)> {
+                self.1 += 1;
+                let (name, value): (_, &dyn Serialize) = match self.1 {
+                    1 => ("path", &self.0.path),
+                    2 => ("sha256", &self.0.sha256),
+                    3 => ("size", &self.0.size),
+                    4 => ("withdrawn", self.0.withdrawn.as_ref()?),
+                    _ => return None,
+                };
+                Some((Cow::Borrowed(name), value))
+            }
+        }
+        Fragment::Map(Box::new(Members(self, 0)))
+    }
+}
+
+/// Whether `reason` can explain a withdrawal: 1 to
+/// [`MAX_WITHDRAWAL_REASON_BYTES`] printable ASCII characters without `"` and
+/// `\`, and without a space at the start or at the end. So a terminal can show
+/// it without a filter, and its JSON has no escape sequences.
+pub fn valid_withdrawal_reason(reason: &str) -> bool {
+    (1..=MAX_WITHDRAWAL_REASON_BYTES).contains(&reason.len())
+        && !reason.starts_with(' ')
+        && !reason.ends_with(' ')
+        && reason
+            .bytes()
+            .all(|byte| matches!(byte, b' '..=b'~') && !matches!(byte, b'"' | b'\\'))
 }
 
 /// `index.json`: a snapshot of entries and rotations, signed by a
@@ -277,6 +320,9 @@ impl Index {
                     && valid_digest(&file.sha256)
                     && file.size > 0
                     && file.size <= MAX_MANIFEST_BYTES as u64
+                    && file.withdrawn.as_deref().is_none_or(|reason| {
+                        file.path.starts_with("packages/") && valid_withdrawal_reason(reason)
+                    })
             })
             && self
                 .files
@@ -372,16 +418,19 @@ mod tests {
                     path: "packages/dev/xila/calculator/0.1.0.json".into(),
                     sha256: "a".repeat(64),
                     size: 300,
+                    withdrawn: None,
                 },
                 IndexFile {
                     path: "packages/dev/xila/calculator/0.2.0.json".into(),
                     sha256: "c".repeat(64),
                     size: 200,
+                    withdrawn: None,
                 },
                 IndexFile {
                     path: "packages/dev/xila/clock/0.1.0.json".into(),
                     sha256: "b".repeat(64),
                     size: 700,
+                    withdrawn: None,
                 },
             ],
         }
@@ -426,6 +475,41 @@ mod tests {
             700
         );
         assert!(decoded.file("packages/dev/xila/clock/0.2.0.json").is_none());
+    }
+
+    #[test]
+    fn rejects_invalid_withdrawal_reasons() {
+        let long = "a".repeat(MAX_WITHDRAWAL_REASON_BYTES + 1);
+        for reason in [
+            "", " a", "a ", "a\nb", "\u{1b}[J", "a\"", "a\\", "\u{202e}", &long,
+        ] {
+            let mut value = index();
+            value.files[0].withdrawn = Some(reason.into());
+            assert_eq!(value.validate(), Err(Error::InvalidIndex), "{reason:?}");
+        }
+    }
+
+    #[test]
+    fn withdrawals_are_optional_members_of_an_index_file() {
+        let plain = encode_index(&index()).unwrap();
+        assert!(!plain.contains("withdrawn"));
+        let mut withdrawn = index();
+        let reason = "a".repeat(MAX_WITHDRAWAL_REASON_BYTES);
+        withdrawn.files[1].withdrawn = Some(reason.clone());
+        let encoded = encode_index(&withdrawn).unwrap();
+        assert_eq!(
+            encoded,
+            plain.replace(
+                "\"size\":200",
+                &alloc::format!("\"size\":200,\"withdrawn\":\"{reason}\"")
+            )
+        );
+        let decoded = decode_index(encoded.as_bytes()).unwrap();
+        assert_eq!(decoded, withdrawn);
+        assert_eq!(
+            crate::require_canonical(&decoded, encoded.as_bytes()),
+            Ok(())
+        );
     }
 
     #[test]
@@ -480,6 +564,11 @@ mod tests {
             |i: &mut Index| i.files[0].path = "/packages/dev/xila/clock/0.1.0.json".into(),
             |i: &mut Index| i.files[0].sha256 = "A".repeat(64),
             |i: &mut Index| i.files[0].size = 0,
+            |i: &mut Index| {
+                // A key rotation cannot be withdrawn.
+                i.files[2].path = "rotations/dev/xila/clock/2.json".into();
+                i.files[2].withdrawn = Some("leaked key".into());
+            },
         ] {
             let mut value = index();
             change(&mut value);

@@ -36,6 +36,12 @@ class RegistryCatalogSchemaTests(unittest.TestCase):
         presented["packages"][0].update(presentation_path=None, icon=None)
         VALIDATOR.validate(presented)
 
+        withdrawn = copy.deepcopy(CATALOG)
+        withdrawn["packages"][0]["withdrawn"] = []
+        VALIDATOR.validate(withdrawn)
+        withdrawn["packages"][0]["withdrawn"] = [{"version": "0.1.0", "reason": "unsafe parser"}]
+        VALIDATOR.validate(withdrawn)
+
         paged = {
             "$schema": SCHEMA["$id"],
             "format_version": 1,
@@ -59,6 +65,8 @@ class RegistryCatalogSchemaTests(unittest.TestCase):
             lambda c: c["packages"][0].update(presentation_path="packages/dev/xila/clock/0.1.0.json"),
             lambda c: c["packages"][0].update(presentation_path="presentation/../root.json"),
             lambda c: c["packages"][0].update(icon={"text": "", "color": [1, 2, 3]}),
+            lambda c: c["packages"][0].update(withdrawn=[{"version": "0.1.0"}]),
+            lambda c: c["packages"][0].update(withdrawn=[{"version": "0.1.0", "reason": "\u001b[2J"}]),
             lambda c: c["packages"][0].update(icon={"text": "Cl", "color": [1, 2]}),
         ]
         for change in invalid_cases:

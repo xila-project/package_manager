@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/registry-index.schema.json",
-  "title": "Xila registry index (experimental v2)",
+  "title": "Xila registry index (experimental v3)",
   "description": "Signed snapshot of registry entries and package key rotation records. The file list is sorted by path without duplicates.",
   "type": "object",
   "additionalProperties": false,
@@ -64,6 +64,22 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 65536
+          },
+          "withdrawn": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96,
+            "pattern": "^(?! )[ !#-\\[\\]-~]*[!#-\\[\\]-~](?![\\s\\S])",
+            "description": "Why the registry withdrew this package version. Devices refuse to install it. Absent when the version is not withdrawn."
+          }
+        },
+        "dependentSchemas": {
+          "withdrawn": {
+            "properties": {
+              "path": {
+                "pattern": "^packages/"
+              }
+            }
           }
         }
       }

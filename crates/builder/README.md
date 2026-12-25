@@ -446,6 +446,9 @@ supply `--version`. `verify-signed` checks the published files and rotation
 chains from the pinned root. It checks expiry with the current time by
 default. Pass `--now 0` to skip the expiry check.
 
+To withdraw a published version that has a security problem, see
+[Withdraw a version](../../documentation/registry-trust.md#withdraw-a-version).
+
 A device asks a person to compare the fingerprint of the root key when it adds a
 registry. `registry fingerprint` prints this value. To give the key without a
 question, use one of these commands:
@@ -474,7 +477,8 @@ This file summarizes each package for the website catalog: identifier,
 namespace, optional author, optional summary, optional license, targets, minimum
 Xila version, capabilities, latest version by semantic version ordering, all
 published version strings, the latest entry path and the archive size of the
-latest version in bytes. When the registry exceeds
+latest version in bytes. It also lists the withdrawn versions with their reasons.
+The latest version is a withdrawn one only when all versions are withdrawn. When the registry exceeds
 500 packages, `registry sign` splits the list into `catalog/<page>.json` files
 of up to 500 packages each and writes the page paths in `catalog.json`.
 `catalog.json` and `catalog/<page>.json` are not signed and are not trusted.

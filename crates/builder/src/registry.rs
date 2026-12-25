@@ -4,6 +4,7 @@
 //! (and can never contradict) the developer-signed manifest by hand.
 
 use crate::key::read_public_key;
+use miniserde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
@@ -17,20 +18,35 @@ use xila_package_manager::trust::{self, PolicyFloor, TrustedRoot};
 use xila_package_manifest::SuitePolicy;
 use xila_package_manifest::{
     Archive, ENTRY_DOMAIN, INDEX_DOMAIN, INDEX_FORMAT_VERSION, INDEX_PATH, INDEX_SCHEMA_URL, Index,
-    IndexFile, MAX_MANIFEST_BYTES, MAX_ROTATION_BYTES, NamedKey, PackageKey, ROOT_DOMAIN,
-    ROOT_PATH, ROOT_SCHEMA_URL, ROOTS_DIRECTORY, ROTATION_DOMAIN, ROTATION_FORMAT_VERSION,
-    ROTATION_SCHEMA_URL, RegistryEntry, Repository, Root, Rotation, SIGNATURE_SUFFIX,
-    TRUST_FORMAT_VERSION, decode_namespace, decode_registry_entry, decode_root, decode_rotation,
-    encode_index, encode_public_key, encode_registry_entry, encode_repository, encode_root,
-    encode_rotation, root_version_path,
+    IndexFile, MAX_MANIFEST_BYTES, MAX_ROTATION_BYTES, MAX_WITHDRAWAL_REASON_BYTES, NamedKey,
+    PackageKey, ROOT_DOMAIN, ROOT_PATH, ROOT_SCHEMA_URL, ROOTS_DIRECTORY, ROTATION_DOMAIN,
+    ROTATION_FORMAT_VERSION, ROTATION_SCHEMA_URL, RegistryEntry, Repository, Root, Rotation,
+    SIGNATURE_SUFFIX, TRUST_FORMAT_VERSION, decode_namespace, decode_registry_entry, decode_root,
+    decode_rotation, encode_index, encode_public_key, encode_registry_entry, encode_repository,
+    encode_root, encode_rotation, root_version_path, valid_withdrawal_reason,
 };
 use xila_package_manifest::{
     PRESENTATION_DOMAIN, Presentation, decode_presentation,
     presentation::{MAX_PRESENTATION_BYTES, presentation_path},
+    trust::valid_listed_path,
+    valid_identifier,
 };
 use xila_package_verification::{MAX_SIGNATURE_BYTES, Suite, SuitePublicKey};
 
 use crate::{Result, invalid, manifest_error, package_verification_error};
+
+/// Checkout directory of the withdrawals. `withdrawals/<path>` withdraws the
+/// version of the entry `packages/<path>`.
+const WITHDRAWALS_DIRECTORY: &str = "withdrawals";
+/// A withdrawal is an object with one short text.
+const MAX_WITHDRAWAL_BYTES: usize = 256;
+
+/// One file of `withdrawals/`. `registry sign` copies the reason to the signed
+/// index (decision record 0035). The file itself is not published.
+#[derive(Serialize, Deserialize)]
+struct Withdrawal {
+    reason: String,
+}
 
 pub(crate) fn read_bounded(path: &Path, limit: usize) -> std::io::Result<Vec<u8>> {
     let file = fs::File::open(path)?;
@@ -454,6 +470,95 @@ fn read_presentations(root: &Path) -> Result<Vec<PresentationFile>> {
     Ok(documents)
 }
 
+/// Read the reason of each withdrawn version, by the path of its entry.
+fn read_withdrawals(root: &Path) -> Result<BTreeMap<String, String>> {
+    let mut withdrawals = BTreeMap::new();
+    for path in registry_files(root, WITHDRAWALS_DIRECTORY)? {
+        let reason = read_withdrawal(&path)?;
+        let entry = relative_path(&root.join(WITHDRAWALS_DIRECTORY), &path)?;
+        let entry = format!("packages/{entry}");
+        if !root.join(&entry).try_exists()? {
+            return Err(failure(&path, "withdrawal has no registry entry"));
+        }
+        withdrawals.insert(entry, reason);
+    }
+    Ok(withdrawals)
+}
+
+fn read_withdrawal(path: &Path) -> Result<String> {
+    let bytes = read_bounded(path, MAX_WITHDRAWAL_BYTES)?;
+    let withdrawal = core::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|text| miniserde::json::from_str::<Withdrawal>(text).ok())
+        .filter(|withdrawal| miniserde::json::to_string(withdrawal).as_bytes() == bytes)
+        .ok_or_else(|| failure(path, "invalid; delete it, then use `registry withdraw`"))?;
+    check_reason(&withdrawal.reason).map_err(|error| failure(path, &error.to_string()))?;
+    Ok(withdrawal.reason)
+}
+
+fn check_reason(reason: &str) -> Result<()> {
+    if valid_withdrawal_reason(reason) {
+        return Ok(());
+    }
+    Err(invalid(&format!(
+        "the reason must have 1 to {MAX_WITHDRAWAL_REASON_BYTES} printable ASCII characters, without \" and \\, and without a space at its start or end"
+    ))
+    .into())
+}
+
+/// Path of the withdrawal of an existing entry of a registry checkout.
+fn withdrawal_path(registry: &Path, name: &str, version: &str) -> Result<PathBuf> {
+    let entry_path = trust::entry_path(name, version);
+    if !valid_identifier(name) || !valid_listed_path(&entry_path) {
+        return Err(invalid("invalid package identifier or version").into());
+    }
+    let entry = read_entry(&registry.join(&entry_path))
+        .map_err(|error| invalid(&format!("{name} {version}: {error}")))?;
+    if entry.name != name || entry.version != version {
+        return Err(invalid(&format!("{entry_path}: entry is not at its own path")).into());
+    }
+    Ok(registry.join(entry_path.replacen("packages", WITHDRAWALS_DIRECTORY, 1)))
+}
+
+/// Withdraw `version` of `name` in a registry checkout for a reason, or take the
+/// withdrawal back without one. The next `registry sign` publishes the change. No
+/// key is necessary here. With `dry_run`, only check and print.
+pub fn withdraw(
+    registry: &Path,
+    name: &str,
+    version: &str,
+    reason: Option<&str>,
+    dry_run: bool,
+) -> Result<()> {
+    let path = withdrawal_path(registry, name, version)?;
+    let present = path.try_exists()?;
+    let mode = if dry_run { "dry run" } else { "done" };
+    if let Some(reason) = reason {
+        check_reason(reason)?;
+        if present {
+            return Err(invalid(&format!("{name} {version} is already withdrawn")).into());
+        }
+        if !dry_run {
+            fs::create_dir_all(path.parent().expect("a withdrawal has a parent"))?;
+            let reason = reason.into();
+            let text = miniserde::json::to_string(&Withdrawal { reason });
+            write_new_file(&path, text.as_bytes())?;
+        }
+        println!("Withdraw {name} {version} ({mode}): {reason}");
+    } else {
+        if !present {
+            return Err(invalid(&format!("{name} {version} is not withdrawn")).into());
+        }
+        let reason = read_withdrawal(&path)?;
+        if !dry_run {
+            fs::remove_file(&path)?;
+        }
+        println!("Reinstate {name} {version} ({mode}), withdrawn for: {reason}");
+    }
+    println!("Devices see the change only after `registry sign` and a publication");
+    Ok(())
+}
+
 fn reject_legacy_layout(root: &Path) -> Result<()> {
     for name in ["keys", "namespaces"] {
         let path = root.join(name);
@@ -527,21 +632,24 @@ pub fn check(root: &Path, archives: Option<&Path>, previous: Option<&Path>) -> R
             ));
         }
     }
+    let withdrawals = read_withdrawals(root)?;
     if let Some(previous) = previous {
         check_publication(root, previous, &history)?;
     }
     println!(
-        "Checked {} package entries, {} key rotations and {} presentation documents",
+        "Checked {} package entries, {} key rotations, {} presentation documents and {} withdrawn versions",
         entries.len(),
         rotations.len(),
-        presentations.len()
+        presentations.len(),
+        withdrawals.len()
     );
     Ok(())
 }
 
 /// Compare with an approved checkout. A new version must use the current key,
 /// and existing entries, rotations and root versions must remain byte-for-byte
-/// identical. A new root needs the approved one in `roots/`.
+/// identical. A new root needs the approved one in `roots/`. A withdrawal can
+/// be added and taken back, so it is not compared.
 fn check_publication(root: &Path, previous: &Path, history: &RegistryHistory) -> Result<()> {
     if !fs::metadata(previous)?.is_dir() {
         return Err(failure(
@@ -783,7 +891,8 @@ pub fn root(
 
 /// Sign a checked registry into the new directory `output`: copy `root.json`
 /// (already root-signed), publish each root version in `roots/`, sign every entry, copy the signed rotations and
-/// write a signed `index.json` valid for `expires_in_days`. `version` defaults to the
+/// write a signed `index.json` valid for `expires_in_days` with the reason of
+/// each withdrawn version. `version` defaults to the
 /// current Unix time, so successive publications increase.
 pub fn sign(
     registry: &Path,
@@ -857,6 +966,7 @@ fn write_signed_site(
         root.write(&output.join(root_version_path(root.version)))?;
     }
 
+    let withdrawals = read_withdrawals(registry)?;
     let mut files = Vec::new();
     let mut catalog_entries = Vec::new();
     for (directory, is_rotation) in [("packages", false), ("rotations", true)] {
@@ -885,6 +995,7 @@ fn write_signed_site(
                 path: relative.into(),
                 sha256: sha256_hex(&bytes),
                 size: bytes.len() as u64,
+                withdrawn: withdrawals.get(relative).cloned(),
             });
         }
     }
@@ -915,7 +1026,13 @@ fn write_signed_site(
         &signature_path(&output.join(INDEX_PATH)),
         &key.sign_document(INDEX_DOMAIN, index.as_bytes())?,
     )?;
-    crate::catalog::write(output, version, &catalog_entries, &catalog_presentations)?;
+    crate::catalog::write(
+        output,
+        version,
+        &catalog_entries,
+        &catalog_presentations,
+        &withdrawals,
+    )?;
     verify_signed(output, root_public_key, Some(version))
 }
 
@@ -1269,7 +1386,7 @@ pub fn verify_signed(site: &Path, root_public_key: &Path, now: Option<u64>) -> R
         if file.path.starts_with("rotations/") {
             let path = site.join(&file.path);
             let bytes = read_bounded(&path, MAX_ROTATION_BYTES)?;
-            trust::check_listed(&index, &file.path, &bytes).map_err(fail)?;
+            trust::check_file(file, &bytes).map_err(fail)?;
             let rotation = RotationFile::from_bytes(&path, bytes)?;
             history.add_rotation(&file.path, rotation)?;
         } else {
@@ -1278,7 +1395,8 @@ pub fn verify_signed(site: &Path, root_public_key: &Path, now: Option<u64>) -> R
                 MAX_MANIFEST_BYTES,
                 trusted.repository_signature_limit(),
             )?;
-            trust::check_listed(&index, &file.path, &bytes).map_err(fail)?;
+            // A withdrawn version stays published, so check its entry too.
+            trust::check_file(file, &bytes).map_err(fail)?;
             let entry = trusted.verify_entry(&bytes, &signature).map_err(fail)?;
             history.add_entry(&file.path, entry)?;
         }
@@ -1340,6 +1458,11 @@ pub fn verify_signed(site: &Path, root_public_key: &Path, now: Option<u64>) -> R
         index.files.len(),
     );
     println!("Verified {} presentation documents", presentations.len());
+    for file in &index.files {
+        if let Some(reason) = &file.withdrawn {
+            println!("Withdrawn: {}: {reason}", file.path);
+        }
+    }
     Ok(())
 }
 
@@ -1479,6 +1602,92 @@ mod tests {
             fs::remove_file(temp.path().join("release.seed")).unwrap();
             fs::remove_file(&release).unwrap();
         }
+    }
+
+    #[test]
+    fn withdraws_and_reinstates_a_version() {
+        let keys = new_keys();
+        let temp = tempfile::tempdir().unwrap();
+        let registry = temp.path().join("registry");
+        write_registry(&registry);
+        root(
+            (&keys.root_seed, "root-test"),
+            None,
+            (&keys.repository_public, "repository-test"),
+            None,
+            1,
+            &registry.join(ROOT_PATH),
+            SuitePolicy::Ed25519OrHybrid,
+        )
+        .unwrap();
+        let (name, version) = ("dev.xila.clock", "0.1.0");
+        let file = registry.join("withdrawals/dev/xila/clock/0.1.0.json");
+        let site = |directory: &str, version| {
+            let site = temp.path().join(directory);
+            sign(
+                &registry,
+                &keys.root_public,
+                &keys.repository_seed,
+                &site,
+                Some(version),
+                30,
+            )
+            .unwrap();
+            let read = |path: &str| fs::read_to_string(site.join(path)).unwrap();
+            (read(INDEX_PATH), read(crate::catalog::CATALOG_PATH))
+        };
+        let available = site("available", 1_000);
+        assert!(!available.0.contains("withdrawn"));
+
+        // Only a valid reason for a published version is accepted.
+        let long = "a".repeat(MAX_WITHDRAWAL_REASON_BYTES + 1);
+        for reason in ["", " space", "two\nlines", "\u{1b}[2J", long.as_str()] {
+            assert!(withdraw(&registry, name, version, Some(reason), false).is_err());
+        }
+        for (name, version) in [(name, "0.2.0"), (name, "../clock/0.1.0"), ("..", version)] {
+            assert!(withdraw(&registry, name, version, Some("unsafe parser"), false).is_err());
+        }
+        assert!(withdraw(&registry, name, version, None, false).is_err());
+
+        // A dry run writes nothing.
+        withdraw(&registry, name, version, Some("unsafe parser"), true).unwrap();
+        assert!(!registry.join(WITHDRAWALS_DIRECTORY).exists());
+
+        withdraw(&registry, name, version, Some("unsafe parser"), false).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), br#"{"reason":"unsafe parser"}"#);
+        assert!(withdraw(&registry, name, version, Some("other"), false).is_err());
+        // The state changes no immutable file.
+        let approved = temp.path().join("approved");
+        write_registry(&approved);
+        check(&registry, None, Some(&approved)).unwrap();
+
+        // The entry stays published, and the signed index has the state.
+        let (index, catalog) = site("withdrawn", 1_001);
+        assert!(index.contains(r#","withdrawn":"unsafe parser"}"#));
+        assert!(catalog.contains(r#""withdrawn":[{"version":"0.1.0","reason":"unsafe parser"}]"#));
+        let published = temp.path().join("withdrawn");
+        assert!(
+            published
+                .join("packages/dev/xila/clock/0.1.0.json")
+                .is_file()
+        );
+        assert!(!published.join(WITHDRAWALS_DIRECTORY).exists());
+
+        withdraw(&registry, name, version, None, true).unwrap();
+        assert!(file.is_file());
+        withdraw(&registry, name, version, None, false).unwrap();
+        assert!(!file.exists());
+        assert_eq!(site("reinstated", 1_000), available);
+
+        // A damaged file and a file without an entry stop the publication.
+        for content in ["{}", r#"{"reason":""}"#, "{\"reason\":\"text\"}\n"] {
+            fs::write(&file, content).unwrap();
+            assert!(check(&registry, None, None).is_err(), "{content}");
+        }
+        fs::write(&file, r#"{"reason":"text"}"#).unwrap();
+        check(&registry, None, None).unwrap();
+        fs::rename(&file, file.with_file_name("0.2.0.json")).unwrap();
+        assert!(check(&registry, None, None).is_err());
     }
 
     #[test]

@@ -153,11 +153,13 @@ mod tests {
                     path: ENTRY_PATH.into(),
                     sha256: sha256_hex(entry_json.as_bytes()),
                     size: entry_json.len() as u64,
+                    withdrawn: None,
                 },
                 IndexFile {
                     path: ROTATION_PATH.into(),
                     sha256: sha256_hex(rotation_json.as_bytes()),
                     size: rotation_json.len() as u64,
+                    withdrawn: None,
                 },
             ],
         };

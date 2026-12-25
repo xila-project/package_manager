@@ -257,18 +257,27 @@ fn entry_parts(path: &str) -> Option<(&str, &str)> {
     (!name.is_empty() && !version.is_empty()).then_some((name, version))
 }
 
-/// Versions of `name` listed in `index`, newest first. Only semantic versions
-/// are listed, and prereleases only when `prereleases` is set; other versions
-/// can still be installed by exact version.
+/// The package versions of `name` listed in `index`, with their index files.
+fn listed<'a>(
+    index: &'a crate::Index,
+    name: &str,
+) -> impl Iterator<Item = (&'a str, &'a crate::IndexFile)> {
+    index.files.iter().filter_map(move |file| {
+        let (labels, version) = entry_parts(&file.path)?;
+        labels
+            .split('/')
+            .eq(name.split('.'))
+            .then_some((version, file))
+    })
+}
+
+/// Versions of `name` listed in `index`, newest first, without the withdrawn
+/// ones. Only semantic versions are listed, and prereleases only when
+/// `prereleases` is set; other versions can still be installed by exact version.
 pub fn index_versions<'a>(index: &'a crate::Index, name: &str, prereleases: bool) -> Vec<&'a str> {
-    let mut versions: Vec<(SemanticVersion<'a>, &'a str)> = index
-        .files
-        .iter()
-        .filter_map(|file| {
-            let (labels, version) = entry_parts(&file.path)?;
-            if !labels.split('/').eq(name.split('.')) {
-                return None;
-            }
+    let mut versions: Vec<(SemanticVersion<'a>, &'a str)> = listed(index, name)
+        .filter(|(_, file)| file.withdrawn.is_none())
+        .filter_map(|(version, _)| {
             let parsed = SemanticVersion::parse(version)?;
             (prereleases || parsed.prerelease.is_none()).then_some((parsed, version))
         })
@@ -277,16 +286,28 @@ pub fn index_versions<'a>(index: &'a crate::Index, name: &str, prereleases: bool
     versions.into_iter().map(|(_, version)| version).collect()
 }
 
+/// The withdrawn versions of `name` in `index`, in the order of the index. When
+/// [`index_versions`] is empty, they tell a package without a usable version
+/// from a package that does not exist.
+pub fn index_withdrawn_versions<'a>(
+    index: &'a crate::Index,
+    name: &str,
+) -> impl Iterator<Item = &'a str> {
+    listed(index, name)
+        .filter(|(_, file)| file.withdrawn.is_some())
+        .map(|(version, _)| version)
+}
+
 /// Names of the packages listed in `index` with at least one semantic
-/// version (prereleases included), sorted and without duplicates. Paths whose
-/// name is not a valid identifier are skipped, so every name returned can be
-/// looked up with [`index_versions`] and installed. Use
-/// [`index_versions`] for the versions of each one. Only the signed index is
-/// read: no registry entry is fetched.
+/// version that is not withdrawn (prereleases included), sorted and without
+/// duplicates. Paths whose name is not a valid identifier are skipped, so every
+/// name returned can be looked up with [`index_versions`] and installed. Only
+/// the signed index is read: no registry entry is fetched.
 pub fn index_packages(index: &crate::Index) -> Vec<String> {
     let mut names: Vec<String> = index
         .files
         .iter()
+        .filter(|file| file.withdrawn.is_none())
         .filter_map(|file| {
             let (labels, version) = entry_parts(&file.path)?;
             SemanticVersion::parse(version)?;
@@ -416,6 +437,7 @@ mod tests {
             path: path.into(),
             sha256: "a".repeat(64),
             size: 1,
+            withdrawn: None,
         };
         let mut files = vec![
             file("packages/dev/xila/clock/0.1.0.json"),
@@ -455,6 +477,7 @@ mod tests {
             path: path.into(),
             sha256: "a".repeat(64),
             size: 1,
+            withdrawn: None,
         };
         let mut files = vec![
             file("rotations/dev/xila/clock/2.json"),

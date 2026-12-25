@@ -35,7 +35,9 @@ use alloc::{
 };
 use core::{cmp::Ordering, fmt, str::FromStr};
 
-use xila_package_manifest::{Index, RegistryEntry, SemanticVersion, XilaVersion, index_versions};
+use xila_package_manifest::{
+    Index, RegistryEntry, SemanticVersion, XilaVersion, index_versions, index_withdrawn_versions,
+};
 
 use crate::trust::{self, TrustedRoot};
 
@@ -187,6 +189,12 @@ pub trait Catalog {
     /// newest first). An unknown package has no versions.
     fn versions(&mut self, name: &str) -> Result<Vec<String>, Self::Error>;
 
+    /// Versions of `name` that must not be installed. [`Self::versions`] does
+    /// not have them.
+    fn withdrawn(&mut self, _name: &str) -> Result<Vec<String>, Self::Error> {
+        Ok(Vec::new())
+    }
+
     /// The authenticated candidate for `name` at `version`. The planner
     /// checks that the entry's name and version are the ones it asked for.
     fn candidate(&mut self, name: &str, version: &str) -> Result<Candidate, Self::Error>;
@@ -276,6 +284,10 @@ pub enum Error<E> {
     Missing {
         name: String,
     },
+    /// The registry withdrew every version that could satisfy the requirements.
+    Withdrawn {
+        name: String,
+    },
     /// No version is built for this target and running Xila release.
     Incompatible {
         name: String,
@@ -319,6 +331,10 @@ impl<E: fmt::Display> fmt::Display for Error<E> {
         match self {
             Self::Catalog(error) => write!(formatter, "catalog error: {error}"),
             Self::Missing { name } => write!(formatter, "package {name} was not found"),
+            Self::Withdrawn { name } => write!(
+                formatter,
+                "the registry withdrew the requested version of {name}"
+            ),
             Self::Incompatible { name } => write!(
                 formatter,
                 "no version of {name} is built for this target and Xila release"
@@ -423,6 +439,18 @@ impl<C: Catalog> Planner<'_, C> {
             .is_some_and(|list| list.iter().all(|item| item.matches(version)))
     }
 
+    /// Select the installed version, without a step.
+    fn keep(&mut self, installed: &Installed) {
+        self.selections.insert(
+            installed.name.clone(),
+            Selection {
+                version: installed.version.clone(),
+                dependencies: installed.dependencies.clone(),
+                step: None,
+            },
+        );
+    }
+
     fn select(&mut self, name: &str) -> Result<(), Error<C::Error>> {
         if self.selections.len() >= self.options.limits.packages {
             return Err(Error::Limit(Limit::Packages));
@@ -433,20 +461,24 @@ impl<C: Catalog> Planner<'_, C> {
             && !upgrade
             && self.satisfies(name, &installed.version)
         {
-            self.selections.insert(
-                name.into(),
-                Selection {
-                    version: installed.version.clone(),
-                    dependencies: installed.dependencies.clone(),
-                    step: None,
-                },
-            );
+            self.keep(installed);
             return Ok(());
         }
 
-        let versions = self.catalog.versions(name).map_err(Error::Catalog)?;
-        if versions.is_empty() {
+        let mut versions = self.catalog.versions(name).map_err(Error::Catalog)?;
+        let mut withdrawn = self.catalog.withdrawn(name).map_err(Error::Catalog)?;
+        if versions.is_empty() && withdrawn.is_empty() {
             return Err(Error::Missing { name: name.into() });
+        }
+        // After a withdrawal, the newest version can be older than the installed
+        // one. This must not stop the upgrades of the other packages.
+        let kept = installed.filter(|installed| {
+            !withdrawn.is_empty()
+                && !self.options.allow_downgrade
+                && self.satisfies(name, &installed.version)
+        });
+        if let Some(kept) = kept {
+            versions.retain(|version| order(version, &kept.version) != Some(Ordering::Less));
         }
         let listed = versions.clone();
         for version in versions {
@@ -505,6 +537,14 @@ impl<C: Catalog> Planner<'_, C> {
                 },
             );
             return Ok(());
+        }
+        if let Some(kept) = kept {
+            self.keep(kept);
+            return Ok(());
+        }
+        withdrawn.retain(|version| self.satisfies(name, version));
+        if !withdrawn.is_empty() {
+            return Err(Error::Withdrawn { name: name.into() });
         }
         // Every version that satisfies the requirements is incompatible.
         // Report Unsatisfiable when another version would have been
@@ -740,10 +780,17 @@ where
     type Error = IndexCatalogError<E>;
 
     /// Every semantic version listed in the index, newest first, including
-    /// prereleases (only an exact requirement accepts those).
+    /// prereleases (only an exact requirement accepts those), but without the
+    /// withdrawn ones.
     fn versions(&mut self, name: &str) -> Result<Vec<String>, Self::Error> {
         Ok(index_versions(self.index, name, true)
             .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    fn withdrawn(&mut self, name: &str) -> Result<Vec<String>, Self::Error> {
+        Ok(index_withdrawn_versions(self.index, name)
             .map(Into::into)
             .collect())
     }
@@ -1549,17 +1596,27 @@ mod tests {
         /// A registry with `dev.xila.clock` 0.1.0 and 0.2.0, the latter built
         /// for a newer Xila release.
         fn registry() -> (Index, BTreeMap<String, Fetched>) {
+            registry_with(XilaVersion::new(0, 2))
+        }
+
+        /// The same registry with 0.2.0 built for the release `newest`.
+        fn registry_with(newest: XilaVersion) -> (Index, BTreeMap<String, Fetched>) {
             let mut files = Vec::new();
             let mut site = BTreeMap::new();
-            for (version, xila_version) in [("0.1.0", RUNNING), ("0.2.0", XilaVersion::new(0, 2))] {
-                let mut entry = entry("dev.xila.clock", version);
+            for (name, version, xila_version) in [
+                ("dev.xila.clock", "0.1.0", RUNNING),
+                ("dev.xila.clock", "0.2.0", newest),
+                ("dev.xila.notes", "0.3.0", RUNNING),
+            ] {
+                let mut entry = entry(name, version);
                 entry.xila_version = xila_version;
                 let bytes = encode_registry_entry(&entry).unwrap().into_bytes();
-                let path = trust::entry_path("dev.xila.clock", version);
+                let path = trust::entry_path(name, version);
                 files.push(IndexFile {
                     path: path.clone(),
                     sha256: sha256_hex(&bytes),
                     size: bytes.len() as u64,
+                    withdrawn: None,
                 });
                 site.insert(
                     path,
@@ -1608,6 +1665,50 @@ mod tests {
             assert_eq!(plan.steps.len(), 1);
             assert_eq!(plan.steps[0].entry.version, "0.1.0");
             assert_eq!(plan.steps[0].action, Action::Install);
+        }
+
+        #[test]
+        fn never_selects_a_withdrawn_version() {
+            let root = trusted();
+            let (clock, notes) = ("dev.xila.clock", "dev.xila.notes");
+            // Each plan also upgrades another package.
+            let run = |withdrawn: [bool; 2], text: &str, present: &str, upgrade: bool| {
+                let (mut index, site) = registry_with(RUNNING);
+                for (file, withdrawn) in index.files.iter_mut().zip(withdrawn) {
+                    file.withdrawn = withdrawn.then(|| "unsafe parser".into());
+                }
+                let mut packages = vec![installed(notes, "0.1.0", &[])];
+                if !present.is_empty() {
+                    packages.push(installed(clock, present, &[]));
+                }
+                let options = Options {
+                    upgrade,
+                    ..Options::default()
+                };
+                let mut catalog = IndexCatalog::new(&root, &index, fetch_from(&site));
+                let requests = [request(clock, text), request(notes, ">=0.3.0")];
+                plan(&mut catalog, &requests, &packages, &ENVIRONMENT, &options).map(|plan| {
+                    let versions = plan.steps.into_iter().map(|step| step.entry.version);
+                    versions.collect::<Vec<_>>().join(" ")
+                })
+            };
+            let other = Ok("0.3.0".into());
+            let refused = Err(Error::Withdrawn { name: clock.into() });
+
+            // An installation and an upgrade skip the withdrawn version.
+            let newest = Ok("0.2.0 0.3.0".into());
+            assert_eq!(run([false; 2], "*", "0.1.0", true), newest);
+            let older = Ok("0.1.0 0.3.0".into());
+            assert_eq!(run([false, true], "*", "", false), older);
+            assert_eq!(run([false, true], "*", "0.1.0", true), other);
+            // Refused: exactly this version, and a package without another one.
+            assert_eq!(run([false, true], "=0.2.0", "", false), refused);
+            assert_eq!(run([true, true], "*", "", false), refused);
+            assert_eq!(run([true, true], "=0.2.0", "0.1.0", true), refused);
+            // An installed version stays, and an upgrade never goes back.
+            assert_eq!(run([true, true], "*", "0.2.0", false), other);
+            assert_eq!(run([true, true], "*", "0.2.0", true), other);
+            assert_eq!(run([false, true], "*", "0.2.0", true), other);
         }
 
         #[test]

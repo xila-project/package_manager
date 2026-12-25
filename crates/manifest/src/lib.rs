@@ -43,7 +43,7 @@ pub use registry::{
 pub use repository::{
     ORIGIN_FORMAT_VERSION, ORIGIN_SCHEMA_URL, Origin, REPOSITORY_FORMAT_VERSION,
     REPOSITORY_SCHEMA_URL, Repository, SemanticVersion, decode_origin, decode_repository,
-    encode_origin, encode_repository, index_packages, index_versions,
+    encode_origin, encode_repository, index_packages, index_versions, index_withdrawn_versions,
 };
 pub use rotation::{
     MAX_KEY_GENERATION, MAX_ROTATION_BYTES, PackageKey, ROTATION_DOMAIN, ROTATION_FORMAT_VERSION,
@@ -51,9 +51,10 @@ pub use rotation::{
 };
 pub use trust::{
     ENTRY_DOMAIN, INDEX_DOMAIN, INDEX_FORMAT_VERSION, INDEX_PATH, INDEX_SCHEMA_URL, Index,
-    IndexFile, MAX_INDEX_BYTES, NamedKey, ROOT_DOMAIN, ROOT_PATH, ROOT_SCHEMA_URL, ROOTS_DIRECTORY,
-    Root, SIGNATURE_SUFFIX, SuitePolicy, TRUST_FORMAT_VERSION, decode_index, decode_root,
-    encode_index, encode_root, root_version_path, signed_message,
+    IndexFile, MAX_INDEX_BYTES, MAX_WITHDRAWAL_REASON_BYTES, NamedKey, ROOT_DOMAIN, ROOT_PATH,
+    ROOT_SCHEMA_URL, ROOTS_DIRECTORY, Root, SIGNATURE_SUFFIX, SuitePolicy, TRUST_FORMAT_VERSION,
+    decode_index, decode_root, encode_index, encode_root, root_version_path, signed_message,
+    valid_withdrawal_reason,
 };
 
 pub use target::target_compatible;

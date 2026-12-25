@@ -381,7 +381,10 @@ These facts are correct on 23 December 2026, for Platforms commit `981dd1d8`.
 - **Clock.** The device needs a network time synchronization before the first
   HTTPS connection. Network time is not authenticated
   ([core#1008](https://github.com/xila-project/core/issues/1008)).
-- **Withdrawal.** No command withdraws a published version
+- **Withdrawal.** The build of `main` can
+  [withdraw a version](registry-trust.md#withdraw-a-version). Do not use this yet:
+  an installer without this function refuses the complete index of a registry
+  that has a withdrawn version
   ([package_manager#169](https://github.com/xila-project/package_manager/issues/169)).
 - **Tests.** The commands of this guide were tested on Linux, with the `package`
   command in its host test environment and a local server without TLS. An
