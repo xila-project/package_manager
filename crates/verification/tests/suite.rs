@@ -99,6 +99,21 @@ fn verifies_pure_slh_dsa_document_vector() {
     let key = SuitePublicKey::from_bytes(key).unwrap();
     let domain = b"XILA-REGISTRY-INDEX-V3\0";
     assert!(key.verify_document(domain, b"{}", signature).is_ok());
+    let stream = |length, chunks: &[&[u8]]| {
+        let mut verifier = key.verify_document_stream(domain, length, signature)?;
+        chunks.iter().for_each(|chunk| verifier.update(chunk));
+        verifier.verify()
+    };
+    assert_eq!(stream(2, &[b"{", b"", b"}"]), Ok(()));
+    let wrong: [(usize, &[&[u8]]); 4] = [
+        (2, &[b"{"]),
+        (2, &[b"{", b"}", b"}"]),
+        (3, &[b"{", b"}"]),
+        (2, &[]),
+    ];
+    for (length, chunks) in wrong {
+        assert_eq!(stream(length, chunks), Err(Error::InvalidSignature));
+    }
     assert_eq!(
         key.verify_document(domain, b"[]", signature),
         Err(Error::InvalidSignature)
