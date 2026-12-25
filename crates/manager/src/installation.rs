@@ -407,7 +407,8 @@ async fn manifest_version<S: Storage>(
         .await
         .map_err(failed)?;
     Ok(bytes
-        .and_then(|bytes| IndexedManifest::decode(bytes).ok())
+        // The installation verified these bytes.
+        .and_then(|bytes| IndexedManifest::decode_signed(bytes).ok())
         .map(|manifest| manifest.version().into()))
 }
 

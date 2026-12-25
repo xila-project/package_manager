@@ -47,7 +47,8 @@ static TRUSTED: LazyLock<TrustedRoot> = LazyLock::new(|| {
     TrustedRoot::bootstrap(root.as_bytes(), &signature, &[key(1).1], 0, floor).unwrap()
 });
 
-/// The reader of a stream accepts exactly the canonical valid documents.
+/// The reader of a stream accepts each canonical valid document. It can accept
+/// more, but it must read the same values as the JSON decoder.
 fn compare_stream(data: &[u8]) {
     let signature = sign(2, manifest::INDEX_DOMAIN, data);
     let (start, end) = data.split_at(
@@ -59,13 +60,14 @@ fn compare_stream(data: &[u8]) {
         .unwrap();
     reader.update(start);
     reader.update(end);
-    let expected = decode_index(data)
-        .and_then(|index| manifest::require_canonical(&index, data).map(|()| index))
-        .map(|index| manifest::Index {
-            schema: None,
-            ..index
-        });
-    assert_eq!(reader.finish(0, None).ok(), expected.ok());
+    let read = reader.finish(0, None).ok();
+    if let Ok(mut index) = decode_index(data) {
+        assert!(read.is_some() || manifest::require_canonical(&index, data).is_err());
+        if read.is_some() {
+            index.schema = None;
+            assert_eq!(read, Some(index));
+        }
+    }
 }
 
 // index.json parsing and its round-trip, plus the lookups run on a decoded

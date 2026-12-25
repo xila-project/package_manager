@@ -72,7 +72,9 @@ enum State {
 ///   of its size; the caller owns the 512-byte I/O buffer.
 /// - When a trusted key is supplied, hold only one bounded detached signature.
 ///   Release it after verifying the header, before processing the first payload.
-/// - The manifest must be canonical JSON, with or without a trusted key.
+/// - Without a trusted key, the manifest must be canonical JSON. With a key, the
+///   signature covers the exact bytes, so members that this reader does not know
+///   are ignored (decision record 0041).
 /// - Every TAR entry must be a regular file. Because the upstream streaming
 ///   parser silently skips special entries, a skipped nonzero block is rejected
 ///   here (including directory, PAX, link, and extension headers).
@@ -360,7 +362,12 @@ impl<'a> StreamingVerifier<'a> {
             self.signature = Vec::new();
         }
         let raw_manifest = core::mem::take(&mut self.raw_manifest);
-        self.manifest = Some(IndexedManifest::decode(raw_manifest).map_err(Error::from_manifest)?);
+        let manifest = if self.trusted.is_some() {
+            IndexedManifest::decode_signed(raw_manifest)
+        } else {
+            IndexedManifest::decode(raw_manifest)
+        };
+        self.manifest = Some(manifest.map_err(Error::from_manifest)?);
         Ok(())
     }
 
@@ -769,6 +776,38 @@ mod tests {
             from_bytes::<core::convert::Infallible>(&archive, None),
             Err(StreamError::Package(Error::InvalidManifest))
         );
+    }
+
+    #[test]
+    fn only_a_signed_manifest_can_have_an_unknown_member() {
+        let (mut archive, public, _) = fixture(true);
+        let find = |archive: &[u8], bytes: &[u8]| {
+            let mut windows = archive.windows(bytes.len());
+            windows.position(|window| window == bytes).unwrap()
+        };
+        let expected = crate::inspect_unsigned(&archive).unwrap();
+        let old = xila_package_manifest::encode(&expected).unwrap();
+        let short = "https://example.com\",\"added\":\"";
+        let filled = format!("{short}{}", "a".repeat(SCHEMA_URL.len() - short.len()));
+        let new = old.replacen(SCHEMA_URL, &filled, 1);
+        let private = SigningKey::from_bytes(&[7_u8; 32]);
+        let sign = |text: &str| {
+            let message = signing_message(text.as_bytes(), &public).unwrap();
+            private.sign(&message).to_bytes()
+        };
+        let manifest = find(&archive, old.as_bytes());
+        let signature = find(&archive, &sign(&old));
+        archive[manifest..manifest + new.len()].copy_from_slice(new.as_bytes());
+        archive[signature..signature + 64].copy_from_slice(&sign(&new));
+        let (accepted, files) = extract_all(&archive, Some(&public)).unwrap();
+        assert_eq!(accepted.bytes(), new.as_bytes());
+        assert_eq!(files.len(), expected.files.len());
+        // Without a key, nothing authenticates the text. The host reader is for
+        // the publisher, so it refuses the text also with the key.
+        let unsigned = extract_all(&archive, None).unwrap_err();
+        assert_eq!(unsigned, StreamError::Package(Error::InvalidManifest));
+        let host = crate::verify_signed(&archive, &public);
+        assert_eq!(host, Err(Error::InvalidManifest));
     }
 
     #[test]

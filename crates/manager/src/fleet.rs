@@ -796,8 +796,8 @@ mod tests {
             (document, signature)
         };
         assert_eq!(
-            next_key(&signed(document.replacen(":2", ": 2", 1))),
-            Err(Error::Metadata(manifest::Error::NoncanonicalDocument))
+            next_key(&signed(document.replacen('}', ",\"note\":\"new_key\"}", 1))),
+            Ok(key(2, 8))
         );
         let padding = " ".repeat(manifest::MAX_ROTATION_BYTES);
         assert_eq!(

@@ -177,14 +177,8 @@ fn valid_firmware_keys(keys: &[NamedKey]) -> Result<bool, Error> {
 }
 
 impl Root {
+    /// Check the content. Only [`encode_root`] checks `$schema`.
     pub fn validate(&self) -> Result<(), Error> {
-        if self
-            .schema
-            .as_deref()
-            .is_some_and(|url| url != ROOT_SCHEMA_URL)
-        {
-            return Err(Error::InvalidSchema);
-        }
         if self.format_version != TRUST_FORMAT_VERSION {
             return Err(Error::UnsupportedVersion);
         }
@@ -306,14 +300,8 @@ pub(crate) fn valid_digest(value: &str) -> bool {
 }
 
 impl Index {
+    /// Check the content. Only [`encode_index`] checks `$schema`.
     pub fn validate(&self) -> Result<(), Error> {
-        if self
-            .schema
-            .as_deref()
-            .is_some_and(|url| url != INDEX_SCHEMA_URL)
-        {
-            return Err(Error::InvalidSchema);
-        }
         if self.format_version != INDEX_FORMAT_VERSION {
             return Err(Error::UnsupportedVersion);
         }
@@ -362,6 +350,7 @@ pub fn decode_root(bytes: &[u8]) -> Result<Root, Error> {
 }
 
 pub fn encode_root(root: &Root) -> Result<String, Error> {
+    crate::require_schema(root.schema.as_deref(), ROOT_SCHEMA_URL)?;
     root.validate()?;
     Ok(miniserde::json::to_string(root))
 }
@@ -373,6 +362,7 @@ pub fn decode_index(bytes: &[u8]) -> Result<Index, Error> {
 }
 
 pub fn encode_index(index: &Index) -> Result<String, Error> {
+    crate::require_schema(index.schema.as_deref(), INDEX_SCHEMA_URL)?;
     index.validate()?;
     let json = miniserde::json::to_string(index);
     if json.len() > MAX_INDEX_BYTES {
