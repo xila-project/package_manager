@@ -53,6 +53,7 @@ jobs:
           - version
           - trust_chain
           - presentation
+          - fleet_list
     env:
       CARGO_TERM_COLOR: always
       # Pull requests run each target briefly; the weekly schedule runs long.

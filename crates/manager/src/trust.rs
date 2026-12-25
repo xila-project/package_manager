@@ -40,6 +40,9 @@ pub enum Error {
     /// The wanted records of the index are above the limit or do not fit in the
     /// memory.
     OutOfMemory,
+    /// The list is for another fleet, group or generation of the fleet key.
+    #[cfg(feature = "fleet")]
+    OtherFleet,
 }
 
 impl From<manifest::Error> for Error {
@@ -62,6 +65,10 @@ impl fmt::Display for Error {
                 f.write_str("package key is invalid or is not authorized by the installed key")
             }
             Self::OutOfMemory => f.write_str("not enough memory for the registry index"),
+            #[cfg(feature = "fleet")]
+            Self::OtherFleet => {
+                f.write_str("list is for another fleet, group or generation of the fleet key")
+            }
         }
     }
 }
@@ -79,7 +86,7 @@ fn named_key(key: &NamedKey) -> Result<SuitePublicKey> {
     Ok(key.public_key_bytes()?)
 }
 
-fn signer(
+pub(crate) fn signer(
     keys: impl IntoIterator<Item = Result<SuitePublicKey>>,
     domain: &[u8],
     bytes: &[u8],

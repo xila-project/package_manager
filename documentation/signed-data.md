@@ -287,10 +287,12 @@ has the private key: `xila-package` refuses a signature by another key.
   suite byte gives the length of the signature.
 - Signed by: the fleet key of the owner of the devices. This key is outside the
   package trust chain, and `root.json` does not list it.
-- Verified by: the fleet key that root accepted on the device. The list must
-  also name the fleet, the group and the key generation of the device. The
-  version must not be lower than the one of the saved list, and an equal version
-  needs the same document.
+- Verified by: the fleet key that root accepted on the device
+  (`Fleet::verify_list` in `crates/manager/src/fleet.rs`, manager feature
+  `fleet`). The function also requires the fleet, the group and the key
+  generation of the device. The version must not be lower than the one of the
+  saved list, and an equal version needs the same document (`Error::Rollback`
+  otherwise).
 - Each package has the SHA-256 of its archive. The list does not replace the
   registry entry: the device verifies the entry and the package key as for each
   other installation ([decision

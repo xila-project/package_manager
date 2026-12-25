@@ -18,7 +18,7 @@ A fleet is the devices of one owner that trust the same fleet key. A group is th
 - Each package has an identifier, an exact version and the SHA-256 of its archive. There are no version ranges, so each device of a group gets the same bytes.
 - The packages are in the order of installation, in groups by registry. An address occurs one time, and a registry without packages is refused. A device reads one index at a time.
 - The packages and the names to remove are together at most 32 names. A name occurs one time.
-- The device keeps the version of the saved list and the SHA-256 of its document. It refuses a lower version, and another document with the same version. Only one decoded list is in memory at a time.
+- The device keeps the version of the saved list and the SHA-256 of its document. It refuses a lower version, and another document with the same version. `Fleet::floor` reads the saved list and releases it before `Fleet::verify_list` decodes the new one, so only one decoded list is in memory at a time.
 - A saved list that is damaged, or that is of another key, fleet or group, gives no floor. It does not block the device.
 - A list has no expiry date. The device keeps a version floor.
 - One fleet key signs all the lists. The recommended suite is Ed25519, and the format accepts the hybrid suite.
@@ -28,8 +28,8 @@ The fleet key selects packages. It authorizes nothing: the registry entry and th
 
 ## Impact on the design priorities
 
-- RAM: no static data. The decoder reads one document of at most 4,096 bytes and makes one list of at most 32 names. The heap use of the checks of the device is not measured yet.
-- Flash memory: 0 bytes with the feature off, measured for `thumbv7em-none-eabihf`. The size with the feature on is not measured yet.
+- RAM: no static data. One decoded list of at most 32 names is in memory at a time. A list of 28 packages has a file of 4,110 bytes. Its check uses at most 4,220 more bytes of heap, with or without a saved list. This was measured on 25 December 2026 on the 32-bit target `wasm32-wasip1` with the test `fleet_memory`.
+- Flash memory: 0 bytes with the feature off. With it, 6,612 bytes for `floor`, `verify_list` and `first_list`, measured on 25 December 2026 for `thumbv7em-none-eabihf` beside the present trust code, with `opt-level = "z"` and link-time optimization.
 - CPU time: one signature verification for the saved list and one for the new list, and at most two SHA-256 of a document. The comparison of the names is quadratic, for at most 32 names.
 - Security and stability: a list of another fleet, group or key generation, an older list and a changed list are refused. A person with only the fleet key cannot install a package that a trusted registry does not list.
 - Maintainability: one more document that uses the existing functions for the signature, the names and the canonical form.

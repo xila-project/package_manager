@@ -7,7 +7,11 @@ nightly_version = "nightly-2026-10-12"
 [tools]
 # Keep the compiler aligned with Xila core. Native mise integration makes Cargo
 # commands use mr-boxington without a global shell setup or a second wrapper.
-rust = { version = "{{ vars.rust_version }}", profile = "minimal", components = ["clippy", "rustfmt", "llvm-tools-preview"], mr_boxington = true }
+rust = { version = "{{ vars.rust_version }}", profile = "minimal", components = [
+  "clippy",
+  "rustfmt",
+  "llvm-tools-preview",
+], mr_boxington = true }
 mr-boxington = "1.26.0"
 "cargo:cargo-llvm-cov" = "0.9.1"
 
@@ -36,7 +40,7 @@ description = "Run all workspace tests"
 run = [
   "cargo test --workspace --all-features --locked",
   # A build without slh-dsa-sha2-128s, as on a device.
-  "cargo test --locked -p xila-package-manager --features firmware-update",
+  "cargo test --locked -p xila-package-manager --features firmware-update,fleet",
 ]
 
 [tasks."build"]

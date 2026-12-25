@@ -102,6 +102,26 @@ fn golden_trust_chain_verifies_end_to_end() {
         .unwrap();
 }
 
+#[cfg(feature = "fleet")]
+#[test]
+fn golden_fleet_list_verifies_and_pins_the_archive() {
+    const LIST: &[u8] = include_bytes!("../../../tests/fixtures/golden/fleet/1/north.list");
+    const KEY: &[u8] = include_bytes!("../../../tests/fixtures/golden/test-fleet.pub");
+    let (list, key) = xila_package_manager::fleet::first_list(
+        "com.example.greenhouses",
+        "north",
+        &public_key(KEY),
+        LIST,
+    )
+    .unwrap();
+    assert_eq!(key.generation, 1);
+    let entry = xila_package_manifest::decode_registry_entry(ENTRY).unwrap();
+    let package = list.packages().next().unwrap();
+    assert_eq!(package.name, entry.name);
+    assert_eq!(package.version, entry.version);
+    assert_eq!(package.archive_sha256, entry.archive.sha256);
+}
+
 #[test]
 fn one_byte_change_breaks_the_chain() {
     let pin = public_key(ROOT_PIN);
@@ -173,4 +193,9 @@ fn domains_match_the_manifest_constants() {
     assert_eq!(ENTRY_DOMAIN, b"XILA-REGISTRY-ENTRY-V5\0");
     assert_eq!(ROTATION_DOMAIN, b"XILA-PACKAGE-KEY-ROTATION-V2\0");
     assert_eq!(SIGNED_DOMAIN, b"XILA-PACKAGE-MANIFEST-V2\0");
+    #[cfg(feature = "fleet")]
+    assert_eq!(
+        xila_package_manifest::FLEET_LIST_DOMAIN,
+        b"XILA-FLEET-LIST-V1\0"
+    );
 }

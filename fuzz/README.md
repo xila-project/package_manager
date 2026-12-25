@@ -48,3 +48,4 @@ network.
 | `transaction` | `decode_transaction` round-trip, temporary names |
 | `version` | `XilaVersion`, `SemanticVersion`, `VersionRequirement`, identifiers, targets |
 | `trust_chain` | `TrustedRoot` bootstrap/verify chain on untrusted bytes |
+| `fleet_list` | `decode_fleet_list` round-trip, `fleet::first_list`, `Fleet::verify_list` and `Fleet::floor` on untrusted files |

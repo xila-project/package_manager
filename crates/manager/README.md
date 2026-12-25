@@ -25,6 +25,23 @@ update a package, so firmware that has no package store leaves the feature
 off. With the feature off, the crate contains no presentation code. See
 [decision record 0027](../../documentation/decisions/0027-pin-the-package-readme-outside-the-device-path.md).
 
+## Fleet lists
+
+The optional `fleet` Cargo feature adds the module `fleet`. It verifies the
+signed list of the exact packages that a group of devices must run.
+
+1. Read the saved list file and give it to `Fleet::floor`. On an error, write
+   the error to the log and continue without a floor.
+2. Download the list, with `MAX_LIST_FILE_BYTES` as the limit.
+3. Give the file and the floor to `Fleet::verify_list`.
+4. Save the file before the first change of a package.
+
+A device that has no key generation yet uses `first_list`. The list selects
+packages and authorizes nothing: verify the registry entry and the archive as
+for each other installation. With the feature off, the crate contains no code
+for the lists. See
+[decision record 0033](../../documentation/decisions/0033-pin-exact-packages-in-fleet-lists.md).
+
 ## Design decisions
 
 - [0002. Use miniserde for JSON, with one owner for the canonical encodings](../../documentation/decisions/0002-miniserde-json-and-canonical-encodings.md)

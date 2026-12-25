@@ -87,7 +87,8 @@ The `fleet` feature adds `FleetList`: the exact packages that a group of devices
 must run, and the packages to remove
 ([decision record 0033](../../documentation/decisions/0033-pin-exact-packages-in-fleet-lists.md)).
 The fleet key signs the document under `FLEET_LIST_DOMAIN`. `decode_fleet_list`
-does not check this signature. A device that does not follow a list leaves the
+does not check this signature: use the `fleet` feature of
+`xila-package-manager`. A device that does not follow a list leaves the
 feature off. With the feature off the crate contains no code for the lists.
 
 | Field | Limit |

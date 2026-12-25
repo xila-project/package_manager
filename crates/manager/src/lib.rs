@@ -15,6 +15,8 @@
 //! - [`planner`] (feature `planner`, enabled by default): turn install
 //!   requests into an ordered, bounded installation plan over authenticated
 //!   registry entries (`no_std + alloc`).
+//! - `fleet` (feature `fleet`): verify the signed list of the packages that a
+//!   group of devices must run (`no_std + alloc`).
 //!
 //! The other subcrates provide:
 //!
@@ -31,6 +33,8 @@
 
 extern crate alloc;
 
+#[cfg(feature = "fleet")]
+pub mod fleet;
 pub mod index;
 pub mod installation;
 #[cfg(feature = "planner")]
