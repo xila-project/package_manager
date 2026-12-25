@@ -168,6 +168,8 @@ the file `current/root.json`. The devices need these properties of the server:
   [Limits](#limits).
 - It returns the exact bytes of each file. It can redirect to another HTTPS URL,
   at most five times.
+- It sends `Content-Length` with `index.json`. The signature covers the length, and
+  a device that reads the index as a stream needs it first.
 - It needs no password. The installer cannot send credentials, so each person
   who knows the URL can read the registry and the packages.
 

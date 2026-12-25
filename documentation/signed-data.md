@@ -178,8 +178,12 @@ fi
 - Domain: `XILA-REGISTRY-INDEX-V3\0` (`INDEX_DOMAIN`).
 - Stored signature: `index.json.sig`.
 - Signed by: a repository key listed in `root.json` (`repository_keys`).
-- Verified by: those same repository keys (`TrustedRoot::verify_index`).
-  The index version must not decrease. `verify_index` checks the expiry only
+- Verified by: those same repository keys. `TrustedRoot::read_index` takes the
+  file in chunks and keeps only the wanted records. It needs the length of the
+  file before the first byte ([decision
+  0037](decisions/0037-read-the-index-as-a-stream.md)). `TrustedRoot::verify_index`
+  uses the same reader for a file in memory.
+  The index version must not decrease. Both functions check the expiry only
   when the caller gives the time. The installer gives the time of the system
   clock, and refuses the index when the clock is not set. The host signs the
   index in `registry sign` (`crates/builder/src/registry.rs`).
