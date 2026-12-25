@@ -571,6 +571,17 @@ pub enum RegistryOperation<'a> {
         /// Directory of the new file `<name>.json` (created if absent).
         directory: &'a str,
     },
+    /// Download the signed files that a device needs to install an archive
+    /// without a network, and verify them as the device does. Needs `curl`.
+    Download {
+        /// Repository file of the device, `<name>.json`: the address and the
+        /// root key of the registry.
+        repository: &'a str,
+        /// Signed .xpk archive that the device will install.
+        archive: &'a str,
+        /// New directory, for `package install ARCHIVE --registry-files`.
+        output: &'a str,
+    },
     /// Verify a signed registry from the pinned root key, as a device would.
     VerifySigned {
         /// Signed registry directory (output of `registry sign`).
@@ -1135,6 +1146,11 @@ pub fn execute(command_line: CommandLine<'_>) -> Result<()> {
                 Path::new(root_public_key),
                 Path::new(directory),
             ),
+            RegistryOperation::Download {
+                repository,
+                archive,
+                output,
+            } => registry::download(Path::new(repository), Path::new(archive), Path::new(output)),
             RegistryOperation::VerifySigned {
                 site,
                 root_public_key,

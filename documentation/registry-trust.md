@@ -225,6 +225,10 @@ in `roots/`, so do not add that file to the checkout.
    before writing the installation journal. The journal commits the new
    bundle and origin together or restores the previous origin on rollback.
 
+A device without a network can read the same files from a local directory with
+the layout of the registry. `xila-package registry download` makes this directory
+for one archive.
+
 With no index, the entry signature authenticates its origin. Index version and
 expiry checks require the index. Archive signatures authenticate content.
 

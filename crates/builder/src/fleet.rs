@@ -513,7 +513,7 @@ fn open_registry(directory: &Path, url: &str, now: u64) -> Result<RegistryCopy> 
             &format!("no repository file has the address {url:?}"),
         )
     })?;
-    RegistryCopy::open(&path.with_extension(""), &repository, now)
+    RegistryCopy::open(path.with_extension(""), &repository, now)
 }
 
 /// Verify each list of `site` with the newest fleet key. `public_key` must be
