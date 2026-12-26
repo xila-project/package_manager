@@ -86,21 +86,39 @@ cargo install cargo-fuzz --version 0.13.2 --locked
 '''
 
 [tasks."fuzz:run"]
-description = "Run fuzz targets for FUZZ_SECONDS seconds each (default 120) with FUZZ_JOBS parallel workers (default 4); FUZZ_TARGET runs a single target"
+description = "Run fuzz targets for FUZZ_SECONDS seconds each (default 120) with FUZZ_JOBS parallel workers (default 4); FUZZ_TARGET runs a single target, FUZZ_GROUP of FUZZ_GROUPS runs one share of the targets"
 run = '''
 set -eu
 cd fuzz
 seconds=${FUZZ_SECONDS:-120}
 jobs=${FUZZ_JOBS:-4}
 corpus=${FUZZ_CORPUS:-corpus}
+# Group FUZZ_GROUP of FUZZ_GROUPS takes every FUZZ_GROUPS-th file of
+# fuzz_targets/, so the groups cover a new target without a list to edit.
+group=${FUZZ_GROUP:-0}
+groups=${FUZZ_GROUPS:-1}
+if [ "$group" -ge "$groups" ]; then
+  echo "error: FUZZ_GROUP=$group needs FUZZ_GROUPS above it, not $groups" >&2
+  exit 1
+fi
+index=0
+targets=""
+for target_file in fuzz_targets/*.rs; do
+  target=$(basename "$target_file" .rs)
+  share=$((index % groups))
+  index=$((index + 1))
+  if [ "$share" -eq "$group" ] && [ "${FUZZ_TARGET:-$target}" = "$target" ]; then
+    targets="$targets $target"
+  fi
+done
+if [ -z "$targets" ]; then
+  echo "error: no fuzz target is selected" >&2
+  exit 1
+fi
 # Create a corpus directory per target and seed each from the repository
 # fixtures; make_seeds then adds the generated packages and the signed
 # trust-chain document.
-for target_file in fuzz_targets/*.rs; do
-  target=$(basename "$target_file" .rs)
-  if [ -n "${FUZZ_TARGET:-}" ] && [ "$FUZZ_TARGET" != "$target" ]; then
-    continue
-  fi
+for target in $targets; do
   mkdir -p "$corpus/$target"
   cp ../tests/fixtures/*.json "$corpus/$target/"
   cp ../crates/builder/tests/fixtures/*.json "$corpus/$target/"
@@ -111,14 +129,16 @@ cargo run --release --example make_seeds -- "$corpus"
 # stable and rejects the -Z sanitizer flags.
 nightly_bin="$(dirname "$(rustup which --toolchain {{ vars.nightly_version }} cargo)")"
 export PATH="$nightly_bin:$PATH"
-for target_file in fuzz_targets/*.rs; do
-  target=$(basename "$target_file" .rs)
-  if [ -n "${FUZZ_TARGET:-}" ] && [ "$FUZZ_TARGET" != "$target" ]; then
-    continue
-  fi
+# A fault in one target does not hide the faults of the targets after it.
+failed=""
+for target in $targets; do
   echo "== fuzzing $target for ${seconds}s"
-  cargo fuzz run "$target" "$corpus/$target" -- -max_total_time="$seconds" -jobs="$jobs" -workers="$jobs" -timeout=25 -rss_limit_mb=2560 -max_len=1048576 -print_final_stats=1
+  cargo fuzz run "$target" "$corpus/$target" -- -max_total_time="$seconds" -jobs="$jobs" -workers="$jobs" -timeout=25 -rss_limit_mb=2560 -max_len=1048576 -print_final_stats=1 || failed="$failed $target"
 done
+if [ -n "$failed" ]; then
+  echo "error: these targets failed:$failed" >&2
+  exit 1
+fi
 '''
 
 [tasks."verification:stack"]
