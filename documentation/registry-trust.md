@@ -164,6 +164,8 @@ change. The index then has the member `withdrawn` in the record of the version.
 - A device refuses to install the version, and an upgrade skips it.
 - An installed version stays and runs. `trust::withdrawal` gives the reason for a
   warning.
+- The owner of a fleet finds the withdrawn versions of the lists with
+  [`fleet verify --registries`](run-a-fleet.md#look-for-withdrawn-versions).
 - The entry and the archive stay published and immutable.
 - A device that did not see the new index can accept an old one until it expires.
 

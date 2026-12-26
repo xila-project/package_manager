@@ -13,6 +13,7 @@ use crate::{
 use getargs_derive::{GetArgs, Subcommand};
 use miniserde::{Deserialize, Serialize, json};
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -69,6 +70,11 @@ pub enum Operation<'a> {
         site: &'a str,
         /// Tagged public key that the devices accepted.
         public_key: &'a str,
+        /// Also look for versions that a registry withdrew, and end with an error
+        /// if there is one. Directory with the repository file `<name>.json` of
+        /// each registry and a new copy of its signed site in `<name>/`.
+        #[arg(long)]
+        registries: Option<&'a str>,
     },
     /// Create the record of a change of the fleet key and sign it with the
     /// previous key. Publish it as `<site>/rotations/<generation>.json`.
@@ -135,8 +141,13 @@ pub fn execute(command: FleetCommand<'_>) -> Result<()> {
                 |lines| lines.iter().for_each(|line| println!("{line}")),
             )
         }
-        Operation::Verify { site, public_key } => {
-            for list in verify(Path::new(site), Path::new(public_key))? {
+        Operation::Verify {
+            site,
+            public_key,
+            registries,
+        } => {
+            let lists = verify(Path::new(site), Path::new(public_key))?;
+            for list in &lists {
                 println!(
                     "{} {}: version {}, {} packages, {} names to remove, key generation {}",
                     list.fleet,
@@ -147,7 +158,17 @@ pub fn execute(command: FleetCommand<'_>) -> Result<()> {
                     list.key_generation
                 );
             }
-            Ok(())
+            let Some(registries) = registries else {
+                return Ok(());
+            };
+            let lines = withdrawn(&lists, Path::new(registries), registry::now()?)?;
+            lines.iter().for_each(|line| println!("{line}"));
+            if lines.is_empty() {
+                println!("The registries withdrew no version of these lists");
+                return Ok(());
+            }
+            let count = lines.len();
+            Err(invalid(&format!("withdrawn versions in the lists: {count}")).into())
         }
         Operation::Rotate {
             fleet,
@@ -520,6 +541,33 @@ fn open_registry(directory: &Path, url: &str, now: u64) -> Result<RegistryCopy> 
 /// the first key or a key that a rotation record authorizes.
 fn verify(site: &Path, public_key: &Path) -> Result<Vec<FleetList>> {
     Ok(verify_site(site, public_key)?.0)
+}
+
+/// Describe each version of `lists` that its registry withdrew, with the lists
+/// that name it and the reason.
+fn withdrawn(lists: &[FleetList], registries: &Path, now: u64) -> Result<Vec<String>> {
+    // The groups with each version, for each registry.
+    let mut addresses: BTreeMap<_, BTreeMap<_, Vec<&str>>> = BTreeMap::new();
+    for list in lists {
+        for (url, package) in selected(list) {
+            let versions = addresses.entry(url).or_default();
+            let version = (package.name.as_str(), package.version.as_str());
+            versions.entry(version).or_default().push(&list.group);
+        }
+    }
+    let mut lines = Vec::new();
+    for (url, versions) in addresses {
+        let copy = open_registry(registries, url, now)?;
+        for ((name, version), groups) in versions {
+            if let Some(reason) = copy.withdrawal(name, version)? {
+                let groups = groups.join(", ");
+                lines.push(format!(
+                    "{name} {version} from {url} is withdrawn: {reason} (lists: {groups})"
+                ));
+            }
+        }
+    }
+    Ok(lines)
 }
 
 /// [`verify`], with the newest fleet key.
@@ -1200,6 +1248,66 @@ mod tests {
         fs::write(owner.list(), north).unwrap();
         fs::write(owner.path("site/1/index.html"), "").unwrap();
         assert!(message(owner.verify("fleet")).contains("<group>.list"));
+    }
+
+    #[test]
+    fn verify_reports_the_withdrawn_versions() {
+        const OTHER: &str = "https://other.example.com";
+        let owner = Owner::new();
+        owner.add_registry("other", OTHER);
+        let north = source("north", "1.0.0", "");
+        let second = format!(
+            r#"{{ "url": "{OTHER}", "packages": [{{ "name": "com.example.clock", "version": "1.1.0" }}] }}"#
+        );
+        owner.sign(&north).unwrap();
+        owner.sign(&source("south", "1.1.0", "")).unwrap();
+        let west = source("west", "1.0.0", "").replace("] }\n", &format!("] }}, {second}\n"));
+        owner.sign(&west).unwrap();
+
+        let text = |name: &str| owner.path(name).to_str().unwrap().to_owned();
+        let (site, key, registries) = (text("site"), text("fleet.pub"), text("registries"));
+        let verify = |options: &[&str]| {
+            let arguments = ["fleet", "verify", &site, &key];
+            crate::run(arguments.into_iter().chain(options.iter().copied()))
+        };
+        let with_registries = ["--registries", registries.as_str()];
+        verify(&with_registries).unwrap();
+
+        let withdraw = |registry: &str, name: &str, version: &str, reason: &str| {
+            let source = owner.path(&format!("source-{registry}"));
+            registry::withdraw(&source, name, version, Some(reason), false).unwrap();
+            owner.publish(registry, None, 30);
+        };
+        withdraw("main", "com.example.gateway", "1.0.0", "unsafe parser");
+        // No list names this version.
+        withdraw("main", "com.example.gateway", "1.10.0", "wrong target");
+        withdraw("other", "com.example.clock", "1.1.0", "wrong time");
+        let lists = owner.verify("fleet").unwrap();
+        let find = |now: u64| withdrawn(&lists, &owner.path("registries"), now);
+        let now = registry::now().unwrap();
+        assert_eq!(
+            find(now).unwrap(),
+            [
+                format!(
+                    "com.example.clock 1.1.0 from {OTHER} is withdrawn: wrong time (lists: west)"
+                ),
+                format!(
+                    "com.example.gateway 1.0.0 from {URL} is withdrawn: unsafe parser (lists: north, west)"
+                ),
+            ]
+        );
+        assert!(message(verify(&with_registries)).contains("withdrawn versions in the lists: 2"));
+        // Without the option, the command reads no registry.
+        verify(&[]).unwrap();
+
+        // An old copy cannot show a new withdrawal.
+        assert!(message(find(now + 31 * 86_400)).contains("expired"));
+        let entry = "source-main/packages/com/example/gateway/1.1.0.json";
+        fs::remove_file(owner.path(entry)).unwrap();
+        owner.publish("main", None, 30);
+        assert!(message(find(now)).contains("does not list"));
+        fs::remove_file(owner.path("registries/main.json")).unwrap();
+        assert!(message(verify(&with_registries)).contains("no repository file has the address"));
     }
 
     /// Write the record of the change from the key `previous` to the key `next`.

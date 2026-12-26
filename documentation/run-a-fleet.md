@@ -88,6 +88,29 @@ it. A list with a lower version than the last one is refused by the devices.
 A package that you delete from the source stays on the devices. To remove it, put
 its name in `remove`.
 
+## Look for withdrawn versions
+
+A registry can [withdraw a version](registry-trust.md#withdraw-a-version) after you
+signed a list with it, for example because of a security problem. A device that already
+has this version keeps it, and does not report it when it reads the list. Look for these
+versions on a computer, for example one time each day in a scheduled job:
+
+1. Get a new copy of the signed site of each registry in `registries/`. The command
+   uses no network, and an old copy does not show a new withdrawal.
+2. Compare the lists with the registries:
+
+   ```sh
+   xila-package fleet verify ./site ./fleet.pub --registries ./registries
+   ```
+
+The command shows the package, the version, the reason and the lists that name it. It
+ends with an error if it finds a withdrawn version, and also if it cannot verify a list
+or a registry, for example after the index expired. The job needs only the public key of
+the fleet.
+
+Then select another version in the source of each list, and sign it. A lower version
+needs `--allow-older`.
+
 ## Prepare a storage image
 
 ```sh
