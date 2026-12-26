@@ -15,6 +15,7 @@ MSRV of 1.100 and their default build on stable is unchanged.
 mise run fuzz:setup   # nightly toolchain with rust-src, plus cargo-fuzz
 mise run fuzz:run     # every target for 120 seconds each
 FUZZ_SECONDS=600 mise run fuzz:run   # longer local run
+FUZZ_TARGET=archive mise run fuzz:run   # one target
 ```
 
 Corpora, build artifacts and crash files stay in `fuzz/corpus`, `fuzz/target`
@@ -27,6 +28,18 @@ The JSON targets are seeded from `tests/fixtures` and
 `cargo run --release --example make_seeds -- <corpus-root>`, which writes a
 signed and an unsigned package plus damaged variants. No target uses the
 network.
+
+## Runs in the continuous integration
+
+| Run | Jobs | Time for each target |
+| --- | --- | --- |
+| Pull request that changes a crate that a harness uses, a seed or a harness | one job | 5 seconds |
+| Every Monday at 06:00 UTC, or started by hand | six jobs, three targets each | 1800 seconds |
+
+libFuzzer runs each seed before the time limit applies. The pull request run
+thus finds a harness that does not build, a seed that fails and a shallow
+fault. A deeper fault appears in the weekly run, not in the pull request that
+adds it. Each run tests all its targets, also after one of them fails.
 
 ## Targets
 
@@ -48,4 +61,5 @@ network.
 | `transaction` | `decode_transaction` round-trip, temporary names |
 | `version` | `XilaVersion`, `SemanticVersion`, `VersionRequirement`, identifiers, targets |
 | `trust_chain` | `TrustedRoot` bootstrap/verify chain on untrusted bytes |
+| `presentation` | `decode_presentation` / `encode_presentation` round-trip |
 | `fleet_list` | `decode_fleet_list` round-trip, `Fleet::verify_list`, `Fleet::floor` and `Fleet::next_key` on untrusted files |
