@@ -9,18 +9,17 @@ use alloc::{string::String, vec::Vec};
 
 use xila_package_manifest::{
     self as manifest, FLEET_KEY_ROTATION_DOMAIN, FLEET_LIST_DOMAIN, FLEET_LIST_FORMAT_VERSION,
-    FleetList, FleetPackage, FleetRegistry, MAX_FLEET_LIST_BYTES, MAX_KEY_GENERATION, PackageKey,
-    Suite, decode_sha256, fleet::MAX_FLEET_LIST_NAMES, metadata::MAX_URL_LENGTH,
-    registry::valid_key_identifier, repository::valid_registry_url, valid_identifier,
-    valid_version,
+    FleetList, FleetPackage, FleetRegistry, MAX_FLEET_LIST_BYTES, PackageKey, Suite, decode_sha256,
+    fleet::MAX_FLEET_LIST_NAMES, metadata::MAX_URL_LENGTH, registry::valid_key_identifier,
+    repository::valid_registry_url, valid_identifier, valid_version,
 };
 use xila_package_verification::MAX_SIGNATURE_BYTES;
 
 use crate::{
     index,
     trust::{
-        Error, Result, SignedRotation, sha256, verification_error, verify_rotation_in,
-        verify_signer,
+        Error, Result, SignedRotation, rotation_generations, sha256, verification_error,
+        verify_rotation_in, verify_signer,
     },
 };
 
@@ -98,14 +97,21 @@ impl Fleet<'_> {
     /// Verify the record of the change to the next generation of the fleet key.
     /// The present key must sign it, for this fleet.
     ///
+    /// `saved` is the generation of the key that the device saved before this
+    /// synchronization. A record that is more than
+    /// [`manifest::MAX_ROTATION_RECORDS`] generations after it is refused, so a
+    /// server cannot continue the records without an end.
+    ///
     /// Call this function only when [`Fleet::verify_list`] returns
     /// [`Error::InvalidSignature`]. Then verify the same list file with the
-    /// returned key, and continue with the next record on the same error. Save
-    /// the key only when the list is accepted: a record alone has no effect, so
-    /// an incorrect record cannot block a device. Save the key first, then the
-    /// list. After a power cut between the two, [`Fleet::floor`] refuses the
-    /// saved list of the previous key.
-    pub fn next_key(&self, record: SignedRotation<'_>) -> Result<PackageKey> {
+    /// returned key, and continue with the next record on the same error. Save the
+    /// key only when the list is accepted: a record alone has no effect, so an
+    /// incorrect record cannot block a device. Save the key first, then the list.
+    /// After a power cut between the two, [`Fleet::floor`] refuses the saved list
+    /// of the previous key.
+    pub fn next_key(&self, saved: u32, record: SignedRotation<'_>) -> Result<PackageKey> {
+        // Only the limit is necessary here.
+        let _ = rotation_generations(saved, self.key.generation.saturating_add(1))?;
         verify_rotation_in(FLEET_KEY_ROTATION_DOMAIN, self.name, self.key, record)
     }
 
@@ -263,11 +269,10 @@ fn parse_document<'a>(
         return Err(INVALID);
     }
     cursor.exact(b",\"key_generation\":")?;
-    let generation = cursor.number(b',')?;
-    if !(1..=u64::from(MAX_KEY_GENERATION)).contains(&generation) {
+    let generation = u32::try_from(cursor.number(b',')?).map_err(|_| INVALID)?;
+    if generation == 0 {
         return Err(INVALID);
     }
-    let generation = generation as u32;
     cursor.exact(b"\"version\":")?;
     let version = cursor.number(b',')?;
     if version == 0 {
@@ -732,7 +737,7 @@ mod tests {
             group: "north",
             key: &key,
         }
-        .next_key(signed(record))
+        .next_key(1, signed(record))
     }
 
     const CHANGE: &[u8] = FLEET_KEY_ROTATION_DOMAIN;
@@ -837,9 +842,9 @@ mod tests {
             record(FLEET, 2, (7, 8), 7, CHANGE),
             record(FLEET, 3, (8, 9), 8, CHANGE),
         ];
-        let second = fleet(&first).next_key(signed(&records[0])).unwrap();
+        let second = fleet(&first).next_key(1, signed(&records[0])).unwrap();
         assert_eq!(verify(&second).err(), Some(Error::InvalidSignature));
-        let third = fleet(&second).next_key(signed(&records[1])).unwrap();
+        let third = fleet(&second).next_key(1, signed(&records[1])).unwrap();
         // The records in the wrong order, and a record a second time.
         for (key, record) in [
             (&first, &records[1]),
@@ -848,7 +853,7 @@ mod tests {
             (&third, &records[1]),
         ] {
             assert_eq!(
-                fleet(key).next_key(signed(record)),
+                fleet(key).next_key(1, signed(record)),
                 Err(Error::InvalidSignature)
             );
         }
@@ -865,6 +870,30 @@ mod tests {
             fleet(&third).verify_list(&saved, None).err(),
             Some(Error::InvalidSignature)
         );
+    }
+
+    #[test]
+    fn a_device_follows_at_most_32_changes_in_one_synchronization() {
+        let mut current = key(100, 7);
+        for index in 0..33_u8 {
+            let (generation, seed) = (101 + u32::from(index), 7 + index);
+            let next = record(FLEET, generation, (seed, seed + 1), seed, CHANGE);
+            let fleet = Fleet {
+                name: FLEET,
+                group: "north",
+                key: &current,
+            };
+            // The synchronization after a saved key starts a new count.
+            let expected = key(generation, seed + 1);
+            assert_eq!(fleet.next_key(101, signed(&next)), Ok(expected.clone()));
+            let result = fleet.next_key(100, signed(&next));
+            if index == 32 {
+                assert_eq!(result, Err(Error::Unauthorized));
+            } else {
+                assert_eq!(result, Ok(expected.clone()));
+            }
+            current = expected;
+        }
     }
 
     fn parse_for_test(bytes: &[u8]) -> Result<FleetList> {
@@ -922,7 +951,6 @@ mod tests {
             (":12,", ":-1,"),
             (":12,", ":18446744073709551616,"),
             ("\"key_generation\":1,", "\"key_generation\":0,"),
-            ("\"key_generation\":1,", "\"key_generation\":34,"),
             ("\"key_generation\":1,", "\"key_generation\":4294967296,"),
             ("a\\\"b\\\\c", "a\\/b"),
             ("a\\\"b\\\\c", "a\\u0061b"),

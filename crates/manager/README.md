@@ -38,7 +38,8 @@ signed list of the exact packages that a group of devices must run.
 
 If step 3 returns `Error::InvalidSignature`, the fleet key can have changed.
 Read the record of the next generation at `fleet_rotation_path` and give it to
-`Fleet::next_key`. Then verify the same list with the returned key. On the same
+`Fleet::next_key`, with the generation of the saved key. The function refuses a
+record that is more than 32 generations after the saved key. Then verify the same list with the returned key. On the same
 error, continue with the next record. Save the new key only when the list is
 accepted, before you save the list. See
 [decision record 0034](../../documentation/decisions/0034-change-the-fleet-key-with-a-signed-record.md).

@@ -31,7 +31,7 @@ class RegistryEntrySchemaTests(unittest.TestCase):
             (("archive", "size"), 0),
             (("package_key", "public_key"), "AAAA"),
             (("package_key", "generation"), 0),
-            (("package_key", "generation"), 34),
+            (("package_key", "generation"), 4294967296),
             (("metadata", "author"), " "),
             (("metadata", "license"), "MIT; rm"),
             (("metadata", "source"), "git@github.com:x/y"),

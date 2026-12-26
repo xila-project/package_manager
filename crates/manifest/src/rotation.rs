@@ -11,8 +11,9 @@ pub const ROTATION_SCHEMA_URL: &str = "https://raw.githubusercontent.com/xila-pr
 pub const ROTATION_FORMAT_VERSION: u32 = 2;
 pub const ROTATION_DOMAIN: &[u8] = b"XILA-PACKAGE-KEY-ROTATION-V2\0";
 pub const MAX_ROTATION_BYTES: usize = 1024;
-/// Generation 1 is the first key. Each identifier allows 32 rotations.
-pub const MAX_KEY_GENERATION: u32 = 33;
+/// Maximum number of rotation records that a device reads in one synchronization.
+/// A key has no maximum generation: generation 1 is the first key.
+pub const MAX_ROTATION_RECORDS: usize = 32;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackageKey {
@@ -23,9 +24,7 @@ pub struct PackageKey {
 
 impl PackageKey {
     pub fn new(generation: u32, public_key: &crate::SuitePublicKey) -> Result<Self, Error> {
-        if !(1..=MAX_KEY_GENERATION).contains(&generation)
-            || !crate::SuitePolicy::Ed25519OrHybrid.allows(public_key.suite())
-        {
+        if generation == 0 || !crate::SuitePolicy::Ed25519OrHybrid.allows(public_key.suite()) {
             return Err(Error::InvalidPackageKey);
         }
         Ok(Self {
@@ -35,7 +34,7 @@ impl PackageKey {
     }
 
     pub fn validate(&self) -> Result<(), Error> {
-        if !(1..=MAX_KEY_GENERATION).contains(&self.generation) {
+        if self.generation == 0 {
             return Err(Error::InvalidPackageKey);
         }
         let key = self.public_key_bytes()?;
@@ -70,7 +69,7 @@ impl Rotation {
             return Err(Error::UnsupportedVersion);
         }
         if !valid_identifier(&self.name)
-            || !(2..=MAX_KEY_GENERATION).contains(&self.generation)
+            || self.generation < 2
             || self.previous_key_bytes()?
                 == decode_public_key(&self.new_key).ok_or(Error::InvalidRotation)?
         {
@@ -125,11 +124,11 @@ mod tests {
     fn package_keys_validate_their_generation_and_encoding() {
         let mut pin = PackageKey::new(1, &crate::SuitePublicKey::from_ed25519(&[7; 32])).unwrap();
         assert_eq!(pin.validate(), Ok(()));
-        for generation in [0, MAX_KEY_GENERATION + 1] {
-            pin.generation = generation;
-            assert_eq!(pin.validate(), Err(Error::InvalidPackageKey));
-        }
-        pin.generation = MAX_KEY_GENERATION;
+        pin.generation = u32::MAX;
+        assert_eq!(pin.validate(), Ok(()));
+        pin.generation = 0;
+        assert_eq!(pin.validate(), Err(Error::InvalidPackageKey));
+        pin.generation = 1;
         pin.public_key = "too short".into();
         assert_eq!(pin.validate(), Err(Error::InvalidPackageKey));
     }

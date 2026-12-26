@@ -88,9 +88,9 @@
     "relativePath": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 200,
-      "pattern": "^(?!\\.xila/)(?!.*(?:^|/)\\.\\.?(?:/|$))[^/\\\\\\u0000-\\u001f\\u007f]+(?:/[^/\\\\\\u0000-\\u001f\\u007f]+)*$",
-      "description": "Nonempty bundle-relative path. No . or .. components, symlinks or special entries; the runtime additionally enforces UTF-8 byte-size limits."
+      "maxLength": 99,
+      "pattern": "^(?!\\.xila/)(?!.*(?:^|/)\\.\\.?(?:/|$))[ -.0-\\[\\]-~]+(?:/[ -.0-\\[\\]-~]+)*$",
+      "description": "Nonempty bundle-relative path in printable ASCII. No . or .. components, symlinks or special entries."
     },
     "file": {
       "type": "object",

@@ -667,7 +667,7 @@ pub(crate) fn verify_rotation_in(
     verify_signer(&current_key, domain, signed.bytes, signed.signature)?;
     let rotation = decode_rotation(signed.bytes)?;
     if rotation.name != name
-        || rotation.generation != current.generation + 1
+        || Some(rotation.generation) != current.generation.checked_add(1)
         || rotation.previous_key_bytes()? != current.public_key_bytes()?
     {
         return Err(Error::Unauthorized);
@@ -683,10 +683,23 @@ pub(crate) fn verify_rotation_in(
     Ok(next)
 }
 
+/// The generations of the records that a device reads in one synchronization to
+/// go from the key generation `installed` to `offered`, in order. It is an error
+/// if there are more than [`manifest::MAX_ROTATION_RECORDS`]. Without a newer
+/// key, there is no record to read.
+pub fn rotation_generations(
+    installed: u32,
+    offered: u32,
+) -> Result<impl ExactSizeIterator<Item = u32>> {
+    if offered.saturating_sub(installed) as usize > manifest::MAX_ROTATION_RECORDS {
+        return Err(Error::Unauthorized);
+    }
+    Ok((installed..offered).map(|generation| generation + 1))
+}
+
 /// Require the offered key to equal the installed key or the end of a
-/// complete forward chain. Pass only the records after the installed generation
-/// up to the offered generation, in order. Both keys must have been obtained
-/// from verified package origins or entries.
+/// complete forward chain. Pass the records of [`rotation_generations`]. Both
+/// keys must have been obtained from verified package origins or entries.
 pub fn verify_key_continuity(
     name: &str,
     installed: &PackageKey,
@@ -705,12 +718,8 @@ fn check_continuity(
 ) -> Result<()> {
     check_role(&parse_package_key(installed)?)?;
     offered.validate()?;
-    if offered
-        .generation
-        .checked_sub(installed.generation)
-        .map(|count| count as usize)
-        != Some(rotations.len())
-    {
+    let records = rotation_generations(installed.generation, offered.generation)?;
+    if offered.generation < installed.generation || records.len() != rotations.len() {
         return Err(Error::Unauthorized);
     }
     let mut current = installed.clone();
@@ -1850,6 +1859,40 @@ mod tests {
                     signature: &signature,
                 }
             ),
+            Err(Error::Unauthorized)
+        );
+    }
+
+    #[test]
+    fn a_chain_has_at_most_32_records_and_a_key_has_no_last_generation() {
+        // Generation 100 has the key of seed 10, and each next one the next seed.
+        let chain: Vec<_> = (0..33_u8)
+            .map(|index| rotation(PACKAGE_NAME, 101 + u32::from(index), 10 + index, 11 + index))
+            .collect();
+        let records: Vec<_> = chain.iter().map(signed).collect();
+        let check = |count: usize| {
+            let offered = pin(100 + count as u32, 10 + count as u8);
+            verify_key_continuity(PACKAGE_NAME, &pin(100, 10), &offered, &records[..count])
+        };
+        assert_eq!(check(32), Ok(()));
+        assert_eq!(check(33), Err(Error::Unauthorized));
+
+        let generations = |installed, offered| {
+            rotation_generations(installed, offered).map(|records| records.collect::<Vec<_>>())
+        };
+        assert_eq!(generations(100, 102), Ok(vec![101, 102]));
+        assert_eq!(generations(u32::MAX - 1, u32::MAX), Ok(vec![u32::MAX]));
+        assert_eq!(generations(u32::MAX, u32::MAX), Ok(vec![]));
+        assert_eq!(generations(5, 3), Ok(vec![]));
+        assert_eq!(generations(1, 33).unwrap().len(), 32);
+        for (installed, offered) in [(1, 34), (0, u32::MAX)] {
+            assert_eq!(generations(installed, offered), Err(Error::Unauthorized));
+        }
+
+        // The generation after the last number is not the first one again.
+        let record = rotation(PACKAGE_NAME, 2, 3, 4);
+        assert_eq!(
+            verify_rotation(PACKAGE_NAME, &pin(u32::MAX, 3), signed(&record)),
             Err(Error::Unauthorized)
         );
     }

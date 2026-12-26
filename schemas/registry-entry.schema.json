@@ -86,7 +86,7 @@
         "generation": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 33
+          "maximum": 4294967295
         },
         "public_key": {
           "type": "string",

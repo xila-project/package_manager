@@ -41,7 +41,7 @@ fuzz_target!(|data: &[u8]| {
     };
     compare_parser(&signing, &public_key, &fleet, data);
     if let Some((signature, bytes)) = data.split_at_checked(65) {
-        let _ = fleet.next_key(SignedRotation { bytes, signature });
+        let _ = fleet.next_key(1, SignedRotation { bytes, signature });
     }
     if let Ok(list) = fleet.verify_list(data, None) {
         // A list is always at its own floor.

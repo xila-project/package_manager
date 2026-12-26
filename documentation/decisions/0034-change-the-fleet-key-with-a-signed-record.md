@@ -41,7 +41,7 @@ The device has no second recovery key. After a theft of the fleet key and of the
 - The owner publishes the record and the lists of the new key in the same step, and keeps all the published records.
 - The first accepted list of a new key fixes the key of the device. A record alone has no effect.
 - A device without the Cargo feature `slh-dsa-sha2-128s` refuses a change to a hybrid key and continues to trust the previous key, also a stolen one. It needs a firmware update. The owner cannot change the fleet back to an Ed25519 key. An owner must stay on Ed25519 unless each device has the hybrid suite.
-- A fleet key can change 32 times.
+- A device follows at most 32 changes of the fleet key in one synchronization ([0043](0043-limit-a-synchronization-and-not-the-life-of-a-key.md)).
 
 ## References
 

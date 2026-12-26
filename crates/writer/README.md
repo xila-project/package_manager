@@ -37,8 +37,8 @@ assert!(!archive.is_empty());
 ```
 
 The writer deliberately emits no compression, links, directories,
-GNU long-name extensions or PAX records. Filenames must be ASCII and fit
-within the 99-byte USTAR profile supported by the paired reader.
+GNU long-name extensions or PAX records. The manifest accepts
+only paths of at most 99 printable ASCII bytes, which fit the USTAR name field.
 
 A `None` signature produces an **unsigned, development-only archive**.
 The writer does not handle private keys, publisher authorization or

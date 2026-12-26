@@ -77,8 +77,10 @@ The [entry schema](../schemas/registry-entry.schema.json) defines
 `package_key` as a generation and a tagged canonical Base64 key. The entry also pins the archive URL, SHA-256 and
 size. The [rotation schema](../schemas/registry-rotation.schema.json) defines
 the identifier, next generation, previous key and new key. The first key is
-generation 1. Generations increase by one, up to 33. Each rotation document can
-contain up to 1024 bytes.
+generation 1. Generations increase by one, without a maximum. Each rotation
+document can contain up to 1024 bytes. A device reads at most 32 records in one
+synchronization. A device that is more than 32 generations behind the entry of a
+package refuses the upgrade: remove the package and install it again.
 
 ## Firmware signing
 
@@ -219,8 +221,8 @@ in `roots/`, so do not add that file to the checkout.
    entry's package key, check the manifest against the entry, and verify each
    file hash. Seal the verified staging directory.
 5. Record the verified key in the new origin. For an upgrade, fetch the rotation
-   records and signatures from the generation after the installed origin
-   through the offered generation. Pass these records in order to
+   records and signatures of the generations that `trust::rotation_generations`
+   gives for the installed origin and the entry. Pass these records in order to
    `TrustedRoot::verify_key_continuity` to check the authenticated suite policy
    and role separation. Pass the records to `installation::activate` as well.
    It checks continuity against the stored origin

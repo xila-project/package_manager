@@ -3,7 +3,7 @@
 use std::io::{self, Write};
 use tar::{Builder, EntryType, Header};
 use xila_package_bundle::verify_bytes;
-use xila_package_manifest::{MANIFEST_PATH, Manifest, SIGNATURE_PATH};
+use xila_package_manifest::{MANIFEST_PATH, MAX_PATH_BYTES, Manifest, SIGNATURE_PATH};
 
 /// Path and bytes for a single file matching a manifest entry.
 pub struct SourceFile<'a> {
@@ -18,7 +18,7 @@ fn bad_input(message: &str) -> io::Error {
 fn append<W: Write>(archive: &mut Builder<W>, path: &str, bytes: &[u8]) -> io::Result<()> {
     // The shared profile intentionally stays below USTAR's 100-byte name field;
     // append_data may silently create GNU long-name extensions, so use append.
-    if !path.is_ascii() || path.len() > 99 || path.is_empty() {
+    if !path.is_ascii() || path.len() > MAX_PATH_BYTES || path.is_empty() {
         return Err(bad_input("unsupported USTAR file name"));
     }
     let mut header = Header::new_ustar();
@@ -53,9 +53,6 @@ pub fn write_package<W: Write>(
     for (source, declared) in payloads.iter().zip(manifest.files.iter()) {
         if source.path != declared.path || source.bytes.len() as u64 != declared.size {
             return Err(bad_input("file inventory or size mismatch"));
-        }
-        if !source.path.is_ascii() || source.path.len() > 99 {
-            return Err(bad_input("file path does not fit USTAR"));
         }
         verify_bytes(declared, source.bytes)
             .map_err(|_| bad_input("incorrect file size or digest"))?;

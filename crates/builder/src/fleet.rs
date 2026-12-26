@@ -276,12 +276,13 @@ fn read_keys(site: &Path, fleet: &str) -> Result<Vec<PackageKey>> {
                 public_key: file.record.previous_key.clone(),
             });
         }
+        let key = keys.last().expect("first key");
         let next = Fleet {
             name: fleet,
             group: "",
-            key: keys.last().expect("first key"),
+            key,
         }
-        .next_key(file.signed())
+        .next_key(key.generation, file.signed())
         .map_err(|error| failure(&path, &error.to_string()))?;
         if keys.iter().any(|key| key.public_key == next.public_key) {
             return Err(failure(&path, "a previous fleet key becomes the new key"));
@@ -315,6 +316,22 @@ fn read_list(path: &Path, name: &str, group: &str, keys: &[PackageKey]) -> Resul
         }
     }
     result.map_err(|error| failure(path, &error.to_string()))
+}
+
+fn encode_list(list: &FleetList) -> Result<String> {
+    encode_fleet_list(list).map_err(|error| match error {
+        Error::TooLarge => invalid(&format!(
+            "the list has {} bytes, but a device accepts at most {MAX_FLEET_LIST_BYTES}: \
+             remove some names",
+            json::to_string(list).len()
+        ))
+        .into(),
+        _ => invalid(
+            "invalid list: check the fleet, each name, a name or an address that occurs two \
+             times, a registry without packages, and the limit of 32 names",
+        )
+        .into(),
+    })
 }
 
 /// Sign the list of `source`. Give the lines that describe its difference from
@@ -388,13 +405,7 @@ fn sign(
             .checked_add(1)
             .ok_or_else(|| invalid("the previous list has the highest version"))?;
     }
-    let document = encode_fleet_list(&list).map_err(|error| match error {
-        Error::TooLarge => invalid("the list needs more than 4096 bytes"),
-        _ => invalid(
-            "invalid list: check the fleet, each name, a name or an address that occurs two \
-             times, a registry without packages, and the limit of 32 names",
-        ),
-    })?;
+    let document = encode_list(&list)?;
     show(&difference(previous.as_ref(), &list, options.allow_older)?);
     if options.dry_run {
         return Ok(());
@@ -639,7 +650,7 @@ fn rotate(
         group: "",
         key: &previous,
     }
-    .next_key(record)
+    .next_key(previous.generation, record)
     .map_err(|error| invalid(&format!("a device refuses this change: {error}")))?;
     if let Some(directory) = output.parent() {
         fs::create_dir_all(directory)?;
@@ -1108,6 +1119,34 @@ mod tests {
     }
 
     #[test]
+    fn gives_the_length_of_a_list_that_is_too_long() {
+        let package = |index: usize| FleetPackage {
+            name: format!("com.example.{}{index}", "a".repeat(60)),
+            version: "1.0.0".into(),
+            archive_sha256: "a".repeat(64),
+        };
+        let mut list = FleetList {
+            format_version: FLEET_LIST_FORMAT_VERSION,
+            fleet: "com.example.greenhouses".into(),
+            group: "north".into(),
+            key_generation: 1,
+            version: 1,
+            registries: vec![FleetRegistry {
+                url: URL.into(),
+                packages: (0..10).map(package).collect(),
+            }],
+            remove: vec![],
+        };
+        assert!(encode_list(&list).is_ok());
+        // Fewer than 32 names, but too many bytes.
+        list.registries[0].packages = (0..28).map(package).collect();
+        let error = message(encode_list(&list));
+        let length = json::to_string(&list).len();
+        assert!(error.contains(&format!("has {length} bytes")), "{error}");
+        assert!(error.contains("at most 4096"), "{error}");
+    }
+
+    #[test]
     fn refuses_a_source_that_the_registries_do_not_confirm() {
         let owner = Owner::new();
         let sign = |text: String| message(owner.sign(&text));
@@ -1365,7 +1404,7 @@ mod tests {
         let list = fs::read(owner.list()).unwrap();
         assert!(fleet(&first).verify_list(&list, None).is_err());
         let record = RotationFile::read(&owner.path("site/rotations/2.json")).unwrap();
-        let second = fleet(&first).next_key(record.signed()).unwrap();
+        let second = fleet(&first).next_key(1, record.signed()).unwrap();
         assert!(fleet(&second).verify_list(&list, None).is_ok());
     }
 
@@ -1407,7 +1446,7 @@ mod tests {
         let owner = Owner::new();
         owner.new_key("spare");
         let options = Options::default();
-        for generation in [0, 1, 34] {
+        for generation in [0, 1] {
             assert!(change_key(&owner, generation, "fleet", "spare").is_err());
         }
         assert!(!owner.path("prepared").exists());

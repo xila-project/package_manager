@@ -138,7 +138,12 @@ fn collect_files(
             components.push(component.to_str().ok_or_else(|| invalid("non-UTF8 path"))?);
         }
         let name = components.join("/");
-        xila_package_manifest::validate_path(&name).map_err(|_| invalid("unsafe file path"))?;
+        xila_package_manifest::validate_path(&name).map_err(|_| {
+            invalid(&format!(
+                "{name:?}: a file path must be safe and have at most {} printable ASCII characters",
+                xila_package_manifest::MAX_PATH_BYTES
+            ))
+        })?;
         let (size, sha256) = hash_file(&path, &name)?;
         output.push(ManifestFile {
             path: name,
@@ -1233,6 +1238,20 @@ mod tests {
         .to_string();
         assert!(error.contains("does not run on"), "{error}");
         assert!(check("wasm32-wasip1", "riscv32imc-unknown-none-elf").is_err());
+    }
+
+    #[test]
+    fn an_inventory_names_the_file_with_a_refused_path() {
+        for name in ["caf\u{e9}.txt".to_string(), "a".repeat(100)] {
+            let directory = tempfile::tempdir().unwrap();
+            fs::write(directory.path().join(&name), b"").unwrap();
+            let root = directory.path();
+            let error = collect_files(root, root, &mut Vec::new(), InventoryMode::Legacy)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(&format!("{name:?}")), "{error}");
+            assert!(error.contains("at most 99"), "{error}");
+        }
     }
 
     #[test]

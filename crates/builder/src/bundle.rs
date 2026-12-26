@@ -217,10 +217,6 @@ pub fn build(source: &Path, output: &Path, signing_key: Option<&Path>) -> Result
     collect_files(&source, &source, &mut files, InventoryMode::Developer)?;
     let mut inventory = Inventory::new();
     for file in files {
-        // The native writer uses restricted USTAR and rejects longer names.
-        if !file.path.is_ascii() || file.path.len() > 99 {
-            return Err(invalid("payload filename must be ASCII and <= 99 bytes").into());
-        }
         inventory
             .push(file)
             .map_err(|_| invalid("invalid bundle inventory"))?;

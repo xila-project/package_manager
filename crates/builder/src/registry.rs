@@ -788,22 +788,17 @@ pub fn check_rotation(root: &Path, previous: &Path, offered: &Path) -> Result<()
     if previous.name != offered.name {
         return Err(invalid("entries refer to different package identifiers").into());
     }
-    let start = previous.package_key.generation + 1;
-    let end = offered.package_key.generation;
-    let records = (start..=end)
+    let (installed, newest) = (&previous.package_key, &offered.package_key);
+    let records = trust::rotation_generations(installed.generation, newest.generation)
+        .map_err(|error| invalid(&error.to_string()))?
         .map(|generation| {
             let path = trust::rotation_path(&previous.name, generation);
             RotationFile::read(&root.join(path))
         })
         .collect::<Result<Vec<_>>>()?;
     let rotations: Vec<_> = records.iter().map(RotationFile::signed).collect();
-    trust::verify_key_continuity(
-        &previous.name,
-        &previous.package_key,
-        &offered.package_key,
-        &rotations,
-    )
-    .map_err(|error| invalid(&error.to_string()))?;
+    trust::verify_key_continuity(&previous.name, installed, newest, &rotations)
+        .map_err(|error| invalid(&error.to_string()))?;
     Ok(())
 }
 
@@ -1520,9 +1515,11 @@ impl<F: RegistryFiles> RegistryCopy<F> {
     }
 
     /// Verify the rotation records from the first key of the package to the key
-    /// of `entry`. A device reads those after the key that it installed.
+    /// of `entry`. A device reads those after the key that it installed. Their
+    /// number has no limit here, because a key has no last generation.
     fn verify_rotations(&self, entry: &RegistryEntry) -> Result<()> {
-        let mut records = Vec::new();
+        let fail = |error: trust::Error| invalid(&format!("{}: rotations: {error}", entry.name));
+        let mut keys: Vec<PackageKey> = Vec::new();
         for generation in 2..=entry.package_key.generation {
             let relative = trust::rotation_path(&entry.name, generation);
             let path = self.files.location(&relative);
@@ -1534,24 +1531,35 @@ impl<F: RegistryFiles> RegistryCopy<F> {
                     .read_signed(&relative, MAX_ROTATION_BYTES, MAX_SIGNATURE_BYTES)?;
             trust::check_listed(&self.index, &relative, &bytes)
                 .map_err(|error| failure(&path, &error.to_string()))?;
-            records.push((bytes, signature));
+            if keys.is_empty() {
+                let first = decode_rotation(&bytes)
+                    .map_err(|error| manifest_error("invalid rotation", error))?;
+                keys.push(PackageKey {
+                    generation: 1,
+                    public_key: first.previous_key,
+                });
+            }
+            let signed = trust::SignedRotation {
+                bytes: &bytes,
+                signature: &signature,
+            };
+            let current = keys.last().expect("first key");
+            let next = trust::verify_rotation(&entry.name, current, signed).map_err(fail)?;
+            if keys.iter().any(|key| key.public_key == next.public_key) {
+                return Err(failure(&path, "a previous package key becomes the new key"));
+            }
+            keys.push(next);
         }
-        let Some((first, _)) = records.first() else {
-            return Ok(());
-        };
-        let first = PackageKey {
-            generation: 1,
-            public_key: decode_rotation(first)
-                .map_err(|error| manifest_error("invalid rotation", error))?
-                .previous_key,
-        };
-        let rotations: Vec<_> = records
-            .iter()
-            .map(|(bytes, signature)| trust::SignedRotation { bytes, signature })
-            .collect();
-        self.trusted
-            .verify_key_continuity(&entry.name, &first, &entry.package_key, &rotations)
-            .map_err(|error| invalid(&format!("{}: rotations: {error}", entry.name)).into())
+        for key in &keys {
+            let public_key = key
+                .public_key_bytes()
+                .map_err(|error| manifest_error("invalid package key", error))?;
+            self.trusted.check_package_role(&public_key).map_err(fail)?;
+        }
+        if keys.last().is_some_and(|key| *key != entry.package_key) {
+            return Err(fail(trust::Error::Unauthorized).into());
+        }
+        Ok(())
     }
 }
 
