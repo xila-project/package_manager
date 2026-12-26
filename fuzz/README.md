@@ -63,3 +63,4 @@ adds it. Each run tests all its targets, also after one of them fails.
 | `trust_chain` | `TrustedRoot` bootstrap/verify chain on untrusted bytes |
 | `presentation` | `decode_presentation` / `encode_presentation` round-trip |
 | `fleet_list` | `decode_fleet_list` round-trip, `Fleet::verify_list`, `Fleet::floor` and `Fleet::next_key` on untrusted files |
+| `fleet_report` | `decode_fleet_report` on untrusted reports, compared with `FleetReportEncoder` |

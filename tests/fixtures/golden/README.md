@@ -14,6 +14,7 @@ are test keys, never secrets; they exist only to make signing reproducible.
 | `packages/dev/xila/clock/0.1.0.json` + `.sig` | Registry entry signed by the repository key; pins the package key and the archive |
 | `rotations/dev/xila/clock/2.json` + `.sig` | Rotation record signed by the previous package key |
 | `fleet/1/north.list` | Fleet list: the signature of the fleet key, then the document. It pins `clock.xpk` |
+| `fleet/report.json` | Report of a device of this fleet, without a signature. Its digest is an example value |
 | `manifest.json` + `manifest.sig` | Package manifest and its detached signature (the `.xila/manifest.json` and `.xila/manifest.sig` entries of the archive) |
 | `executables/clock.wasm` | The one payload file listed in the manifest inventory |
 | `clock.xpk` | The complete archive built by `xila-package-writer` from the manifest, signature and payload |
@@ -28,6 +29,10 @@ cargo test -p xila-package-builder --lib golden -- --ignored --nocapture
 
 then commit the result. `golden_fixtures_match_the_host_signer` in the same
 module fails whenever the checked-in bytes are not reproduced exactly.
+
+`fleet/report.json` has no key, so this command does not write it. A test in
+`crates/manifest/src/fleet_report.rs` compares it with the encoder of the device,
+and its failure shows the new text.
 
 Consumers:
 

@@ -122,6 +122,7 @@ for target in $targets; do
   mkdir -p "$corpus/$target"
   cp ../tests/fixtures/*.json "$corpus/$target/"
   cp ../crates/builder/tests/fixtures/*.json "$corpus/$target/"
+  cp ../tests/fixtures/golden/fleet/report.json "$corpus/$target/"
 done
 cargo run --release --example make_seeds -- "$corpus"
 # cargo-fuzz invokes plain `cargo` and `rustc` for the instrumented build, so
