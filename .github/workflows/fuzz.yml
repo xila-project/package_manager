@@ -1,17 +1,24 @@
 name: Fuzz
 
+# A pull request runs every target for 5 seconds, in one job. libFuzzer first
+# runs each seed, without a time limit. The weekly run fuzzes every target for
+# 1800 seconds, in groups.
+
 on:
   pull_request:
     paths:
       - 'Cargo.toml'
-      - 'Cargo.lock'
       - 'crates/**'
+      # No harness uses the builder, only its fixtures as seeds. The harnesses
+      # do not use the Cargo.lock of the main workspace.
+      - '!crates/builder/**'
+      - 'crates/builder/tests/fixtures/**'
       - 'fuzz/**'
       - 'mise.toml'
       - 'tests/fixtures/**'
       - '.github/workflows/fuzz.yml'
   schedule:
-    # Weekly, Monday 06:00 UTC: the long runs.
+    # Weekly, Monday 06:00 UTC.
     - cron: '0 6 * * 1'
   workflow_dispatch:
 
@@ -23,43 +30,25 @@ env:
 
 jobs:
   fuzz:
-    name: Fuzz ${{ matrix.target }}
+    name: ${{ github.event_name == 'pull_request' && 'Fuzz every target' || format('Fuzz long, group {0}', matrix.group) }}
     runs-on: ubuntu-latest
     concurrency:
-      group: ${{ github.workflow }}-${{ github.ref }}-${{ matrix.target }}
+      group: ${{ github.workflow }}-${{ github.ref }}-${{ matrix.group }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-    # One job per target, each with its own timeout: the weekly 1800-second
-    # run per target finishes well inside it, far below the 360-minute job
-    # limit that a single sequential job would hit.
-    timeout-minutes: ${{ github.event_name == 'schedule' && 60 || 30 }}
+    # A long group runs three targets, thus 90 minutes, after its build.
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 30 || 150 }}
     strategy:
       fail-fast: false
       matrix:
-        target:
-          - manifest
-          - firmware_manifest
-          - developer_manifest
-          - archive
-          - archive_roundtrip
-          - file_inventory
-          - signature_key
-          - registry_entry
-          - rotation
-          - namespace
-          - trust_root
-          - trust_index
-          - repository_origin
-          - transaction
-          - version
-          - trust_chain
-          - presentation
-          - fleet_list
+        # Six long jobs, so the weekly run does not take every runner of the
+        # organization.
+        group: ${{ fromJSON(github.event_name == 'pull_request' && '[0]' || '[0, 1, 2, 3, 4, 5]') }}
     env:
       CARGO_TERM_COLOR: always
-      # Pull requests run each target briefly; the weekly schedule runs long.
-      FUZZ_SECONDS: ${{ github.event_name == 'schedule' && '1800' || '120' }}
+      FUZZ_SECONDS: ${{ github.event_name == 'pull_request' && '5' || '1800' }}
       FUZZ_JOBS: '4'
-      FUZZ_TARGET: ${{ matrix.target }}
+      FUZZ_GROUP: ${{ matrix.group }}
+      FUZZ_GROUPS: ${{ github.event_name == 'pull_request' && '1' || '6' }}
       # Keep the libFuzzer build inside the cached target directory.
       CARGO_TARGET_DIR: ${{ github.workspace }}/target/fuzz
     steps:
@@ -74,12 +63,12 @@ jobs:
           cache-generation: v1-package-manager-fuzz
       - name: "Setup | Pinned nightly toolchain and cargo-fuzz"
         run: mise run fuzz:setup
-      - name: "Fuzz | Run the target"
+      - name: "Fuzz | Run the targets"
         run: mise run fuzz:run
       - name: "Report | Upload crash artifacts"
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: fuzz-crash-${{ matrix.target }}
-          path: fuzz/artifacts/${{ matrix.target }}/
+          name: fuzz-crash-${{ matrix.group }}
+          path: fuzz/artifacts/
           if-no-files-found: warn
