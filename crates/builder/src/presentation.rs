@@ -144,8 +144,12 @@ pub fn build(manifest: &Path, source: &Path, base_url: &str, output: &Path) -> R
 }
 
 pub(crate) fn read_document(document: &Path) -> Result<Presentation> {
-    decode_presentation(&read_bounded(document, MAX_PRESENTATION_BYTES)?)
-        .map_err(|error| manifest_error("invalid presentation document", error).into())
+    let bytes = read_bounded(document, MAX_PRESENTATION_BYTES)?;
+    let presentation = decode_presentation(&bytes)
+        .map_err(|error| manifest_error("invalid presentation document", error))?;
+    let encoded = encode_presentation(&presentation);
+    crate::require_exact(document.display(), encoded, &bytes)?;
+    Ok(presentation)
 }
 
 /// Check that `readme` is the README that `document` pins.
