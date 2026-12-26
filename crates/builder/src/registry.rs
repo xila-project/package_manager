@@ -1471,11 +1471,9 @@ impl<F: RegistryFiles> RegistryCopy<F> {
             .map_err(|error| refused(ROOT_PATH, error))
     }
 
-    /// The verified entry of `name` at `version`.
-    pub(crate) fn entry(&self, name: &str, version: &str) -> Result<RegistryEntry> {
+    /// The path of the entry of `name` at `version`, if the signed index lists it.
+    fn listed(&self, name: &str, version: &str) -> Result<String> {
         let relative = trust::entry_path(name, version);
-        let path = self.files.location(&relative);
-        // Read only a path of the signed index.
         if self.index.file(&relative).is_none() {
             return Err(failure(
                 &self.files.location(INDEX_PATH),
@@ -1483,6 +1481,22 @@ impl<F: RegistryFiles> RegistryCopy<F> {
                 &format!("the registry does not list {name:?} {version:?}"),
             ));
         }
+        Ok(relative)
+    }
+
+    /// Why the registry withdrew `name` at `version`, or `None` when it did not.
+    /// The index is sufficient, so this reads no entry.
+    #[cfg(feature = "fleet")]
+    pub(crate) fn withdrawal(&self, name: &str, version: &str) -> Result<Option<&str>> {
+        self.listed(name, version)?;
+        Ok(trust::withdrawal(&self.index, name, version))
+    }
+
+    /// The verified entry of `name` at `version`.
+    pub(crate) fn entry(&self, name: &str, version: &str) -> Result<RegistryEntry> {
+        // Read only a path of the signed index.
+        let relative = self.listed(name, version)?;
+        let path = self.files.location(&relative);
         let (bytes, signature) = self.files.read_signed(
             &relative,
             MAX_MANIFEST_BYTES,

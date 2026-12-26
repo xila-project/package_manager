@@ -595,6 +595,8 @@ entries of the list, with their signatures.
 xila-package fleet sign ./north.json ./fleet.seed ./site --registries ./registries
 # Check all the lists of the site as a device does.
 xila-package fleet verify ./site ./fleet.pub
+# Also look for versions of the lists that a registry withdrew.
+xila-package fleet verify ./site ./fleet.pub --registries ./registries
 ```
 
 `fleet sign` verifies each registry from its root key and refuses an expired
@@ -604,6 +606,12 @@ list unless you give `--allow-older`. It verifies the previous list of the site
 and gives the new list the next version. Without a change, it writes nothing.
 An [external signer file](../../documentation/signed-data.md#external-signer) can
 replace the seed file.
+
+With `--registries`, `fleet verify` shows each version of the lists that a registry
+withdrew: the package, the version, the address of the registry, the reason and the
+lists that name it. It then ends with the exit status 1. It verifies each registry as
+`fleet sign` does, but reads only the root and the index. An expired index, or a
+version that the registry does not list, is an error. The command needs no fleet key.
 
 ```sh
 # Sign the change from the fleet key to the spare key, before you need it.
