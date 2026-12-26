@@ -190,7 +190,8 @@ xila-package bundle init ./weather example.xila.weather 1.0.0 wasm32-wasip1 --xi
 
 `init` creates `weather/xila-package.json` plus `executables/` and `resources/`.
 The developer manifest includes identity, package version, minimum Xila
-version and capability requests. The command also writes
+version and [capability requests](../../documentation/capabilities.md). The
+command also writes
 `shortcuts/main.json`. Pass `--standalone` for an executable or data package
 without launcher shortcuts. Place the compiled executable and resources in the
 source tree.

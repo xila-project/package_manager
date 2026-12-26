@@ -3,7 +3,9 @@
 use std::{collections::BTreeSet, io::Read, path::Path};
 
 use miniserde::{Deserialize, Serialize, json};
-use xila_package_manifest::{MAX_SHORTCUT_BYTES, Manifest, is_bundle_shortcut, validate_path};
+use xila_package_manifest::{
+    MAX_SHORTCUT_BYTES, Manifest, is_bundle_shortcut, starts_own_program, validate_path,
+};
 
 use crate::{Result, invalid, safe_file};
 
@@ -82,6 +84,13 @@ impl Shortcut {
                     invalid("shortcut references an invalid or missing bundle file").into(),
                 );
             }
+        }
+        if !starts_own_program("@bundle/", &self.command, &self.arguments) {
+            return Err(invalid(
+                "a shortcut must start @bundle/<path>, or the WebAssembly runner with \
+                 @bundle/<path> as its first argument",
+            )
+            .into());
         }
         Ok(())
     }

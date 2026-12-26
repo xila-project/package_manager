@@ -8,7 +8,7 @@
 use std::{io::Read, path::Path};
 
 use miniserde::{Deserialize, json};
-use xila_package_manifest::{Manifest, validate_path};
+use xila_package_manifest::{Manifest, starts_own_program, validate_path};
 
 use crate::{Result, invalid, safe_file};
 
@@ -133,6 +133,19 @@ fn validate(bytes: &[u8], manifest: &Manifest) -> core::result::Result<(), Strin
             ));
         }
     }
+    // Native code has no limits, so another program gives it nothing more.
+    if manifest.target.starts_with("wasm32-")
+        && !starts_own_program(
+            BUNDLE_PREFIX,
+            &service.executable,
+            service.arguments.as_deref().unwrap_or_default(),
+        )
+    {
+        return Err(
+            "a WebAssembly package must start its own program, as the first argument of the runner"
+                .into(),
+        );
+    }
     Ok(())
 }
 
@@ -251,7 +264,7 @@ mod tests {
 
     #[test]
     fn a_service_name_has_at_most_64_bytes() {
-        let service = r#"{"executable":"/a"}"#;
+        let service = r#"{"executable":"@bundle/executables/main.wasm"}"#;
         build(&[(&format!("{}.json", "a".repeat(64)), service)], &[]).unwrap();
         let error = build(&[(&format!("{}.json", "a".repeat(65)), service)], &[])
             .unwrap_err()
@@ -262,14 +275,41 @@ mod tests {
     #[test]
     fn a_service_file_fits_its_limit_after_the_installation() {
         // Each reference grows by the path of the bundle directory.
-        let argument = "a".repeat(440);
-        let service = |executable: &str| {
-            format!(r#"{{"executable":"{executable}","arguments":["{argument}"]}}"#)
+        let service = |length| {
+            let argument = "a".repeat(length);
+            format!(
+                r#"{{"executable":"@bundle/executables/main.wasm","arguments":["{argument}"]}}"#
+            )
         };
-        build(&[("sensor.json", &service("/a"))], &[]).unwrap();
-        assert!(
-            error(&service("@bundle/executables/main.wasm")).contains("would exceed 512 bytes")
-        );
+        build(&[("sensor.json", &service(400))], &[]).unwrap();
+        assert!(error(&service(440)).contains("would exceed 512 bytes"));
+    }
+
+    #[test]
+    fn a_webassembly_package_starts_only_its_own_program() {
+        for service in [
+            r#"{"executable":"/applications/executables/shell"}"#,
+            r#"{"executable":"/applications/executables/wasm",
+                "arguments":["--developer-mode","@bundle/executables/main.wasm"]}"#,
+        ] {
+            assert!(
+                error(service).contains("start its own program"),
+                "{service}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_package_asks_only_for_known_capabilities() {
+        build(&[], &["storage", "devices.audio?"]).unwrap();
+        for (capability, expected) in [
+            ("devices.storage", "unknown capability devices.storage"),
+            ("devices.later?", "unknown capability devices.later"),
+            ("devices/audio", "invalid capability"),
+        ] {
+            let error = build(&[], &[capability]).unwrap_err().to_string();
+            assert!(error.contains(expected), "{error}");
+        }
     }
 
     #[test]
@@ -277,7 +317,12 @@ mod tests {
         let names: Vec<_> = (0..9).map(|index| format!("{index}.json")).collect();
         let services: Vec<_> = names
             .iter()
-            .map(|name| (name.as_str(), r#"{"executable":"/a"}"#))
+            .map(|name| {
+                (
+                    name.as_str(),
+                    r#"{"executable":"@bundle/executables/main.wasm"}"#,
+                )
+            })
             .collect();
         build(&services[..8], &[]).unwrap();
         assert!(

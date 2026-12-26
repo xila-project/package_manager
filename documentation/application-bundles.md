@@ -31,6 +31,15 @@ executable with different arguments. The Shell discovers installed descriptors
 at `/applications/bundles/<package-id>/shortcuts/<name>.json`. It grants no
 execution permissions or capabilities from shortcut content.
 
+A shortcut starts a program of its own bundle. Its `command` is
+`@bundle/<path>`, or `/applications/executables/wasm` with `@bundle/<path>` as
+the first argument. The builder refuses another command.
+
+## Capabilities
+
+A WebAssembly program sees only the directories and devices that `capabilities`
+names. See [Capabilities](capabilities.md).
+
 ## Services
 
 A package can ship services that Xila starts at boot. Add each one as
@@ -40,6 +49,8 @@ The builder refuses a file that Core would ignore, and an unknown key.
 
 - `executable` is an absolute path or `@bundle/<path>` of a declared payload file.
   An argument can use `@bundle/` too.
+- A service of a WebAssembly package starts a program of its own bundle, with the
+  same rule as for a shortcut.
 - Each right in `network` needs the manifest capability `network.connect`,
   `network.listen` or `network.resolve`.
 - A package ships at most 8 services.

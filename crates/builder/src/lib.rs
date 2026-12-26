@@ -9,6 +9,7 @@
 #[cfg(feature = "trust-anchors")]
 pub mod anchors;
 mod bundle;
+mod capability;
 mod catalog;
 #[cfg(feature = "firmware-update")]
 pub mod firmware;
@@ -55,6 +56,9 @@ fn manifest_error(context: &str, error: xila_package_manifest::Error) -> io::Err
         xila_package_manifest::Error::UnsupportedVersion => {
             invalid(&format!("{context}: unsupported format version"))
         }
+        xila_package_manifest::Error::InvalidCapability => invalid(&format!(
+            "{context}: invalid capability, or the same one two times"
+        )),
         _ => invalid(context),
     }
 }

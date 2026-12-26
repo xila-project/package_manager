@@ -54,14 +54,7 @@ impl DeveloperManifest {
             return Err(Error::InvalidIdentifier);
         }
         crate::validate_target(&self.target)?;
-        if self.capabilities.len() > 32
-            || self
-                .capabilities
-                .iter()
-                .any(|capability| capability.is_empty() || capability.len() > 64)
-        {
-            return Err(Error::InvalidFileList);
-        }
+        crate::capability::validate(&self.capabilities)?;
         if let Some(metadata) = &self.metadata {
             metadata.validate()?;
         }

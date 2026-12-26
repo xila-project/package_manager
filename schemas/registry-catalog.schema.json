@@ -177,7 +177,7 @@
           "maxItems": 32,
           "items": {
             "type": "string",
-            "minLength": 1,
+            "pattern": "^[a-z0-9_]+(?:\\.[a-z0-9_]+)*\\??$",
             "maxLength": 64
           },
           "description": "Capabilities declared by the latest entry."
