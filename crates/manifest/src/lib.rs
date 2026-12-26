@@ -254,7 +254,7 @@ pub fn validate_path(path: &str) -> Result<(), Error> {
 }
 
 /// Package versions: 1 to 64 ASCII letters, digits, `.`, `+` and `-`.
-pub(crate) fn valid_version(version: &str) -> bool {
+pub fn valid_version(version: &str) -> bool {
     !version.is_empty()
         && version.len() <= 64
         && version

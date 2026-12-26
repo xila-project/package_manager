@@ -78,12 +78,29 @@ fn record_bytes(path: &str, withdrawn: Option<&str>) -> usize {
 }
 
 /// A copy, or an error in place of a panic when the memory is not sufficient.
-fn copy(text: &str) -> Result<String> {
+pub(crate) fn copy(text: &str) -> Result<String> {
     let mut copy = String::new();
     copy.try_reserve_exact(text.len())
         .map_err(|_| Error::OutOfMemory)?;
     copy.push_str(text);
     Ok(copy)
+}
+
+/// Read one byte of a canonical decimal `u64`. Returns `Ok(true)` when `byte`
+/// ends the number.
+pub(crate) fn feed_digit(number: &mut u64, digits: &mut bool, byte: u8) -> Result<bool> {
+    if !byte.is_ascii_digit() {
+        return if *digits { Ok(true) } else { Err(NONCANONICAL) };
+    }
+    if *digits && *number == 0 {
+        return Err(NONCANONICAL);
+    }
+    *digits = true;
+    *number = number
+        .checked_mul(10)
+        .and_then(|value| value.checked_add(u64::from(byte - b'0')))
+        .ok_or(NONCANONICAL)?;
+    Ok(false)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -160,23 +177,7 @@ impl<'a> Parser<'a> {
 
     /// Read a byte of a canonical number. `true` when `byte` ends it.
     fn number(&mut self, byte: u8) -> Result<bool> {
-        if !byte.is_ascii_digit() {
-            return if self.digits {
-                Ok(true)
-            } else {
-                Err(NONCANONICAL)
-            };
-        }
-        if self.digits && self.number == 0 {
-            return Err(NONCANONICAL);
-        }
-        self.digits = true;
-        self.number = self
-            .number
-            .checked_mul(10)
-            .and_then(|number| number.checked_add(u64::from(byte - b'0')))
-            .ok_or(NONCANONICAL)?;
-        Ok(false)
+        feed_digit(&mut self.number, &mut self.digits, byte)
     }
 
     fn take_number(&mut self) -> u64 {

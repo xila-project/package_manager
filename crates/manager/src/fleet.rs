@@ -5,15 +5,29 @@
 //! memory at a time: [`Fleet::floor`] releases the saved list and keeps its
 //! version and digest, then [`Fleet::verify_list`] decodes the new list.
 
-use alloc::vec::Vec;
+use alloc::{string::String, vec::Vec};
 
 use xila_package_manifest::{
-    self as manifest, FLEET_KEY_ROTATION_DOMAIN, FLEET_LIST_DOMAIN, FleetList,
-    MAX_FLEET_LIST_BYTES, PackageKey, Suite, SuitePublicKey, decode_fleet_list,
+    self as manifest, FLEET_KEY_ROTATION_DOMAIN, FLEET_LIST_DOMAIN, FLEET_LIST_FORMAT_VERSION,
+    FleetList, FleetPackage, FleetRegistry, MAX_FLEET_LIST_BYTES, MAX_KEY_GENERATION, PackageKey,
+    Suite, decode_sha256, fleet::MAX_FLEET_LIST_NAMES, metadata::MAX_URL_LENGTH,
+    registry::valid_key_identifier, repository::valid_registry_url, valid_identifier,
+    valid_version,
 };
-use xila_package_verification::{MAX_SIGNATURE_BYTES, Sha256Verifier};
+use xila_package_verification::MAX_SIGNATURE_BYTES;
 
-use crate::trust::{Error, Result, SignedRotation, signer, verification_error, verify_rotation_in};
+use crate::{
+    index,
+    trust::{
+        Error, Result, SignedRotation, sha256, verification_error, verify_rotation_in,
+        verify_signer,
+    },
+};
+
+const HEADER: &[u8] = b"{\"format_version\":1,\"fleet\":\"";
+const _: () = assert!(FLEET_LIST_FORMAT_VERSION == 1);
+const INVALID: Error = Error::Metadata(manifest::Error::InvalidFleetList);
+const NONCANONICAL: Error = Error::Metadata(manifest::Error::NoncanonicalDocument);
 
 /// Maximum length of a list file that this build can verify: the largest
 /// signature, then the document. Use it as the limit of the download.
@@ -51,12 +65,14 @@ impl Fleet<'_> {
     /// [`Error::InvalidSignature`] can mean that the fleet key changed: see
     /// [`Fleet::next_key`]. Each other error refuses the list.
     pub fn verify_list(&self, file: &[u8], floor: Option<&Floor>) -> Result<FleetList> {
-        let (list, document) = self.open(file)?;
+        let document = self.verify_document(file)?;
+        let mut list = empty_list();
+        self.parse(document, Some(&mut list))?;
         // A new key starts a new floor. The holder of the previous key can have
         // signed a very high version.
         if let Some(floor) = floor.filter(|floor| floor.generation == list.key_generation)
             && (list.version < floor.version
-                || (list.version == floor.version && digest(document)? != floor.digest))
+                || (list.version == floor.version && sha256(document)? != floor.digest))
         {
             return Err(Error::Rollback);
         }
@@ -70,11 +86,12 @@ impl Fleet<'_> {
     /// the log and continue without a floor. Otherwise, a damaged file would
     /// block the device.
     pub fn floor(&self, saved: Vec<u8>) -> Result<Floor> {
-        let (list, document) = self.open(&saved)?;
+        let document = self.verify_document(&saved)?;
+        let header = self.parse(document, None)?;
         Ok(Floor {
-            generation: list.key_generation,
-            version: list.version,
-            digest: digest(document)?,
+            generation: header.generation,
+            version: header.version,
+            digest: sha256(document)?,
         })
     }
 
@@ -92,74 +109,300 @@ impl Fleet<'_> {
         verify_rotation_in(FLEET_KEY_ROTATION_DOMAIN, self.name, self.key, record)
     }
 
-    fn open<'f>(&self, file: &'f [u8]) -> Result<(FleetList, &'f [u8])> {
+    /// Authenticate a list file and return the bytes of its document.
+    fn verify_document<'f>(&self, file: &'f [u8]) -> Result<&'f [u8]> {
         self.key.validate()?;
-        let (list, document) = open(self.name, self.group, &self.key.public_key_bytes()?, file)?;
-        if list.key_generation != self.key.generation {
+        let key = self.key.public_key_bytes()?;
+        let suite = file.first().ok_or(Error::InvalidSignature)?;
+        let length = Suite::from_byte(*suite)
+            .and_then(Suite::signature_bytes)
+            .map_err(verification_error)?;
+        let (signature, document) = file
+            .split_at_checked(length)
+            .ok_or(Error::InvalidSignature)?;
+        if document.len() > MAX_FLEET_LIST_BYTES {
+            return Err(manifest::Error::TooLarge.into());
+        }
+        verify_signer(&key, FLEET_LIST_DOMAIN, document, signature)?;
+        Ok(document)
+    }
+
+    /// Read an authenticated document of this fleet, this group and this key.
+    fn parse(&self, document: &[u8], output: Option<&mut FleetList>) -> Result<Header> {
+        let (header, fleet, group) = parse_document(document, output)?;
+        if fleet != self.name || group != self.group || header.generation != self.key.generation {
             return Err(Error::OtherFleet);
         }
-        Ok((list, document))
+        Ok(header)
     }
 }
 
-/// Verify the first list of a device, which knows the public key but not its
-/// generation. Store the returned key: the signed list gives its generation.
-///
-/// Nothing shows the age of this list. Show its version to the person.
-pub fn first_list(
-    name: &str,
-    group: &str,
-    key: &SuitePublicKey,
-    file: &[u8],
-) -> Result<(FleetList, PackageKey)> {
-    let (list, _) = open(name, group, key, file)?;
-    let key = PackageKey::new(list.key_generation, key)?;
-    Ok((list, key))
+struct Header {
+    generation: u32,
+    version: u64,
 }
 
-/// Authenticate a list file and decode it only after this. Return the list and
-/// the bytes of its document.
-fn open<'f>(
-    name: &str,
-    group: &str,
-    key: &SuitePublicKey,
-    file: &'f [u8],
-) -> Result<(FleetList, &'f [u8])> {
-    let suite = file.first().ok_or(Error::InvalidSignature)?;
-    let length = Suite::from_byte(*suite)
-        .and_then(Suite::signature_bytes)
-        .map_err(verification_error)?;
-    let (signature, document) = file
-        .split_at_checked(length)
-        .ok_or(Error::InvalidSignature)?;
+fn empty_list() -> FleetList {
+    FleetList {
+        format_version: 0,
+        fleet: String::new(),
+        group: String::new(),
+        key_generation: 0,
+        version: 0,
+        registries: Vec::new(),
+        remove: Vec::new(),
+    }
+}
+
+fn push<T>(items: &mut Vec<T>, item: T) -> Result<()> {
+    items.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
+    items.push(item);
+    Ok(())
+}
+
+struct Cursor<'a>(&'a [u8]);
+
+impl<'a> Cursor<'a> {
+    fn exact(&mut self, expected: &[u8]) -> Result<()> {
+        self.0 = self.0.strip_prefix(expected).ok_or(NONCANONICAL)?;
+        Ok(())
+    }
+
+    fn consume(&mut self, expected: &[u8]) -> bool {
+        match self.0.strip_prefix(expected) {
+            Some(rest) => {
+                self.0 = rest;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn number(&mut self, delimiter: u8) -> Result<u64> {
+        let mut value = 0_u64;
+        let mut digits = false;
+        while let Some((&byte, rest)) = self.0.split_first() {
+            self.0 = rest;
+            if index::feed_digit(&mut value, &mut digits, byte)? {
+                return if byte == delimiter {
+                    Ok(value)
+                } else {
+                    Err(NONCANONICAL)
+                };
+            }
+        }
+        Err(NONCANONICAL)
+    }
+
+    /// Read a canonical JSON string without escape sequences, consuming its
+    /// closing quote.
+    fn plain_str(&mut self) -> Result<&'a str> {
+        let end = self
+            .0
+            .iter()
+            .position(|&byte| byte == b'"')
+            .ok_or(NONCANONICAL)?;
+        let (bytes, rest) = self.0.split_at(end);
+        self.0 = &rest[1..];
+        core::str::from_utf8(bytes).map_err(|_| NONCANONICAL)
+    }
+
+    /// Read a canonical registry URL string into `buffer`, consuming its
+    /// closing quote, and return its raw JSON slice and decoded text.
+    fn url<'b>(&mut self, buffer: &'b mut [u8; MAX_URL_LENGTH]) -> Result<(&'a [u8], &'b str)> {
+        let mut position = 0;
+        let mut length = 0;
+        while let Some(&byte) = self.0.get(position) {
+            position += 1;
+            if byte == b'"' {
+                let raw = &self.0[..position - 1];
+                self.0 = &self.0[position..];
+                let text = core::str::from_utf8(&buffer[..length]).map_err(|_| NONCANONICAL)?;
+                if !valid_registry_url(text) {
+                    return Err(INVALID);
+                }
+                return Ok((raw, text));
+            }
+            let decoded = if byte == b'\\' {
+                let escaped = *self.0.get(position).ok_or(NONCANONICAL)?;
+                position += 1;
+                match escaped {
+                    b'"' | b'\\' => escaped,
+                    _ => return Err(NONCANONICAL),
+                }
+            } else if byte < 0x20 {
+                return Err(NONCANONICAL);
+            } else {
+                byte
+            };
+            *buffer.get_mut(length).ok_or(INVALID)? = decoded;
+            length += 1;
+        }
+        Err(NONCANONICAL)
+    }
+}
+
+/// Validate canonical fleet list bytes in one pass without a JSON decoder.
+/// When `output` is `Some`, also populate the decoded list.
+fn parse_document<'a>(
+    document: &'a [u8],
+    mut output: Option<&mut FleetList>,
+) -> Result<(Header, &'a str, &'a str)> {
     if document.len() > MAX_FLEET_LIST_BYTES {
         return Err(manifest::Error::TooLarge.into());
     }
-    signer([Ok(*key)], FLEET_LIST_DOMAIN, document, signature)?;
-    let list = decode_fleet_list(document)?;
-    if list.fleet != name || list.group != group {
-        return Err(Error::OtherFleet);
+    let mut cursor = Cursor(document);
+    cursor.exact(HEADER)?;
+    let fleet = cursor.plain_str()?;
+    if !valid_identifier(fleet) {
+        return Err(INVALID);
     }
-    Ok((list, document))
-}
+    cursor.exact(b",\"group\":\"")?;
+    let group = cursor.plain_str()?;
+    if !valid_key_identifier(group) {
+        return Err(INVALID);
+    }
+    cursor.exact(b",\"key_generation\":")?;
+    let generation = cursor.number(b',')?;
+    if !(1..=u64::from(MAX_KEY_GENERATION)).contains(&generation) {
+        return Err(INVALID);
+    }
+    let generation = generation as u32;
+    cursor.exact(b"\"version\":")?;
+    let version = cursor.number(b',')?;
+    if version == 0 {
+        return Err(INVALID);
+    }
+    if let Some(list) = output.as_deref_mut() {
+        list.format_version = FLEET_LIST_FORMAT_VERSION;
+        list.fleet = index::copy(fleet)?;
+        list.group = index::copy(group)?;
+        list.key_generation = generation;
+        list.version = version;
+    }
 
-fn digest(document: &[u8]) -> Result<[u8; 32]> {
-    let mut hasher = Sha256Verifier::new();
-    hasher
-        .update(document)
-        .and_then(|()| hasher.finalize())
-        .map_err(verification_error)
+    cursor.exact(b"\"registries\":[")?;
+    let mut seen_urls: [&[u8]; MAX_FLEET_LIST_NAMES] = [&[]; MAX_FLEET_LIST_NAMES];
+    let mut url_count = 0_usize;
+    let mut seen_names: [&[u8]; MAX_FLEET_LIST_NAMES] = [&[]; MAX_FLEET_LIST_NAMES];
+    let mut name_count = 0_usize;
+    let mut url_buffer = [0_u8; MAX_URL_LENGTH];
+
+    if !cursor.consume(b"]") {
+        loop {
+            cursor.exact(b"{\"url\":\"")?;
+            let (raw_url, url_text) = cursor.url(&mut url_buffer)?;
+            if url_count >= MAX_FLEET_LIST_NAMES || seen_urls[..url_count].contains(&raw_url) {
+                return Err(INVALID);
+            }
+            seen_urls[url_count] = raw_url;
+            url_count += 1;
+
+            cursor.exact(b",\"packages\":[")?;
+            if cursor.consume(b"]") {
+                return Err(INVALID);
+            }
+            let mut packages = Vec::new();
+            loop {
+                cursor.exact(b"{\"name\":\"")?;
+                let name = cursor.plain_str()?;
+                if !valid_identifier(name)
+                    || name_count >= MAX_FLEET_LIST_NAMES
+                    || seen_names[..name_count].contains(&name.as_bytes())
+                {
+                    return Err(INVALID);
+                }
+                seen_names[name_count] = name.as_bytes();
+                name_count += 1;
+
+                cursor.exact(b",\"version\":\"")?;
+                let package_version = cursor.plain_str()?;
+                if !valid_version(package_version) {
+                    return Err(INVALID);
+                }
+                cursor.exact(b",\"archive_sha256\":\"")?;
+                let archive_sha256 = cursor.plain_str()?;
+                if decode_sha256(archive_sha256).is_err() {
+                    return Err(INVALID);
+                }
+                cursor.exact(b"}")?;
+
+                if output.is_some() {
+                    push(
+                        &mut packages,
+                        FleetPackage {
+                            name: index::copy(name)?,
+                            version: index::copy(package_version)?,
+                            archive_sha256: index::copy(archive_sha256)?,
+                        },
+                    )?;
+                }
+                if !cursor.consume(b",") {
+                    break;
+                }
+            }
+            cursor.exact(b"]}")?;
+            if let Some(list) = output.as_deref_mut() {
+                push(
+                    &mut list.registries,
+                    FleetRegistry {
+                        url: index::copy(url_text)?,
+                        packages,
+                    },
+                )?;
+            }
+            if !cursor.consume(b",") {
+                break;
+            }
+        }
+        cursor.exact(b"]")?;
+    }
+
+    cursor.exact(b",\"remove\":[")?;
+    if !cursor.consume(b"]") {
+        loop {
+            cursor.exact(b"\"")?;
+            let name = cursor.plain_str()?;
+            if !valid_identifier(name)
+                || name_count >= MAX_FLEET_LIST_NAMES
+                || seen_names[..name_count].contains(&name.as_bytes())
+            {
+                return Err(INVALID);
+            }
+            seen_names[name_count] = name.as_bytes();
+            name_count += 1;
+            if let Some(list) = output.as_deref_mut() {
+                push(&mut list.remove, index::copy(name)?)?;
+            }
+            if !cursor.consume(b",") {
+                break;
+            }
+        }
+        cursor.exact(b"]")?;
+    }
+
+    cursor.exact(b"}")?;
+    if !cursor.0.is_empty() {
+        return Err(NONCANONICAL);
+    }
+    Ok((
+        Header {
+            generation,
+            version,
+        },
+        fleet,
+        group,
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::{format, string::String, vec};
+    use alloc::{format, vec};
     use ed25519_dalek::{Signer, SigningKey};
     use xila_package_manifest::{
-        FLEET_LIST_FORMAT_VERSION, FleetPackage, FleetRegistry, INDEX_DOMAIN, ROTATION_DOMAIN,
-        ROTATION_FORMAT_VERSION, Rotation, encode_fleet_list, encode_public_key, encode_rotation,
-        signed_message,
+        INDEX_DOMAIN, ROTATION_DOMAIN, ROTATION_FORMAT_VERSION, Rotation, SuitePublicKey,
+        encode_fleet_list, encode_public_key, encode_rotation, signed_message,
     };
 
     const FLEET: &str = "com.example.greenhouses";
@@ -453,22 +696,6 @@ mod tests {
         assert_eq!(error(file(7, &text(&other))), Some(Error::OtherFleet));
     }
 
-    #[test]
-    fn the_first_list_gives_the_generation_of_the_key() {
-        let mut first = list(12);
-        first.key_generation = 3;
-        let file = file(7, &text(&first));
-        let join =
-            |fleet: &str, group: &str, seed: u8| first_list(fleet, group, &public(seed), &file);
-        assert_eq!(join(FLEET, "north", 7), Ok((first.clone(), key(3, 7))));
-        assert_eq!(join(FLEET, "south", 7).err(), Some(Error::OtherFleet));
-        assert_eq!(
-            join("com.example.offices", "north", 7).err(),
-            Some(Error::OtherFleet)
-        );
-        assert_eq!(join(FLEET, "north", 8).err(), Some(Error::InvalidSignature));
-    }
-
     /// A record from the key of `previous` to the key of `next`, and its
     /// signature by the key of `signer`.
     fn record(
@@ -638,5 +865,108 @@ mod tests {
             fleet(&third).verify_list(&saved, None).err(),
             Some(Error::InvalidSignature)
         );
+    }
+
+    fn parse_for_test(bytes: &[u8]) -> Result<FleetList> {
+        let mut output = empty_list();
+        parse_document(bytes, Some(&mut output))?;
+        Ok(output)
+    }
+
+    /// The canonical parser and `decode_fleet_list` must accept the exact same
+    /// documents and produce the same `FleetList`, including in validate-only
+    /// mode.
+    fn compare_with_decoder(bytes: &[u8]) -> bool {
+        let expected = xila_package_manifest::decode_fleet_list(bytes).ok();
+        let accepted = expected.is_some();
+        assert_eq!(
+            parse_for_test(bytes).ok(),
+            expected,
+            "{}",
+            String::from_utf8_lossy(bytes)
+        );
+        assert_eq!(
+            parse_document(bytes, None).is_ok(),
+            accepted,
+            "validate-only disagreed on {}",
+            String::from_utf8_lossy(bytes)
+        );
+        accepted
+    }
+
+    #[test]
+    fn parser_agrees_with_the_decoder_on_edge_cases() {
+        let mut empty = list(1);
+        empty.registries.clear();
+        empty.remove.clear();
+        assert!(compare_with_decoder(text(&empty).as_bytes()));
+
+        let mut escaped = list(12);
+        escaped.registries[0].url = "https://ex\u{e4}mple.com/a\"b\\c".into();
+        escaped.registries.push(FleetRegistry {
+            url: "https://other.example.com".into(),
+            packages: vec![FleetPackage {
+                name: "org.example.clock".into(),
+                version: "2.0.0-rc.1+build.4".into(),
+                archive_sha256: "0123456789abcdef".repeat(4),
+            }],
+        });
+        let encoded = text(&escaped);
+        assert!(compare_with_decoder(encoded.as_bytes()));
+
+        for (from, to) in [
+            (":1,", ":2,"),
+            (":1,", ":01,"),
+            (":12,", ":0,"),
+            (":12,", ":012,"),
+            (":12,", ":-1,"),
+            (":12,", ":18446744073709551616,"),
+            ("\"key_generation\":1,", "\"key_generation\":0,"),
+            ("\"key_generation\":1,", "\"key_generation\":34,"),
+            ("\"key_generation\":1,", "\"key_generation\":4294967296,"),
+            ("a\\\"b\\\\c", "a\\/b"),
+            ("a\\\"b\\\\c", "a\\u0061b"),
+            ("a\\\"b\\\\c", "a\\nb"),
+            ("\"remove\":[", "\"expires\":1,\"remove\":["),
+            ("\"packages\":[", "\"packages\":[],\"ignored\":["),
+        ] {
+            assert!(encoded.contains(from), "{from}");
+            assert!(!compare_with_decoder(
+                encoded.replacen(from, to, 1).as_bytes()
+            ));
+        }
+        // Registry URL at and above the 256-byte limit.
+        let mut max_url = list(1);
+        max_url.registries[0].url = format!("https://example.com/{}", "a".repeat(256 - 20));
+        let max_bytes = text(&max_url).into_bytes();
+        assert!(compare_with_decoder(&max_bytes));
+        let over_url = String::from_utf8(max_bytes)
+            .unwrap()
+            .replace("https://example.com/", "https://example.com/a");
+        assert!(!compare_with_decoder(over_url.as_bytes()));
+    }
+
+    #[test]
+    fn parser_agrees_with_the_decoder_after_each_small_change() {
+        let mut sample = list(12);
+        sample.registries[0].packages.truncate(1);
+        sample.registries[0].url = "https://example.com/a\"b\\c".into();
+        let bytes = text(&sample).into_bytes();
+        let mut accepted = 0;
+        for position in 0..bytes.len() {
+            accepted += usize::from(compare_with_decoder(&bytes[..position]));
+            let mut deleted = bytes.clone();
+            deleted.remove(position);
+            accepted += usize::from(compare_with_decoder(&deleted));
+            let mut doubled = bytes.clone();
+            doubled.insert(position, bytes[position]);
+            accepted += usize::from(compare_with_decoder(&doubled));
+            for replacement in *b"\"\\{}[],:/.019azA- \n\x00\x80\xff" {
+                let mut replaced = bytes.clone();
+                replaced[position] = replacement;
+                accepted += usize::from(compare_with_decoder(&replaced));
+            }
+        }
+        assert!(accepted > 100, "{accepted}");
     }
 }

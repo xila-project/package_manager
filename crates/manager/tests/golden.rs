@@ -107,14 +107,13 @@ fn golden_trust_chain_verifies_end_to_end() {
 fn golden_fleet_list_verifies_and_pins_the_archive() {
     const LIST: &[u8] = include_bytes!("../../../tests/fixtures/golden/fleet/1/north.list");
     const KEY: &[u8] = include_bytes!("../../../tests/fixtures/golden/test-fleet.pub");
-    let (list, key) = xila_package_manager::fleet::first_list(
-        "com.example.greenhouses",
-        "north",
-        &public_key(KEY),
-        LIST,
-    )
-    .unwrap();
-    assert_eq!(key.generation, 1);
+    let key = xila_package_manifest::PackageKey::new(1, &public_key(KEY)).unwrap();
+    let fleet = xila_package_manager::fleet::Fleet {
+        name: "com.example.greenhouses",
+        group: "north",
+        key: &key,
+    };
+    let list = fleet.verify_list(LIST, None).unwrap();
     let entry = xila_package_manifest::decode_registry_entry(ENTRY).unwrap();
     let package = list.packages().next().unwrap();
     assert_eq!(package.name, entry.name);

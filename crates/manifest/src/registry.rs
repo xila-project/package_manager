@@ -46,7 +46,9 @@ pub struct RegistryEntry {
     pub archive: Archive,
 }
 
-pub(crate) fn valid_key_identifier(value: &str) -> bool {
+/// Whether `value` is a 1 to 64 character lowercase ASCII key or group
+/// identifier without `-` at the start or at the end.
+pub fn valid_key_identifier(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 64
         && !value.starts_with('-')

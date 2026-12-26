@@ -43,10 +43,9 @@ error, continue with the next record. Save the new key only when the list is
 accepted, before you save the list. See
 [decision record 0034](../../documentation/decisions/0034-change-the-fleet-key-with-a-signed-record.md).
 
-A device that has no key generation yet uses `first_list`. The list selects
-packages and authorizes nothing: verify the registry entry and the archive as
-for each other installation. With the feature off, the crate contains no code
-for the lists. See
+The list selects packages and authorizes nothing: verify the registry entry and
+the archive as for each other installation. With the feature off, the crate
+contains no code for the lists. See
 [decision record 0033](../../documentation/decisions/0033-pin-exact-packages-in-fleet-lists.md).
 
 ## Design decisions
