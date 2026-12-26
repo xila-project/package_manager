@@ -36,6 +36,9 @@ pub const MAX_ROLE_KEYS: usize = 4;
 /// Maximum `index.json` size and file count. Small devices can skip the index
 /// and verify a single entry's own signature instead (without freshness).
 pub const MAX_INDEX_BYTES: usize = 1024 * 1024;
+/// Largest `index.json` that the installer of a device accepts. It is smaller
+/// than the limit of the format, because a device has less memory.
+pub const MAX_DEVICE_INDEX_BYTES: usize = 256 * 1024;
 pub const MAX_INDEX_FILES: usize = 8192;
 /// Maximum length of the reason of a withdrawal.
 pub const MAX_WITHDRAWAL_REASON_BYTES: usize = 96;

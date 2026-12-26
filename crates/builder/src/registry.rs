@@ -35,6 +35,9 @@ use xila_package_verification::{MAX_SIGNATURE_BYTES, Suite, SuitePublicKey};
 
 use crate::{Result, invalid, manifest_error, package_verification_error};
 
+mod download;
+pub use download::download;
+
 /// Checkout directory of the withdrawals. `withdrawals/<path>` withdraws the
 /// version of the entry `packages/<path>`.
 const WITHDRAWALS_DIRECTORY: &str = "withdrawals";
@@ -369,6 +372,10 @@ impl RootFile {
         let signature_file = signature_path(path);
         let signature = read_bounded(&signature_file, MAX_SIGNATURE_BYTES)
             .map_err(|error| failure(&signature_file, &error.to_string()))?;
+        Self::new(path, bytes, signature)
+    }
+
+    fn new(path: &Path, bytes: Vec<u8>, signature: Vec<u8>) -> Result<Self> {
         let root = decode_root(&bytes)
             .map_err(|error| failure(path, &manifest_error("invalid root", error).to_string()))?;
         Ok(Self {
@@ -1345,32 +1352,64 @@ pub fn repository(
     Ok(())
 }
 
-/// A copy of a signed registry, verified from the root key of a repository file
-/// as a device does. Only the files that the caller reads must be in the copy.
-#[cfg(feature = "fleet")]
-pub(crate) struct RegistryCopy {
-    site: PathBuf,
+/// Where a [`RegistryCopy`] reads the files of a signed registry.
+pub(crate) trait RegistryFiles {
+    /// The place of the registry file `relative`, for the messages.
+    fn location(&self, relative: &str) -> PathBuf;
+
+    /// Read `relative`, which must not have more than `limit` bytes.
+    fn read(&self, relative: &str, limit: usize) -> Result<Vec<u8>>;
+
+    /// Read `relative` and its detached signature.
+    fn read_signed(
+        &self,
+        relative: &str,
+        limit: usize,
+        signature_limit: usize,
+    ) -> Result<(Vec<u8>, Vec<u8>)> {
+        let signature = format!("{relative}{SIGNATURE_SUFFIX}");
+        Ok((
+            self.read(relative, limit)?,
+            self.read(&signature, signature_limit)?,
+        ))
+    }
+}
+
+/// The directory of a signed registry.
+impl RegistryFiles for PathBuf {
+    fn location(&self, relative: &str) -> PathBuf {
+        self.join(relative)
+    }
+
+    fn read(&self, relative: &str, limit: usize) -> Result<Vec<u8>> {
+        let path = self.join(relative);
+        read_bounded(&path, limit).map_err(|error| failure(&path, &error.to_string()))
+    }
+}
+
+/// A signed registry, verified from the root key of a repository file as a
+/// device does. It reads only the files that this verification needs.
+pub(crate) struct RegistryCopy<F = PathBuf> {
+    files: F,
     trusted: TrustedRoot,
     index: Index,
 }
 
-#[cfg(feature = "fleet")]
-impl RegistryCopy {
-    /// Authenticate the root and the index of `site`. An index that expired at
+impl<F: RegistryFiles> RegistryCopy<F> {
+    /// Authenticate the root and the index of `files`. An index that expired at
     /// the Unix time `now` is refused.
-    pub(crate) fn open(site: &Path, repository: &Repository, now: u64) -> Result<Self> {
-        let trusted = Self::root(site, repository)?;
-        let path = site.join(INDEX_PATH);
+    pub(crate) fn open(files: F, repository: &Repository, now: u64) -> Result<Self> {
+        let trusted = Self::root(&files, repository)?;
+        let (index, signature) = files.read_signed(
+            INDEX_PATH,
+            xila_package_manifest::MAX_DEVICE_INDEX_BYTES,
+            trusted.repository_signature_limit(),
+        )?;
         let index = trusted
-            .verify_index(
-                &read_bounded(&path, xila_package_manifest::MAX_INDEX_BYTES)?,
-                &read_bounded(&signature_path(&path), trusted.repository_signature_limit())?,
-                repository.index_version,
-                Some(now),
-            )
-            .map_err(|error| failure(&path, &error.to_string()))?;
+            .verify_index(&index, &signature, repository.index_version, Some(now))
+            .map_err(|error| failure(&files.location(INDEX_PATH), &error.to_string()))?;
         Ok(Self {
-            site: site.into(),
+            files,
             trusted,
             index,
         })
@@ -1378,7 +1417,7 @@ impl RegistryCopy {
 
     /// When the pinned key did not sign the current root, follow the published
     /// versions from the one that the repository file names.
-    fn root(site: &Path, repository: &Repository) -> Result<TrustedRoot> {
+    fn root(files: &F, repository: &Repository) -> Result<TrustedRoot> {
         let pinned = [repository
             .root_key_bytes()
             .map_err(|error| manifest_error("invalid root key", error))?];
@@ -1391,40 +1430,62 @@ impl RegistryCopy {
                 PolicyFloor::default(),
             )
         };
-        let path = site.join(ROOT_PATH);
-        let current = RootFile::read(&path)?;
-        let mut result = bootstrap(&current);
-        if matches!(result, Err(trust::Error::InvalidSignature)) && repository.root_version > 0 {
-            let read = |version| RootFile::read(&site.join(root_version_path(version)));
-            result = bootstrap(&read(repository.root_version)?);
-            for version in repository.root_version + 1..=current.version {
-                // The last version is the current root itself.
-                let next = if version == current.version {
-                    RootFile::read(&path)?
-                } else {
-                    read(version)?
-                };
-                result = result.and_then(|root| root.update(&next.bytes, &next.signature));
-            }
+        let read = |relative: &str| {
+            let (bytes, signature) =
+                files.read_signed(relative, MAX_MANIFEST_BYTES, MAX_SIGNATURE_BYTES)?;
+            RootFile::new(&files.location(relative), bytes, signature)
+        };
+        let refused = |relative: &str, error: trust::Error| {
+            failure(&files.location(relative), &error.to_string())
+        };
+        let current = read(ROOT_PATH)?;
+        let result = bootstrap(&current);
+        if !matches!(result, Err(trust::Error::InvalidSignature))
+            || !(1..current.version).contains(&repository.root_version)
+        {
+            return result.map_err(|error| refused(ROOT_PATH, error));
         }
-        result.map_err(|error| failure(&path, &error.to_string()))
+        // A root with a refused signature gives `current.version`, so it must not
+        // set the number of files. Stop at the first step without a trusted
+        // signature, as a device does.
+        let mut trusted: Option<TrustedRoot> = None;
+        for version in repository.root_version..current.version {
+            let path = root_version_path(version);
+            let file = read(&path)?;
+            let step = match &trusted {
+                None => bootstrap(&file),
+                Some(previous) => previous.update(&file.bytes, &file.signature),
+            }
+            .map_err(|error| refused(&path, error))?;
+            if step.version() != version {
+                return Err(failure(
+                    &files.location(&path),
+                    &format!("the file holds version {}", step.version()),
+                ));
+            }
+            trusted = Some(step);
+        }
+        trusted
+            .expect("the range of versions is not empty")
+            .update(&current.bytes, &current.signature)
+            .map_err(|error| refused(ROOT_PATH, error))
     }
 
     /// The verified entry of `name` at `version`.
     pub(crate) fn entry(&self, name: &str, version: &str) -> Result<RegistryEntry> {
         let relative = trust::entry_path(name, version);
-        let path = self.site.join(&relative);
+        let path = self.files.location(&relative);
         // Read only a path of the signed index.
         if self.index.file(&relative).is_none() {
             return Err(failure(
-                &self.site,
+                &self.files.location(INDEX_PATH),
                 // The names can come from a file of another person.
                 &format!("the registry does not list {name:?} {version:?}"),
             ));
         }
-        let bytes = read_bounded(&path, MAX_MANIFEST_BYTES)?;
-        let signature = read_bounded(
-            &signature_path(&path),
+        let (bytes, signature) = self.files.read_signed(
+            &relative,
+            MAX_MANIFEST_BYTES,
             self.trusted.repository_signature_limit(),
         )?;
         let entry = trust::check_listed(&self.index, &relative, &bytes)
@@ -1434,6 +1495,41 @@ impl RegistryCopy {
             return Err(failure(&path, "entry of another package or version"));
         }
         Ok(entry)
+    }
+
+    /// Verify the rotation records from the first key of the package to the key
+    /// of `entry`. A device reads those after the key that it installed.
+    fn verify_rotations(&self, entry: &RegistryEntry) -> Result<()> {
+        let mut records = Vec::new();
+        for generation in 2..=entry.package_key.generation {
+            let relative = trust::rotation_path(&entry.name, generation);
+            let path = self.files.location(&relative);
+            if self.index.file(&relative).is_none() {
+                return Err(failure(&path, "the registry does not list this rotation"));
+            }
+            let (bytes, signature) =
+                self.files
+                    .read_signed(&relative, MAX_ROTATION_BYTES, MAX_SIGNATURE_BYTES)?;
+            trust::check_listed(&self.index, &relative, &bytes)
+                .map_err(|error| failure(&path, &error.to_string()))?;
+            records.push((bytes, signature));
+        }
+        let Some((first, _)) = records.first() else {
+            return Ok(());
+        };
+        let first = PackageKey {
+            generation: 1,
+            public_key: decode_rotation(first)
+                .map_err(|error| manifest_error("invalid rotation", error))?
+                .previous_key,
+        };
+        let rotations: Vec<_> = records
+            .iter()
+            .map(|(bytes, signature)| trust::SignedRotation { bytes, signature })
+            .collect();
+        self.trusted
+            .verify_key_continuity(&entry.name, &first, &entry.package_key, &rotations)
+            .map_err(|error| invalid(&format!("{}: rotations: {error}", entry.name)).into())
     }
 }
 

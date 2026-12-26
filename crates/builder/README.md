@@ -613,6 +613,47 @@ xila-package fleet device ./site north https://fleet.example.com ./fleet.pub ./i
 
 See [Run a fleet](../../documentation/run-a-fleet.md) for the complete procedure.
 
+### 9. Get the registry files for a device without a network
+
+A device without a network installs an archive with
+`package install ARCHIVE --registry-files DIRECTORY`. This command makes the
+directory on a computer:
+
+```sh
+# xila.json is the repository file of the device: the address and the root key.
+xila-package registry download ./xila.json ./clock-0.5.2.xpk ./registry-files
+```
+
+Take the repository file from the storage image of the device, or write it with
+`registry repository`. The command reads the name and the version from the
+archive. It downloads only the files that the device can need, with their
+signatures, at their paths in the registry:
+
+- `root.json` and `index.json`;
+- the entry of this version;
+- each rotation record of the package, up to the key of this version;
+- `roots/<version>.json` from the `root_version` of the repository file, only when
+  its key did not sign the present root.
+
+The command verifies the files as the device does, then the archive against its
+entry. After an error it writes no directory. It also refuses an index that has
+expired, a withdrawn version and an existing output directory.
+
+The index expires, so download the files again for each installation. The device
+verifies everything again. It can still refuse the files when it accepted a later
+root or index before.
+
+**A device without a network does not learn that the registry removed a repository
+key.** A root has no expiry date. The device and this command accept each signed
+root from the `root_version` of the repository file. A person who has a removed key
+can thus prepare files with the older root, and the device accepts them. Only HTTPS
+protects the download against an older root. Run this command yourself, and do not
+use a directory from another person. The command prints the version of the root:
+compare it with the version that the registry publishes.
+
+The command needs `curl` in `PATH`. It ignores the configuration file of `curl`,
+uses only HTTPS and follows at most 5 redirects.
+
 ## Compatibility and scope
 
 The legacy `xila-package manifest generate/update` and
@@ -649,3 +690,4 @@ Neither feature is part of this host-side build implementation.
 - [0013. Declare the minimum Xila version in packages instead of an ABI number](../../documentation/decisions/0013-xila-version-instead-of-abi-number.md)
 - [0014. Use reverse-DNS identifiers with signed namespace files](../../documentation/decisions/0014-reverse-dns-identifiers-and-namespace-files.md)
 - [0023. Remap local source paths in package builds](../../documentation/decisions/0023-remap-source-paths.md)
+- [0040. Download the registry files for a device without a network](../../documentation/decisions/0040-download-the-registry-files-for-a-device-without-a-network.md)

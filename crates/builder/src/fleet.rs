@@ -513,7 +513,7 @@ fn open_registry(directory: &Path, url: &str, now: u64) -> Result<RegistryCopy> 
             &format!("no repository file has the address {url:?}"),
         )
     })?;
-    RegistryCopy::open(&path.with_extension(""), &repository, now)
+    RegistryCopy::open(path.with_extension(""), &repository, now)
 }
 
 /// Verify each list of `site` with the newest fleet key. `public_key` must be
@@ -1128,7 +1128,12 @@ mod tests {
         owner.add_registry("other", "https://other.example.com");
         fs::rename(&site, owner.path("registries/previous")).unwrap();
         fs::rename(owner.path("registries/other"), &site).unwrap();
-        assert!(sign().contains("root.json"));
+        // The repository file has the version of the present root. A device then
+        // does not read `roots/`, so its absence must not change the error.
+        fs::remove_dir_all(site.join("roots")).unwrap();
+        let error = sign();
+        assert!(error.contains("root.json"), "{error}");
+        assert!(error.contains("not made by a trusted key"), "{error}");
         assert!(!owner.path("site").exists());
     }
 
