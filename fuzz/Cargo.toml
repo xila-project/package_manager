@@ -18,7 +18,7 @@ libfuzzer-sys = "0.4"
 miniserde = { version = "0.1.46", default-features = false }
 ed25519-dalek = { version = "3.0", default-features = false }
 xila-package-manifest = { path = "../crates/manifest", features = [
-  "fleet",
+  "fleet-report",
   "presentation",
 ] }
 xila-package-bundle = { path = "../crates/bundle" }
@@ -101,3 +101,7 @@ path = "fuzz_targets/presentation.rs"
 [[bin]]
 name = "fleet_list"
 path = "fuzz_targets/fleet_list.rs"
+
+[[bin]]
+name = "fleet_report"
+path = "fuzz_targets/fleet_report.rs"

@@ -198,6 +198,70 @@ leave the fleet on the device, and [add the device again](#add-a-device-that-alr
 | The key is stolen, and the server is safe | Do the steps above at once |
 | The key and the server are stolen | Take the server back first, then do the steps above. A device that accepted a list of the thief's new key needs a visit |
 
+## Receive the reports of the devices
+
+A device can send a report after a check of its list. The report is off by default. A
+firmware needs its own Cargo feature for it, and a device needs the file
+`fleet.report` beside `fleet.json`. A fleet list cannot set or change this file.
+
+```json
+{"format_version":1,"address":"https://fleet.example.com/reports","credential":"Bearer <token>"}
+```
+
+Give each device another token, so that the receiver knows which device sent a report.
+Protect this file as `fleet.credential`: only root must be able to read it.
+
+The receiver is an HTTPS address that accepts a `POST` with a JSON body. A device
+writes at most 2,048 bytes now. Accept 8,192 bytes, because a later device can send
+more. The [description of the members](../crates/manifest/README.md#fleet-reports) and
+an [example](../tests/fixtures/golden/fleet/report.json) are in the repository.
+
+A report has no name of a network, no serial number, no message, and nothing about a
+package that is not in the list. The receiver learns these facts:
+
+- which device sent the report, from its token;
+- its fleet, its group, its saved list, and the target and the version of Xila;
+- the packages that differ from the list, and the reasons;
+- the installed version of each package of the list, also if a person installed this
+  version from another source;
+- when the device starts and when it is off, because a report arrives after each start
+  and at least once each day;
+- the network address of the connection, and thus the approximate place of the device.
+
+If another person uses the device, tell this person which facts you receive.
+
+| `result` | Meaning |
+|---|---|
+| `complete` | Each package is the one of the list |
+| `incomplete` | A minimum of one package differs. `packages` has the reasons |
+| `restart-needed` | The packages are correct. A service still runs its previous program |
+| `list-refused` | The device refused the list, for example because of its signature or its version |
+| `list-unavailable` | The fleet source gave no list. Look at the server and at the network of the device |
+| `failed` | The check stopped because of a problem of the device, for example its storage. Read the message on the device |
+
+With the last three results, the device compared nothing. An empty `packages` then does
+not mean that the packages are correct. A device without a usable `fleet.json` sends
+nothing, so examine a device whose reports stop.
+
+| `reason` | Usual action |
+|---|---|
+| `registry-unknown` | Add the registry to the device, or correct its address in the list |
+| `not-listed` | Select a version that the registry lists for this device and did not withdraw |
+| `incompatible` | Select a version for this target and this version of Xila |
+| `verification-failed` | Look at the expiry date and the signature of the registry index. Then compare the list with the registry |
+| `other-source` | Remove the package with one list, then install it with the next one |
+| `key-refused` | Select a version that the present package key signed |
+| `services-refused` | Approve the services in `fleet.json`, or select another package |
+| `download-failed` | Look at the server of the registry and at the network of the device |
+| `storage-failed` | Remove a package, or examine the storage of the device |
+| `removal-pending` | Correct the other packages first |
+| `failed` | Read the message on the device |
+
+A later version can send other members and words. A receiver must ignore the members,
+and show the words, that it does not know. A report gives information only. A person
+who has the token of a device can send a false one, so do not sign a list because of a
+report alone.
+
 ## Limits
 
 - A list has no expiry date. A server that shows an old list stops the updates,

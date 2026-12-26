@@ -104,6 +104,34 @@ feature off. With the feature off the crate contains no code for the lists.
 | `registries` | each address one time, with at least one package |
 | `packages` and `remove` | at most 32 names together, each name one time |
 
+## Fleet reports
+
+The `fleet-report` feature adds the report of a device to the owner of its fleet
+([decision record 0045](../../documentation/decisions/0045-report-the-result-of-a-fleet-list.md)).
+`FleetReportEncoder` writes it on the device, and `decode_fleet_report` reads it on
+the computer that receives it. With the feature off the crate contains no code for
+the reports.
+
+| Member | Content |
+|---|---|
+| `format_version` | 1. A new member or a new word keeps it |
+| `fleet`, `group` | the names of the fleet list |
+| `target` | the Rust target triple of the firmware |
+| `version` | the version of Xila |
+| `list` | `key_generation`, `version` and `sha256` of the saved list, or `null` |
+| `packages` | the packages that differ from the list: `name`, installed `version` (empty if not installed or not known) and `reason` |
+| `more_packages` | number of differences without a place in `packages` |
+| `result` | one word |
+
+A device writes at most 2048 bytes. A receiver accepts at most 8192 bytes, for a later
+device with more members. A word has 1 to 32 characters `a`-`z`, `0`-`9` and `-`. The
+words are the values of `FleetReportResult` and `FleetReportReason`. A reader must
+accept members and words that it does not know.
+
+`FleetReportDestination` is the file `fleet.report` of a device: the HTTPS address
+that receives the report, and the value of the `Authorization` header. The address has
+no user name and no password.
+
 ## Example
 
 ```rust

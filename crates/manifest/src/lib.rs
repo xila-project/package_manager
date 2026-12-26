@@ -8,6 +8,8 @@ pub mod capability;
 pub mod developer;
 #[cfg(feature = "fleet")]
 pub mod fleet;
+#[cfg(feature = "fleet-report")]
+pub mod fleet_report;
 mod indexed;
 pub mod metadata;
 pub mod namespace;
@@ -144,6 +146,12 @@ pub enum Error {
     /// The fleet file of a device is malformed.
     #[cfg(feature = "fleet")]
     InvalidFleetConfiguration,
+    /// The report of a device is malformed or outside its limits.
+    #[cfg(feature = "fleet-report")]
+    InvalidFleetReport,
+    /// The file with the destination of the reports is malformed.
+    #[cfg(feature = "fleet-report")]
+    InvalidFleetReportDestination,
 }
 
 /// A complete Xila archive manifest describing identity and every payload file.

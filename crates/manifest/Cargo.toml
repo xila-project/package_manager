@@ -21,3 +21,6 @@ presentation = []
 # Fleet lists for a group of devices (decision record 0033). A device that does
 # not follow a list leaves this feature off.
 fleet = []
+# The report of a device to the owner of its fleet (decision record 0045). A
+# device that sends no report leaves this feature off.
+fleet-report = ["fleet"]
