@@ -89,14 +89,8 @@ impl RegistryEntry {
         Ok(entry)
     }
 
+    /// Check the content. Only [`encode_registry_entry`] checks `$schema`.
     pub fn validate(&self) -> Result<(), Error> {
-        if self
-            .schema
-            .as_deref()
-            .is_some_and(|url| url != REGISTRY_ENTRY_SCHEMA_URL)
-        {
-            return Err(Error::InvalidSchema);
-        }
         if self.format_version != REGISTRY_FORMAT_VERSION {
             return Err(Error::UnsupportedVersion);
         }
@@ -169,6 +163,7 @@ pub fn decode_registry_entry(bytes: &[u8]) -> Result<RegistryEntry, Error> {
 }
 
 pub fn encode_registry_entry(entry: &RegistryEntry) -> Result<String, Error> {
+    crate::require_schema(entry.schema.as_deref(), REGISTRY_ENTRY_SCHEMA_URL)?;
     entry.validate()?;
     let json = miniserde::json::to_string(entry);
     if json.len() > MAX_MANIFEST_BYTES {

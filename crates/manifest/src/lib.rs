@@ -305,15 +305,18 @@ pub(crate) fn validate_target(target: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// Validate the fields of a manifest other than its file inventory.
-pub(crate) fn validate_head(manifest: &Manifest) -> Result<(), Error> {
-    if manifest
-        .schema
-        .as_deref()
-        .is_some_and(|url| url != SCHEMA_URL)
-    {
+/// Require the `$schema` of a document that a host writes to be `url`, if it is
+/// present. A device ignores this text (decision record 0041).
+pub(crate) fn require_schema(schema: Option<&str>, url: &str) -> Result<(), Error> {
+    if schema.is_some_and(|schema| schema != url) {
         return Err(Error::InvalidSchema);
     }
+    Ok(())
+}
+
+/// Validate the fields of a manifest other than `$schema` and its file
+/// inventory.
+pub(crate) fn validate_head(manifest: &Manifest) -> Result<(), Error> {
     if manifest.format_version != FORMAT_VERSION {
         return Err(Error::UnsupportedVersion);
     }
@@ -377,6 +380,7 @@ pub(crate) fn add_entry_size(total: u64, entry: &ManifestFile) -> Result<u64, Er
 
 /// Validate structural constraints; this does not authenticate publishers.
 pub fn validate(manifest: &Manifest) -> Result<(), Error> {
+    require_schema(manifest.schema.as_deref(), SCHEMA_URL)?;
     validate_head(manifest)?;
     let mut total = 0_u64;
     for (i, entry) in manifest.files.iter().enumerate() {
@@ -453,6 +457,9 @@ fn compare<'b>(
 }
 
 /// Compare canonical JSON a field at a time to avoid a second document buffer.
+///
+/// Use it for bytes that no trusted key signed. A device accepts added members
+/// in signed bytes (decision record 0041).
 pub fn require_canonical(value: &impl Serialize, bytes: &[u8]) -> Result<(), Error> {
     let mut remaining = bytes;
     compare(value, &mut remaining, None)?;

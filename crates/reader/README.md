@@ -49,8 +49,9 @@ the whole inventory next to the JSON. The heap use of the manifest is about
 its size. The reader also keeps the caller's 512-byte block and a temporary
 buffer for the detached signature, bounded by the expected suite. It releases
 the signature before streaming the payload and keeps the manifest bytes until
-the caller drops the result of `finish()`. Both modes, with or without a
-trusted key, require the manifest to be canonical JSON.
+the caller drops the result of `finish()`. Without a trusted key, the manifest
+must be canonical JSON. With a key, the reader ignores unknown members
+([decision record 0041](../../documentation/decisions/0041-accept-added-members-in-signed-documents.md)).
 `IndexedManifest::to_manifest()` builds the complete `Manifest` when a caller
 needs it and has the heap for it. `file`, `files` and `to_manifest` return an
 error when the stored bytes do not decode. `file` also returns this error for

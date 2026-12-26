@@ -64,14 +64,8 @@ pub struct Rotation {
 }
 
 impl Rotation {
+    /// Check the content. Only [`encode_rotation`] checks `$schema`.
     pub fn validate(&self) -> Result<(), Error> {
-        if self
-            .schema
-            .as_deref()
-            .is_some_and(|schema| schema != ROTATION_SCHEMA_URL)
-        {
-            return Err(Error::InvalidSchema);
-        }
         if self.format_version != ROTATION_FORMAT_VERSION {
             return Err(Error::UnsupportedVersion);
         }
@@ -106,6 +100,7 @@ pub fn decode_rotation(bytes: &[u8]) -> Result<Rotation, Error> {
 }
 
 pub fn encode_rotation(rotation: &Rotation) -> Result<String, Error> {
+    crate::require_schema(rotation.schema.as_deref(), ROTATION_SCHEMA_URL)?;
     rotation.validate()?;
     Ok(miniserde::json::to_string(rotation))
 }
@@ -144,7 +139,8 @@ mod tests {
         let mut record = rotation();
         assert_eq!(record.validate(), Ok(()));
         record.schema = Some("https://example.invalid/schema.json".into());
-        assert_eq!(record.validate(), Err(Error::InvalidSchema));
+        assert_eq!(record.validate(), Ok(()));
+        assert_eq!(encode_rotation(&record), Err(Error::InvalidSchema));
         record.schema = None;
         record.format_version += 1;
         assert_eq!(record.validate(), Err(Error::UnsupportedVersion));

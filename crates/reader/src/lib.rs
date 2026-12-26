@@ -111,8 +111,8 @@ fn inspect_internal(bytes: &[u8], trusted: Option<&SuitePublicKey>) -> Result<Ma
     }
     // With a key, decode only the bytes that it signed.
     let manifest = xila_package_manifest::decode(raw_manifest).map_err(Error::from_manifest)?;
-    // The streaming reader requires canonical JSON with and without a key.
-    // The host must refuse the same unsigned packages as the device.
+    // The host is for the publisher, so it requires canonical JSON also with a key
+    // (decision record 0041).
     xila_package_manifest::require_canonical(&manifest, raw_manifest)
         .map_err(Error::from_manifest)?;
 
