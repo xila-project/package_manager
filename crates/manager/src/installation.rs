@@ -36,7 +36,7 @@
 //! every temporary entry of the bundles directory. No background task is
 //! needed: running recovery before the next package operation is enough.
 
-use alloc::{format, string::String, vec::Vec};
+use alloc::{boxed::Box, format, string::String, vec::Vec};
 use core::fmt;
 
 use crate::trust::{SignedRotation, parse_package_key, verify_key_continuity};
@@ -233,7 +233,7 @@ pub enum Activated {
     Installed,
     Upgraded {
         /// `None` for a bundle installed without an origin (seeded in the image).
-        previous: Option<Origin>,
+        previous: Option<Box<Origin>>,
     },
 }
 
@@ -320,6 +320,17 @@ pub fn check_upgrade<E>(
     rotations: &[SignedRotation<'_>],
     mode: Mode,
 ) -> core::result::Result<(), Error<E>> {
+    check_upgrade_order(installed, offered, rotations, mode).map(|_| ())
+}
+
+/// Like [`check_upgrade`], returning whether `offered` is strictly newer than
+/// `installed`.
+fn check_upgrade_order<E>(
+    installed: Installed<'_>,
+    offered: &Origin,
+    rotations: &[SignedRotation<'_>],
+    mode: Mode,
+) -> core::result::Result<bool, Error<E>> {
     offered.validate()?;
     let (origin, version) = match installed {
         Installed::Recorded(origin) => {
@@ -334,14 +345,18 @@ pub fn check_upgrade<E>(
         }
         Installed::Unrecorded(version) => (None, version),
     };
-    let accepted = match (
+    let (accepted, newer) = match (
         SemanticVersion::parse(version),
         SemanticVersion::parse(&offered.version),
     ) {
         (Some(installed), Some(offered)) => {
-            offered > installed || (mode == Mode::UpgradeOrDowngrade && offered != installed)
+            let newer = offered > installed;
+            (
+                newer || (mode == Mode::UpgradeOrDowngrade && offered != installed),
+                newer,
+            )
         }
-        _ => false,
+        _ => (false, false),
     };
     if !accepted {
         return Err(Error::NotNewer {
@@ -350,7 +365,7 @@ pub fn check_upgrade<E>(
         });
     }
     let Some(installed) = origin else {
-        return Ok(());
+        return Ok(newer);
     };
     if installed.name != offered.name {
         return Err(Error::Record(manifest::Error::InvalidIdentifier));
@@ -370,7 +385,7 @@ pub fn check_upgrade<E>(
         verify_key_continuity(&offered.name, installed_key, offered_key, rotations)
             .map_err(Error::PackageKey)?;
     }
-    Ok(())
+    Ok(newer)
 }
 
 async fn pending<S: Storage>(storage: &mut S, layout: &Layout<'_>) -> Result<(), S::Error> {
@@ -568,20 +583,48 @@ fn transaction(operation: Operation, name: &str) -> Transaction {
     }
 }
 
+/// Set the rollback fields on `offered` after an upgrade check succeeded.
+///
+/// Only an authenticated upgrade to a strictly newer version that keeps the
+/// same repository and package key records the replaced version and digest.
+/// Fresh installations, downgrades, key rotations, key discards, untrusted
+/// local installations and bundles without a previous origin leave them `None`.
+fn set_previous(mode: Mode, newer: bool, previous_origin: Option<&Origin>, offered: &mut Origin) {
+    if !newer || mode == Mode::UpgradeDiscardingKey {
+        return;
+    }
+    let Some(old) = previous_origin else {
+        return;
+    };
+    // `check_upgrade` accepted the same repository.
+    if old.package_key.is_none() || old.package_key != offered.package_key {
+        return;
+    }
+    offered.previous_version = Some(old.version.clone());
+    offered.previous_archive_sha256 = Some(old.archive_sha256.clone());
+}
+
 /// Make the verified, sealed bundle in `staging` (a name inside the bundles
 /// directory) the installed version of `origin.name`. The origin must record
 /// the key that verified the staged archive. For an upgrade that changes the
 /// key, pass the signed rotation records since the installed generation. The
 /// origin version must be the version in the staged manifest: [`recover`]
 /// compares them.
+///
+/// Any `previous_version` and `previous_archive_sha256` passed in `origin` are
+/// ignored: `activate` records the replaced version and archive digest on an
+/// authenticated same-key upgrade to a strictly newer version, and clears them
+/// otherwise.
 pub async fn activate<S: Storage>(
     storage: &mut S,
     layout: &Layout<'_>,
     staging: &str,
-    origin: Origin,
+    mut origin: Origin,
     mode: Mode,
     rotations: &[SignedRotation<'_>],
 ) -> Result<Activated, S::Error> {
+    origin.previous_version = None;
+    origin.previous_archive_sha256 = None;
     origin.validate()?;
     if let Some(key) = &origin.package_key {
         parse_package_key(key).map_err(Error::PackageKey)?;
@@ -624,10 +667,11 @@ pub async fn activate<S: Storage>(
                     Installed::Unrecorded(&version)
                 }
             };
-            check_upgrade(current, &origin, rotations, mode)?;
+            let newer = check_upgrade_order(current, &origin, rotations, mode)?;
+            set_previous(mode, newer, previous_origin.as_ref(), &mut origin);
             let mut journal = transaction(Operation::Upgrade, &name);
             journal.previous = Some(format!("{PREVIOUS_PREFIX}{name}"));
-            journal.previous_origin = previous_origin.clone();
+            journal.previous_origin = previous_origin;
             journal
         }
     };
@@ -637,7 +681,7 @@ pub async fn activate<S: Storage>(
         Outcome::RolledBack => Err(Error::InvalidStaging),
         Outcome::Completed if mode == Mode::Install => Ok(Activated::Installed),
         Outcome::Completed => Ok(Activated::Upgraded {
-            previous: previous_origin,
+            previous: journal.previous_origin.map(Box::new),
         }),
     }
 }
@@ -655,10 +699,9 @@ pub async fn remove<S: Storage>(
     if !storage.exists(&layout.bundle(name)).await.map_err(failed)? {
         return Err(Error::NotInstalled);
     }
-    let previous_origin = origin(storage, layout, name).await?;
-    journal.previous_origin = previous_origin.clone();
+    journal.previous_origin = origin(storage, layout, name).await?;
     execute(storage, layout, &journal).await?;
-    Ok(previous_origin)
+    Ok(journal.previous_origin)
 }
 
 /// Finish or undo an interrupted transaction, then delete every temporary
@@ -729,6 +772,8 @@ mod tests {
                 )
                 .unwrap(),
             ),
+            previous_version: None,
+            previous_archive_sha256: None,
         }
     }
 

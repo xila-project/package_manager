@@ -105,6 +105,21 @@ class RegistryTrustSchemaTests(unittest.TestCase):
                 self.assertFalse(REPOSITORY_VALIDATOR.is_valid(dict(REPOSITORY_FIXTURE, **{key: value})))
         self.assertFalse(ORIGIN_VALIDATOR.is_valid(dict(ORIGIN_FIXTURE, archive_sha256="x")))
         self.assertFalse(ORIGIN_VALIDATOR.is_valid(dict(ORIGIN_FIXTURE, package_key=None)))
+        previous = {"previous_version": "0.0.9", "previous_archive_sha256": "b" * 64}
+        ORIGIN_VALIDATOR.validate(dict(ORIGIN_FIXTURE, **previous))
+        ORIGIN_VALIDATOR.validate(dict(ORIGIN_FIXTURE, repository=None, **previous))
+        for invalid in [
+            dict(ORIGIN_FIXTURE, repository=None, package_key=None, **previous),
+            dict(ORIGIN_FIXTURE, previous_version="0.0.9"),
+            dict(ORIGIN_FIXTURE, previous_archive_sha256="b" * 64),
+            dict(ORIGIN_FIXTURE, previous_version=None, previous_archive_sha256=None),
+            dict(ORIGIN_FIXTURE, **{**previous, "previous_version": ""}),
+            dict(ORIGIN_FIXTURE, **{**previous, "previous_version": "0.0.9/bad"}),
+            dict(ORIGIN_FIXTURE, **{**previous, "previous_archive_sha256": "B" * 64}),
+            dict(ORIGIN_FIXTURE, **{**previous, "previous_archive_sha256": "b" * 63}),
+        ]:
+            with self.subTest(invalid=invalid):
+                self.assertFalse(ORIGIN_VALIDATOR.is_valid(invalid))
 
     def test_rotation(self):
         schema = load("schemas/registry-rotation.schema.json")
@@ -127,12 +142,24 @@ class RegistryTrustSchemaTests(unittest.TestCase):
         TRANSACTION_VALIDATOR.validate(
             dict(TRANSACTION_FIXTURE, operation="remove", staging=None, previous=".removing-dev.xila.clock", origin=None)
         )
+        TRANSACTION_VALIDATOR.validate(
+            dict(
+                TRANSACTION_FIXTURE,
+                origin=dict(
+                    TRANSACTION_FIXTURE["origin"],
+                    previous_version="0.1.0",
+                    previous_archive_sha256="a" * 64,
+                ),
+            )
+        )
         for key, value in [
             ("operation", "downgrade"),
             ("staging", "../system"),
             ("staging", ".incoming-a/b"),
             ("previous", "/applications/bundles/dev.xila.clock"),
             ("origin", dict(ORIGIN_FIXTURE, archive_sha256="x")),
+            ("origin", dict(ORIGIN_FIXTURE, previous_version="0.0.9")),
+            ("origin", dict(ORIGIN_FIXTURE, repository=None, package_key=None, previous_version="0.0.9", previous_archive_sha256="a" * 64)),
             ("format_version", 1),
         ]:
             with self.subTest(key=key, value=value):

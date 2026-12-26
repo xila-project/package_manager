@@ -169,6 +169,8 @@ mod tests {
                 generation: 1,
                 public_key: "ed25519:6D1cvlGzCAITQrmkWjJgn97DW1s6p3zvDNe8a87pcbc=".into(),
             }),
+            previous_version: None,
+            previous_archive_sha256: None,
         }
     }
 
