@@ -26,14 +26,14 @@ use xila_package_manifest::{
     encode_root, encode_rotation, root_version_path, valid_withdrawal_reason,
 };
 use xila_package_manifest::{
-    PRESENTATION_DOMAIN, Presentation, decode_presentation,
+    PRESENTATION_DOMAIN, Presentation, decode_index, decode_presentation, encode_presentation,
     presentation::{MAX_PRESENTATION_BYTES, presentation_path},
     trust::valid_listed_path,
     valid_identifier,
 };
 use xila_package_verification::{MAX_SIGNATURE_BYTES, Suite, SuitePublicKey};
 
-use crate::{Result, invalid, manifest_error, package_verification_error};
+use crate::{Result, invalid, manifest_error, package_verification_error, require_exact};
 
 mod download;
 pub use download::download;
@@ -113,12 +113,14 @@ fn verify_archive(entry: &RegistryEntry, bytes: &[u8]) -> Result<()> {
 
 fn read_entry(path: &Path) -> Result<RegistryEntry> {
     let bytes = read_bounded(path, MAX_MANIFEST_BYTES)?;
-    decode_registry_entry(&bytes).map_err(|error| {
+    let entry = decode_registry_entry(&bytes).map_err(|error| {
         failure(
             path,
             &manifest_error("invalid registry entry", error).to_string(),
         )
-    })
+    })?;
+    require_exact(path.display(), encode_registry_entry(&entry), &bytes)?;
+    Ok(entry)
 }
 
 /// Check that `entry` describes exactly `archive`, signed by the pinned key.
@@ -366,13 +368,17 @@ struct RootFile {
 }
 
 impl RootFile {
+    /// Read a root of this publisher, which must have its exact text.
     fn read(path: &Path) -> Result<Self> {
         let bytes = read_bounded(path, MAX_MANIFEST_BYTES)
             .map_err(|error| failure(path, &error.to_string()))?;
         let signature_file = signature_path(path);
         let signature = read_bounded(&signature_file, MAX_SIGNATURE_BYTES)
             .map_err(|error| failure(&signature_file, &error.to_string()))?;
-        Self::new(path, bytes, signature)
+        let root = Self::new(path, bytes, signature)?;
+        let encoded = decode_root(&root.bytes).and_then(|root| encode_root(&root));
+        require_exact(path.display(), encoded, &root.bytes)?;
+        Ok(root)
     }
 
     fn new(path: &Path, bytes: Vec<u8>, signature: Vec<u8>) -> Result<Self> {
@@ -461,6 +467,7 @@ fn read_presentations(root: &Path) -> Result<Vec<PresentationFile>> {
                 &manifest_error("invalid presentation document", error).to_string(),
             )
         })?;
+        require_exact(path.display(), encode_presentation(&presentation), &bytes)?;
         let relative = relative_path(root, &path)?;
         if relative != presentation_path(&presentation.name, &presentation.version) {
             return Err(failure(
@@ -1013,6 +1020,7 @@ fn write_signed_site(
                         &manifest_error("invalid registry entry", error).to_string(),
                     )
                 })?;
+                require_exact(path.display(), encode_registry_entry(&entry), &bytes)?;
                 let signature = key.sign_document(ENTRY_DOMAIN, &bytes)?;
                 catalog_entries.push((relative.to_owned(), entry));
                 (bytes, signature)
@@ -1562,14 +1570,16 @@ pub fn verify_signed(site: &Path, root_public_key: &Path, now: Option<u64>) -> R
         ))
         .into());
     }
-    let (index, index_signature) = read_signed(
+    let (index_bytes, index_signature) = read_signed(
         INDEX_PATH,
         xila_package_manifest::MAX_INDEX_BYTES,
         trusted.repository_signature_limit(),
     )?;
     let index = trusted
-        .verify_index(&index, &index_signature, 0, now)
+        .verify_index(&index_bytes, &index_signature, 0, now)
         .map_err(|error| invalid(&format!("{INDEX_PATH}: {error}")))?;
+    let encoded = decode_index(&index_bytes).and_then(|index| encode_index(&index));
+    require_exact(INDEX_PATH, encoded, &index_bytes)?;
 
     let mut present = Vec::new();
     for directory in ["packages", "rotations"] {
@@ -1606,6 +1616,7 @@ pub fn verify_signed(site: &Path, root_public_key: &Path, now: Option<u64>) -> R
             // A withdrawn version stays published, so check its entry too.
             trust::check_file(file, &bytes).map_err(fail)?;
             let entry = trusted.verify_entry(&bytes, &signature).map_err(fail)?;
+            require_exact(&file.path, encode_registry_entry(&entry), &bytes)?;
             history.add_entry(&file.path, entry)?;
         }
     }
@@ -1647,6 +1658,7 @@ pub fn verify_signed(site: &Path, root_public_key: &Path, now: Option<u64>) -> R
         let presentation = trusted
             .verify_presentation(&bytes, &signature, &name, version)
             .map_err(|error| invalid(&format!("{relative}: {error}")))?;
+        require_exact(relative, encode_presentation(&presentation), &bytes)?;
         let listed = trust::entry_path(&presentation.name, &presentation.version);
         if *relative != presentation_path(&presentation.name, &presentation.version)
             || index.file(&listed).is_none()
@@ -2031,6 +2043,44 @@ mod tests {
         fs::rename(&moved, &signed).unwrap();
         fs::rename(signature_path(&moved), signature_path(&signed)).unwrap();
         verify_signed(&site, &keys.root_public, None).unwrap();
+        let refuses_added_member = |path: &Path, domain, seed: &Path| {
+            let files = [path.to_path_buf(), signature_path(path)];
+            let saved = files.each_ref().map(|file| fs::read(file).unwrap());
+            let text = String::from_utf8(saved[0].clone()).unwrap();
+            let text = format!("{},\"added\":1}}", text.strip_suffix('}').unwrap());
+            let key = crate::key::read_signing_key(seed).unwrap();
+            let signature = key.sign_document(domain, text.as_bytes()).unwrap();
+            fs::write(&files[0], text).unwrap();
+            fs::write(&files[1], signature).unwrap();
+            let error = verify_signed(&site, &keys.root_public, None).unwrap_err();
+            assert!(error.to_string().contains("canonical"), "{error}");
+            for (file, bytes) in files.iter().zip(saved) {
+                fs::write(file, bytes).unwrap();
+            }
+        };
+        let root = site.join(ROOT_PATH);
+        refuses_added_member(&root, ROOT_DOMAIN, &keys.root_seed);
+        let index = site.join(INDEX_PATH);
+        refuses_added_member(&index, INDEX_DOMAIN, &keys.repository_seed);
+        refuses_added_member(&signed, PRESENTATION_DOMAIN, &keys.repository_seed);
+        verify_signed(&site, &keys.root_public, None).unwrap();
+        // The other commands of a publisher refuse another text too.
+        let refuses_another_text = |path: &Path, read: &dyn Fn(&Path) -> Result<()>| {
+            let bytes = fs::read(path).unwrap();
+            read(path).unwrap();
+            fs::write(path, [&bytes[..], b"\n"].concat()).unwrap();
+            let error = read(path).unwrap_err().to_string();
+            assert!(error.contains("not canonical"), "{error}");
+            fs::write(path, "{}").unwrap();
+            let error = read(path).unwrap_err().to_string();
+            assert!(!error.contains("not canonical"), "{error}");
+            fs::write(path, bytes).unwrap();
+        };
+        refuses_another_text(&root, &|path| RootFile::read(path).map(drop));
+        refuses_another_text(&entry, &|path| read_entry(path).map(drop));
+        refuses_another_text(&signed, &|path| {
+            crate::presentation::read_document(path).map(drop)
+        });
         // A signature file without its document is refused.
         fs::write(signature_path(&moved), &signature).unwrap();
         assert!(verify_signed(&site, &keys.root_public, None).is_err());

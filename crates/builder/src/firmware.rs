@@ -13,7 +13,7 @@ use xila_firmware_manifest::{
     partition_table_sha256,
 };
 use xila_package_manager::trust::{PolicyFloor, TrustedRoot};
-use xila_package_manifest::MAX_MANIFEST_BYTES;
+use xila_package_manifest::{MAX_MANIFEST_BYTES, encode_root};
 use xila_package_verification::Sha256Verifier;
 
 /// Arguments of the firmware command shared with the Xila developer tools.
@@ -222,14 +222,17 @@ fn verify(
     output: Option<&Path>,
 ) -> Result<()> {
     let pin = key::read_public_key(pin)?;
+    let root_bytes = registry::read_bounded(root, MAX_MANIFEST_BYTES)?;
     let verified_root = TrustedRoot::bootstrap(
-        &registry::read_bounded(root, MAX_MANIFEST_BYTES)?,
+        &root_bytes,
         &key::read_signature(&registry::signature_path(root))?,
         &[pin],
         version,
         PolicyFloor::default(),
     )
     .map_err(|error| invalid(&error.to_string()))?;
+    let encoded = encode_root(verified_root.root());
+    crate::require_exact(root.display(), encoded, &root_bytes)?;
     let keys = verified_root
         .firmware_keys()
         .map_err(|error| invalid(&error.to_string()))?;

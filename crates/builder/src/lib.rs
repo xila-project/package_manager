@@ -276,6 +276,19 @@ fn pack(
     operation
 }
 
+/// Refuse a document that differs from the text that this program writes: an
+/// unknown or repeated member, another order, white space or another `$schema`.
+pub(crate) fn require_exact(
+    name: impl std::fmt::Display,
+    encoded: std::result::Result<String, xila_package_manifest::Error>,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    if encoded.is_ok_and(|text| text.as_bytes() == bytes) {
+        return Ok(());
+    }
+    Err(invalid(&format!("{name}: the document is not canonical")))
+}
+
 fn canonical_manifest(manifest: &Path) -> Result<Vec<u8>> {
     let raw = fs::read(manifest)?;
     let decoded = xila_package_manifest::decode(&raw)
