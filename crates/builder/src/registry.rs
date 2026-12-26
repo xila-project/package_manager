@@ -851,7 +851,7 @@ pub fn root(
             if !fs::symlink_metadata(&file)?.is_file() {
                 return Err(invalid("expected a regular firmware public key file").into());
             }
-            // Firmware manifest version 1 uses only Ed25519 keys, and the
+            // The firmware manifest uses only Ed25519 keys, and the
             // root schema allows only them in `firmware_keys`.
             let public_key = read_public_key(&file)?;
             if public_key.suite() != Suite::Ed25519 {

@@ -221,7 +221,7 @@ impl FirmwareKeys {
     }
 
     /// Number of firmware keys of the root that this reader skipped because
-    /// their suite is not the one of firmware manifest version 1. A device
+    /// their suite is not the one of the firmware manifest. A device
     /// logs it.
     pub fn skipped(&self) -> usize {
         self.skipped
@@ -1026,7 +1026,8 @@ mod tests {
             maximum_image_size: 1,
         };
         for seed in 1..=5 {
-            let signature = key(seed).sign(&firmware::signed_message(&body));
+            let public = key(seed).verifying_key().to_bytes();
+            let signature = key(seed).sign(&firmware::signed_message(&public, &body));
             let header = [body.as_slice(), signature.to_bytes().as_slice()].concat();
             let result = keys.verify(&header, &required);
             if matches!(seed, 3 | 4) {
@@ -1070,7 +1071,8 @@ mod tests {
         let body = Manifest::new("board", [2; 32], 1, version, 1, [0; 32])
             .unwrap()
             .encode();
-        let signature = key(4).sign(&firmware::signed_message(&body));
+        let public = key(4).verifying_key().to_bytes();
+        let signature = key(4).sign(&firmware::signed_message(&public, &body));
         let header = [body.as_slice(), signature.to_bytes().as_slice()].concat();
         let required = Requirements {
             board: "board",

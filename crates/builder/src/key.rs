@@ -202,11 +202,11 @@ impl SigningKey {
         body: &[u8; xila_firmware_manifest::BODY_LENGTH],
     ) -> Result<[u8; xila_firmware_manifest::SIGNATURE_LENGTH]> {
         if self.suite != xila_firmware_manifest::SIGNATURE_SUITE {
-            return Err(
-                invalid("firmware manifest version 1 requires an Ed25519 signing key").into(),
-            );
+            return Err(invalid("the firmware manifest requires an Ed25519 signing key").into());
         }
-        let message = xila_firmware_manifest::signed_message(body);
+        let key = self.public_key();
+        let public_key = key.as_bytes()[1..].try_into().expect("an Ed25519 key");
+        let message = xila_firmware_manifest::signed_message(public_key, body);
         self.sign_ed25519(&[message.as_slice()])
     }
 

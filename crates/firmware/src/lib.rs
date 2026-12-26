@@ -7,8 +7,10 @@ use xila_package_verification::{ContentVerifier, PublicKey, Sha256Verifier, Suit
 
 /// Length of the manifest body, the part that the signature covers.
 pub const BODY_LENGTH: usize = 128;
-/// The signed format identifier selects Ed25519 and SHA-256 for version 1.
+/// The only signature suite that this crate reads and writes. The body names it.
 pub const SIGNATURE_SUITE: Suite = Suite::Ed25519;
+/// Identifier of SHA-256, the only hash algorithm of the digests in the body.
+pub const HASH_SHA256: u8 = 1;
 /// Length of the raw Ed25519 signature that follows the body.
 pub const SIGNATURE_LENGTH: usize = 64;
 /// Length of the signed manifest at the start of an update file.
@@ -16,8 +18,8 @@ pub const MANIFEST_LENGTH: usize = BODY_LENGTH + SIGNATURE_LENGTH;
 /// First bytes of every manifest body.
 pub const MAGIC: [u8; 8] = *b"XILAFWUP";
 /// The only format version that this crate reads and writes.
-pub const FORMAT_VERSION: u16 = 1;
-/// Image kind of an application firmware image, the only kind of version 1.
+pub const FORMAT_VERSION: u16 = 2;
+/// Image kind of an application firmware image, the only kind.
 pub const IMAGE_KIND_APPLICATION: u8 = 0;
 /// Maximum length of a board identifier.
 pub const MAXIMUM_BOARD_LENGTH: usize = 32;
@@ -25,17 +27,19 @@ pub const MAXIMUM_BOARD_LENGTH: usize = 32;
 pub const MAXIMUM_FIRMWARE_KEYS: usize = 4;
 /// Domain separator: a firmware signature never verifies as a registry or
 /// package signature.
-pub const SIGNATURE_DOMAIN: [u8; 26] = *b"XILA-FIRMWARE-MANIFEST-V1\0";
+pub const SIGNATURE_DOMAIN: [u8; 26] = *b"XILA-FIRMWARE-MANIFEST-V2\0";
 /// Length of the message that the firmware key signs.
-pub const SIGNED_MESSAGE_LENGTH: usize = SIGNATURE_DOMAIN.len() + 4 + BODY_LENGTH;
+pub const SIGNED_MESSAGE_LENGTH: usize = SIGNATURE_DOMAIN.len() + 1 + 32 + 4 + BODY_LENGTH;
 
+const SUITE: usize = 11;
 const SECURITY_VERSION: usize = 12;
 const BOARD: usize = 16;
 const VERSION: usize = 48;
+const HASH: usize = 54;
+const RESERVED: usize = 55;
 const IMAGE_SIZE: usize = 56;
 const IMAGE_SHA256: usize = 64;
 const LAYOUT_SHA256: usize = 96;
-const RESERVED: [core::ops::Range<usize>; 2] = [11..12, 54..56];
 
 /// A refused manifest never authorizes a write to a firmware slot.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -49,6 +53,9 @@ pub enum Error {
     UnsupportedFormat,
     /// The image kind is not [`IMAGE_KIND_APPLICATION`].
     UnsupportedImageKind,
+    /// The signature suite is not [`SIGNATURE_SUITE`], or the hash algorithm is
+    /// not [`HASH_SHA256`].
+    UnsupportedAlgorithm,
     /// A reserved byte is not zero.
     Reserved,
     /// The board identifier is empty, too long or has a forbidden character.
@@ -79,6 +86,7 @@ impl fmt::Display for Error {
             Self::Magic => "not a firmware manifest",
             Self::UnsupportedFormat => "unsupported firmware manifest format version",
             Self::UnsupportedImageKind => "unsupported firmware image kind",
+            Self::UnsupportedAlgorithm => "unsupported algorithm in the firmware manifest",
             Self::Reserved => "nonzero reserved byte in the firmware manifest",
             Self::InvalidBoard => "invalid board identifier",
             Self::EmptyImage => "empty firmware image",
@@ -178,6 +186,8 @@ impl Manifest {
         body[..8].copy_from_slice(&MAGIC);
         body[8..10].copy_from_slice(&FORMAT_VERSION.to_le_bytes());
         body[10] = IMAGE_KIND_APPLICATION;
+        body[SUITE] = SIGNATURE_SUITE as u8;
+        body[HASH] = HASH_SHA256;
         body[SECURITY_VERSION..SECURITY_VERSION + 4]
             .copy_from_slice(&self.security_version.to_le_bytes());
         body[BOARD..BOARD + MAXIMUM_BOARD_LENGTH].copy_from_slice(&self.board);
@@ -203,10 +213,10 @@ impl Manifest {
         if body[10] != IMAGE_KIND_APPLICATION {
             return Err(Error::UnsupportedImageKind);
         }
-        if RESERVED
-            .iter()
-            .any(|range| body[range.clone()].iter().any(|byte| *byte != 0))
-        {
+        if body[SUITE] != SIGNATURE_SUITE as u8 || body[HASH] != HASH_SHA256 {
+            return Err(Error::UnsupportedAlgorithm);
+        }
+        if body[RESERVED] != 0 {
             return Err(Error::Reserved);
         }
         let board = read(body, BOARD);
@@ -287,14 +297,21 @@ pub fn partition_table_sha256(table: &[u8]) -> Result<[u8; 32], Error> {
     digest.finalize().map_err(|_| Error::PartitionTable)
 }
 
-/// The message that the firmware key signs: the domain separator, the body
-/// length as a 32-bit little-endian integer, then the body.
-pub fn signed_message(body: &[u8; BODY_LENGTH]) -> [u8; SIGNED_MESSAGE_LENGTH] {
+/// The message that the firmware key signs: the domain separator, the suite
+/// byte and the public key, the body length as a 32-bit little-endian integer,
+/// then the body. Registry documents have the same framing.
+pub fn signed_message(
+    public_key: &[u8; 32],
+    body: &[u8; BODY_LENGTH],
+) -> [u8; SIGNED_MESSAGE_LENGTH] {
     let mut message = [0; SIGNED_MESSAGE_LENGTH];
-    let domain = SIGNATURE_DOMAIN.len();
-    message[..domain].copy_from_slice(&SIGNATURE_DOMAIN);
-    message[domain..domain + 4].copy_from_slice(&(BODY_LENGTH as u32).to_le_bytes());
-    message[domain + 4..].copy_from_slice(body);
+    let (start, message_body) = message.split_at_mut(SIGNED_MESSAGE_LENGTH - BODY_LENGTH);
+    let (domain, start) = start.split_at_mut(SIGNATURE_DOMAIN.len());
+    domain.copy_from_slice(&SIGNATURE_DOMAIN);
+    start[0] = SIGNATURE_SUITE as u8;
+    start[1..33].copy_from_slice(public_key);
+    start[33..].copy_from_slice(&(BODY_LENGTH as u32).to_le_bytes());
+    message_body.copy_from_slice(body);
     message
 }
 
@@ -332,10 +349,9 @@ pub fn verify(
     if firmware_keys.is_empty() || firmware_keys.len() > MAXIMUM_FIRMWARE_KEYS {
         return Err(Error::KeyCount);
     }
-    let length = (BODY_LENGTH as u32).to_le_bytes();
-    let parts: [&[u8]; 3] = [&SIGNATURE_DOMAIN, &length, body];
     let signed = firmware_keys.iter().any(|key| {
-        PublicKey::from_bytes(key).is_ok_and(|key| key.verify_parts(&parts, signature).is_ok())
+        let message = signed_message(key, body);
+        PublicKey::from_bytes(key).is_ok_and(|key| key.verify(&message, signature).is_ok())
     });
     if !signed {
         return Err(Error::Signature);

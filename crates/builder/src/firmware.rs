@@ -264,6 +264,10 @@ fn inspect(input: &Path) -> Result<()> {
     println!("Signature {state}");
     println!("Format version {}", xila_firmware_manifest::FORMAT_VERSION);
     println!("Image kind application");
+    println!(
+        "Signature suite {}",
+        xila_firmware_manifest::SIGNATURE_SUITE.name()
+    );
     println!("Board {}", manifest.board());
     println!(
         "Xila version {}.{}.{}",
