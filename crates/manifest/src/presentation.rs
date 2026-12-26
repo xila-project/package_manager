@@ -14,7 +14,7 @@
 use alloc::{format, string::String, vec::Vec};
 use miniserde::{Deserialize, Serialize};
 
-use crate::{Error, decode_versioned, require_canonical, trust::valid_digest, valid_identifier};
+use crate::{Error, decode_versioned, trust::valid_digest, valid_identifier};
 
 /// Editor-facing JSON Schema; a tooling hint, never a trust anchor.
 pub const PRESENTATION_SCHEMA_URL: &str = "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/package-presentation.schema.json";
@@ -128,14 +128,8 @@ pub fn is_pinned_base_url(base: &str) -> bool {
 }
 
 impl Presentation {
+    /// Check the content. Only [`encode_presentation`] checks `$schema`.
     pub fn validate(&self) -> Result<(), Error> {
-        if self
-            .schema
-            .as_deref()
-            .is_some_and(|url| url != PRESENTATION_SCHEMA_URL)
-        {
-            return Err(Error::InvalidSchema);
-        }
         if self.format_version != PRESENTATION_FORMAT_VERSION {
             return Err(Error::UnsupportedVersion);
         }
@@ -166,19 +160,20 @@ pub fn presentation_path(name: &str, version: &str) -> String {
     format!("presentation/{}/{version}.json", name.replace('.', "/"))
 }
 
-/// Decode a canonical presentation document.
+/// Decode a presentation document. This accepts members that it does not know,
+/// so a host must also compare the bytes with [`encode_presentation`].
 pub fn decode_presentation(bytes: &[u8]) -> Result<Presentation, Error> {
     if bytes.len() > MAX_PRESENTATION_BYTES {
         return Err(Error::TooLarge);
     }
     let presentation: Presentation = decode_versioned(bytes, PRESENTATION_FORMAT_VERSION)?;
     presentation.validate()?;
-    require_canonical(&presentation, bytes)?;
     Ok(presentation)
 }
 
 /// Encode a presentation document in its canonical form.
 pub fn encode_presentation(presentation: &Presentation) -> Result<String, Error> {
+    crate::require_schema(presentation.schema.as_deref(), PRESENTATION_SCHEMA_URL)?;
     presentation.validate()?;
     let text = miniserde::json::to_string(presentation);
     if text.len() > MAX_PRESENTATION_BYTES {
@@ -218,11 +213,8 @@ mod tests {
     fn round_trips_in_canonical_form() {
         let encoded = encode_presentation(&presentation()).unwrap();
         assert_eq!(decode_presentation(encoded.as_bytes()), Ok(presentation()));
-        let spaced = encoded.replacen(",\"name\"", ", \"name\"", 1);
-        assert_eq!(
-            decode_presentation(spaced.as_bytes()),
-            Err(Error::NoncanonicalDocument)
-        );
+        let added = encoded.replacen(",\"name\"", ",\"x\":[], \"name\"", 1);
+        assert_eq!(decode_presentation(added.as_bytes()), Ok(presentation()));
     }
 
     #[test]
@@ -380,7 +372,8 @@ mod tests {
         assert_eq!(value.validate(), Err(Error::InvalidIdentifier));
         let mut value = presentation();
         value.schema = Some("https://example.com/schema.json".into());
-        assert_eq!(value.validate(), Err(Error::InvalidSchema));
+        assert_eq!(value.validate(), Ok(()));
+        assert_eq!(encode_presentation(&value), Err(Error::InvalidSchema));
         let mut value = presentation();
         value.format_version = 2;
         assert_eq!(value.validate(), Err(Error::UnsupportedVersion));

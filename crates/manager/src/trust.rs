@@ -146,7 +146,6 @@ fn signed_root(
     }
     let key = signer(keys, ROOT_DOMAIN, bytes, signature)?;
     let root = decode_root(bytes)?;
-    manifest::require_canonical(&root, bytes)?;
     if !root
         .root_keys
         .iter()
@@ -364,9 +363,15 @@ impl TrustedRoot {
     /// proves consistency, not identity: show [`fingerprint`] of the returned
     /// key to the user and pin it only once they confirm it matches a value
     /// obtained another way (the transport may not authenticate the server).
+    ///
+    /// The key is in the document, so this function must decode bytes that no
+    /// signature authenticated yet. It thus accepts only the exact text that
+    /// [`manifest::encode_root`] writes, without members of a later format.
     pub fn first_use(bytes: &[u8], sig: &[u8]) -> Result<(Self, SuitePublicKey)> {
         let mut trusted = Self::from_root(decode_root(bytes)?)?;
-        manifest::require_canonical(trusted.root(), bytes)?;
+        if manifest::encode_root(trusted.root())?.as_bytes() != bytes {
+            return Err(manifest::Error::NoncanonicalDocument.into());
+        }
         let key = signer(trusted.root_keys(), ROOT_DOMAIN, bytes, sig)?;
         trusted.pinned.push(key);
         Ok((trusted, key))
@@ -509,7 +514,6 @@ impl TrustedRoot {
         }
         signer(self.repository_keys(), ENTRY_DOMAIN, bytes, sig)?;
         let entry = decode_registry_entry(bytes)?;
-        manifest::require_canonical(&entry, bytes)?;
         let package_key = package_key(&entry)?;
         self.authorize_package_key(package_key)?;
         Ok(entry)
@@ -662,7 +666,6 @@ pub(crate) fn verify_rotation_in(
     let current_key = parse_package_key(current)?;
     verify_signer(&current_key, domain, signed.bytes, signed.signature)?;
     let rotation = decode_rotation(signed.bytes)?;
-    manifest::require_canonical(&rotation, signed.bytes)?;
     if rotation.name != name
         || rotation.generation != current.generation + 1
         || rotation.previous_key_bytes()? != current.public_key_bytes()?
@@ -1533,6 +1536,61 @@ mod tests {
                 key(2).verifying_key().as_bytes()
             ))
         );
+    }
+
+    /// `text` with an added member in its first object, an added member at its
+    /// end and another `$schema`.
+    fn extended(text: &str) -> String {
+        let (start, end) = (text.find('{').unwrap() + 1, text.rfind('}').unwrap());
+        let (first, members, last) = (&text[..start], &text[start..end], &text[end..]);
+        let text = format!("{first}\"added\":{{\"x\":[1]}},{members},\"later\":true{last}");
+        text.replacen("/main/schemas/", "/later/schemas/", 1)
+    }
+
+    #[test]
+    fn signed_documents_can_have_members_that_the_device_does_not_know() {
+        let trusted = trusted();
+        let pinned = [SuitePublicKey::from_ed25519(
+            key(1).verifying_key().as_bytes(),
+        )];
+        let floor = PolicyFloor::default();
+        let root = extended(&root_json(2, &key(1), &key(2)));
+        let bytes = root.as_bytes();
+        let sig = sign(&key(1), ROOT_DOMAIN, bytes);
+        assert_eq!(trusted.update(bytes, &sig).unwrap().version(), 2);
+        assert!(TrustedRoot::bootstrap(bytes, &sig, &pinned, 0, floor).is_ok());
+        assert!(TrustedRoot::resume(bytes, &sig, &pinned, 0, floor).is_ok());
+        // No signature authenticates the text before its decoding.
+        assert_eq!(
+            TrustedRoot::first_use(bytes, &sig).err(),
+            Some(Error::Metadata(manifest::Error::NoncanonicalDocument))
+        );
+
+        let entry = entry();
+        let text = extended(&encode_registry_entry(&entry).unwrap());
+        let bytes = text.as_bytes();
+        let sig = sign(&key(2), ENTRY_DOMAIN, bytes);
+        assert_eq!(trusted.verify_entry(bytes, &sig), Ok(entry));
+        // The signature covers the added members.
+        let altered = text.replacen("\"later\":true", "\"later\":null", 1);
+        assert_eq!(
+            trusted.verify_entry(altered.as_bytes(), &sig),
+            Err(Error::InvalidSignature)
+        );
+        let read = |from: &str, to: &str| {
+            assert!(text.contains(from), "{from}");
+            let text = text.replacen(from, to, 1);
+            let sig = sign(&key(2), ENTRY_DOMAIN, text.as_bytes());
+            trusted.verify_entry(text.as_bytes(), &sig)
+        };
+        // A change that a device must not ignore has another version.
+        assert_eq!(
+            read("\"format_version\":5", "\"format_version\":6"),
+            Err(Error::Metadata(manifest::Error::UnsupportedVersion))
+        );
+        // The last repeated member counts. A host refuses it before it signs.
+        let repeated = read("\"0.1.0\"", "\"0.1.0\",\"version\":\"0.2.0\"");
+        assert_eq!(repeated.unwrap().version, "0.2.0");
     }
 
     #[test]

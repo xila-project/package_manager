@@ -2,9 +2,13 @@
 //!
 //! [`IndexReader`] hashes `index.json` while it arrives and keeps only the
 //! records that the caller wants, so a device never holds the complete file. It
-//! accepts the same documents as `decode_index` with `require_canonical`: only
-//! the canonical bytes are possible, so it compares them and needs no JSON
-//! parser.
+//! needs no JSON parser: the members that it knows have their canonical bytes
+//! and order.
+//!
+//! A later publisher can add members after the known ones, in the document and
+//! in each record. The reader ignores them and the value of `$schema`, without
+//! a check of their syntax. It refuses a known member that is there again
+//! (decision record 0041).
 //!
 //! Nothing read is trusted before the signature check at the end. Until then no
 //! value leaves the reader: an index with a wrong signature gives only
@@ -14,9 +18,8 @@ use alloc::{string::String, vec::Vec};
 use core::{cmp::Ordering, mem};
 
 use xila_package_manifest::{
-    self as manifest, INDEX_DOMAIN, INDEX_FORMAT_VERSION, INDEX_SCHEMA_URL, Index, IndexFile,
-    MAX_INDEX_BYTES, MAX_MANIFEST_BYTES, MAX_WITHDRAWAL_REASON_BYTES, SemanticVersion, Suite,
-    SuitePublicKey,
+    self as manifest, INDEX_DOMAIN, INDEX_FORMAT_VERSION, Index, IndexFile, MAX_INDEX_BYTES,
+    MAX_MANIFEST_BYTES, MAX_WITHDRAWAL_REASON_BYTES, SemanticVersion, Suite, SuitePublicKey,
     trust::{MAX_INDEX_FILES, valid_listed_path},
     valid_withdrawal_reason,
 };
@@ -27,9 +30,15 @@ use crate::trust::{Error, Result, verification_error};
 const MAX_PATH_BYTES: usize = 512;
 const DIGEST_BYTES: usize = 64;
 
-/// The bytes between two values. The schema URL or `null` comes before the first.
-const AFTER_SCHEMA: &[u8] = b"\",\"format_version\":3,\"version\":";
+/// The bytes between the comma after the schema and the next value.
+const AFTER_SCHEMA: &[u8] = b"\"format_version\":3,\"version\":";
 const _: () = assert!(INDEX_FORMAT_VERSION == 3);
+
+/// The members of the document and of a record that this reader knows.
+const DOCUMENT_MEMBERS: &[&str] = &["$schema", "format_version", "version", "expires", "files"];
+const RECORD_MEMBERS: &[&str] = &["path", "sha256", "size", "withdrawn"];
+/// Longer than each known name, so the start of a long name is not one of them.
+const MAX_NAME_BYTES: usize = 15;
 
 const INVALID: Error = Error::Metadata(manifest::Error::InvalidIndex);
 const NONCANONICAL: Error = Error::Metadata(manifest::Error::NoncanonicalDocument);
@@ -114,6 +123,10 @@ enum State {
     Digest,
     Size,
     Withdrawn,
+    /// The name and the value of an added member, then what follows a member.
+    Name,
+    Added,
+    AfterMember,
     End,
 }
 
@@ -122,9 +135,8 @@ struct Parser<'a> {
     /// The bytes that the next records can use.
     available: usize,
     state: State,
-    /// The exact bytes that must come before the next state, in two pieces.
+    /// The exact bytes that must come before the next state.
     expected: &'static [u8],
-    then: &'static [u8],
     /// The number that is read, and whether it has a digit.
     number: u64,
     digits: bool,
@@ -138,9 +150,17 @@ struct Parser<'a> {
     order: Ordering,
     digest: [u8; DIGEST_BYTES],
     reason: [u8; MAX_WITHDRAWAL_REASON_BYTES],
-    /// The length of the digest or the reason.
+    /// The length of the digest or the reason. Zero without a reason.
     length: usize,
     size: u64,
+    /// The start of the name of a member of the record or the document.
+    name: [u8; MAX_NAME_BYTES],
+    name_length: usize,
+    in_record: bool,
+    /// The open brackets of an ignored value, and the state of its string.
+    depth: u32,
+    in_string: bool,
+    escaped: bool,
     count: usize,
     files: Vec<IndexFile>,
 }
@@ -152,7 +172,6 @@ impl<'a> Parser<'a> {
             available: limit,
             state: State::Schema,
             expected: b"{\"$schema\":",
-            then: b"",
             number: 0,
             digits: false,
             version: 0,
@@ -165,6 +184,12 @@ impl<'a> Parser<'a> {
             reason: [0; MAX_WITHDRAWAL_REASON_BYTES],
             length: 0,
             size: 0,
+            name: [0; MAX_NAME_BYTES],
+            name_length: 0,
+            in_record: false,
+            depth: 0,
+            in_string: false,
+            escaped: false,
             count: 0,
             files: Vec::new(),
         }
@@ -188,7 +213,63 @@ impl<'a> Parser<'a> {
     fn start_file(&mut self, expected: &'static [u8]) {
         self.previous_length = mem::take(&mut self.path_length);
         self.order = Ordering::Equal;
+        self.in_record = true;
         self.expect(expected, State::Path);
+    }
+
+    /// Ignore a byte of a value. `true` when `byte` comes after the value.
+    fn ignore(&mut self, byte: u8) -> Result<bool> {
+        if self.in_string {
+            if self.escaped {
+                self.escaped = false;
+            } else {
+                self.escaped = byte == b'\\';
+                self.in_string = byte != b'"';
+            }
+            return Ok(false);
+        }
+        match byte {
+            b'"' => self.in_string = true,
+            b'[' | b'{' => self.depth += 1,
+            b',' | b'}' if self.depth == 0 => return Ok(true),
+            b']' | b'}' => self.depth = self.depth.checked_sub(1).ok_or(NONCANONICAL)?,
+            _ => {}
+        }
+        Ok(false)
+    }
+
+    /// Read the byte after a member that can be the last one.
+    fn after_member(&mut self, byte: u8) -> Result<()> {
+        match byte {
+            b',' => {
+                self.name_length = 0;
+                self.expect(b"\"", State::Name);
+                Ok(())
+            }
+            b'}' if self.in_record => {
+                self.state = State::NextFile;
+                self.keep()
+            }
+            b'}' => {
+                self.state = State::End;
+                Ok(())
+            }
+            _ => Err(NONCANONICAL),
+        }
+    }
+
+    /// Select the state for the value of the member that has just been named.
+    fn named(&mut self) -> Result<()> {
+        let name = self.name.get(..self.name_length).unwrap_or(&[]);
+        let known = [DOCUMENT_MEMBERS, RECORD_MEMBERS][usize::from(self.in_record)];
+        if self.in_record && self.length == 0 && name == b"withdrawn" {
+            self.expect(b":\"", State::Withdrawn);
+        } else if known.iter().any(|known| known.as_bytes() == name) {
+            return Err(NONCANONICAL);
+        } else {
+            self.expect(b":", State::Added);
+        }
+        Ok(())
     }
 
     fn byte(&mut self, byte: u8) -> Result<()> {
@@ -196,21 +277,14 @@ impl<'a> Parser<'a> {
             if byte != *first {
                 return Err(NONCANONICAL);
             }
-            self.expected = if rest.is_empty() {
-                mem::take(&mut self.then)
-            } else {
-                rest
-            };
+            self.expected = rest;
             return Ok(());
         }
         match (self.state, byte) {
-            (State::Schema, b'"') => {
-                self.expect(INDEX_SCHEMA_URL.as_bytes(), State::Version);
-                self.then = AFTER_SCHEMA;
-            }
-            (State::Schema, b'n') => {
-                self.expect(b"ull", State::Version);
-                self.then = &AFTER_SCHEMA[1..];
+            (State::Schema, _) => {
+                if self.ignore(byte)? {
+                    self.after_number(byte, AFTER_SCHEMA, State::Version)?;
+                }
             }
             (State::Version, _) => {
                 if self.number(byte)? {
@@ -229,7 +303,10 @@ impl<'a> Parser<'a> {
             }
             (State::FirstFile, b'{') => self.start_file(b"\"path\":\""),
             (State::NextFile, b',') => self.start_file(b"{\"path\":\""),
-            (State::FirstFile | State::NextFile, b']') => self.expect(b"}", State::End),
+            (State::FirstFile | State::NextFile, b']') => {
+                self.in_record = false;
+                self.state = State::AfterMember;
+            }
             (State::Path, b'"') => {
                 // A path that is equal to the start of the previous one, or to
                 // the complete one, is not greater.
@@ -271,28 +348,37 @@ impl<'a> Parser<'a> {
                     if !(1..=MAX_MANIFEST_BYTES as u64).contains(&self.size) {
                         return Err(INVALID);
                     }
-                    if byte == b'}' {
-                        self.state = State::NextFile;
-                        return self.keep(None);
-                    }
                     self.length = 0;
-                    self.after_number(byte, b"\"withdrawn\":\"", State::Withdrawn)?;
+                    return self.after_member(byte);
                 }
             }
             (State::Withdrawn, b'"') => {
-                let bytes = self.reason;
-                let reason = str::from_utf8(&bytes[..self.length])
+                str::from_utf8(&self.reason[..self.length])
                     .ok()
                     .filter(|reason| valid_withdrawal_reason(reason))
                     .filter(|_| self.path[..self.path_length].starts_with(b"packages/"))
                     .ok_or(INVALID)?;
-                self.expect(b"}", State::NextFile);
-                return self.keep(Some(reason));
+                self.state = State::AfterMember;
             }
             (State::Withdrawn, _) => {
                 *self.reason.get_mut(self.length).ok_or(INVALID)? = byte;
                 self.length += 1;
             }
+            (State::Name, b'"') => self.named()?,
+            // An escape sequence could hide a known name.
+            (State::Name, b'\\') => return Err(NONCANONICAL),
+            (State::Name, _) => {
+                if let Some(output) = self.name.get_mut(self.name_length) {
+                    *output = byte;
+                }
+                self.name_length += 1;
+            }
+            (State::Added, _) => {
+                if self.ignore(byte)? {
+                    return self.after_member(byte);
+                }
+            }
+            (State::AfterMember, _) => return self.after_member(byte),
             _ => return Err(NONCANONICAL),
         }
         Ok(())
@@ -307,12 +393,17 @@ impl<'a> Parser<'a> {
     }
 
     /// Keep the present record if the caller wants it.
-    fn keep(&mut self, withdrawn: Option<&str>) -> Result<()> {
+    fn keep(&mut self) -> Result<()> {
         self.count += 1;
         if self.count > MAX_INDEX_FILES {
             return Err(INVALID);
         }
         let path = str::from_utf8(&self.path[..self.path_length]).map_err(|_| INVALID)?;
+        // `length` is the length of a reason, which is not empty.
+        let withdrawn = match self.length {
+            0 => None,
+            length => Some(str::from_utf8(&self.reason[..length]).map_err(|_| INVALID)?),
+        };
         let mut replaced = None;
         match self.wanted {
             Wanted::Everything => {}
@@ -496,7 +587,7 @@ impl<'a> IndexReader<'a> {
 mod tests {
     use super::*;
     use alloc::{format, vec};
-    use xila_package_manifest::{decode_index, encode_index, require_canonical};
+    use xila_package_manifest::{INDEX_SCHEMA_URL, decode_index, encode_index, require_canonical};
 
     fn parse(bytes: &[u8]) -> Result<Index> {
         let mut parser = Parser::new(Wanted::Everything, usize::MAX);
@@ -504,23 +595,20 @@ mod tests {
         parser.finish()
     }
 
-    /// The parser and the JSON decoder must agree on each document.
+    /// Whether the parser accepts the document. It must accept each canonical
+    /// document that the JSON decoder accepts, and both must read the same values
+    /// in each document that both accept.
     fn compare(bytes: &[u8]) -> bool {
-        let expected = decode_index(bytes)
-            .and_then(|index| require_canonical(&index, bytes).map(|()| index))
-            .map(|index| Index {
-                schema: None,
-                ..index
-            })
-            .ok();
-        let accepted = expected.is_some();
-        assert_eq!(
-            parse(bytes).ok(),
-            expected,
-            "{}",
-            String::from_utf8_lossy(bytes)
-        );
-        accepted
+        let text = String::from_utf8_lossy(bytes);
+        let parsed = parse(bytes);
+        if let Ok(mut index) = decode_index(bytes) {
+            let canonical = require_canonical(&index, bytes).is_ok();
+            index.schema = None;
+            if canonical || parsed.is_ok() {
+                assert_eq!(parsed, Ok(index), "{text}");
+            }
+        }
+        parsed.is_ok()
     }
 
     fn file(path: &str, size: u64, withdrawn: Option<&str>) -> IndexFile {
@@ -621,6 +709,44 @@ mod tests {
             let digest = digest.repeat(4);
             let digest = base.replace(&"0123456789abcdef".repeat(4), &digest);
             assert!(!compare(digest.as_bytes()));
+        }
+    }
+
+    #[test]
+    fn ignores_added_members_and_the_schema() {
+        let text = String::from_utf8(document(Some(INDEX_SCHEMA_URL), sample())).unwrap();
+        let accepts = |from: &str, to: &str| {
+            assert!(text.contains(from), "{from}");
+            let changed = text.replacen(from, to, 1);
+            compare(changed.as_bytes()).then(|| parse(changed.as_bytes()).unwrap().files)
+        };
+        let withdrawn = "\"withdrawn\":\"bad ~ version\"}";
+        for (from, to) in [
+            (INDEX_SCHEMA_URL, "https://example.com/\\\"},{"),
+            ("]}", "],\"x\":[{\"files\":\"]}\"},\"\\\\\"],\"\":-1e3}"),
+            (":1}", ":1,\"x\":null}"),
+            (":1}", ":1,\"a_long_member_name\":{\"path\":[]}}"),
+            // A withdrawal counts before and after an added member.
+            (withdrawn, "\"withdrawn\":\"bad ~ version\",\"x\":\"y\"}"),
+            (withdrawn, "\"x\":\"y\",\"withdrawn\":\"bad ~ version\"}"),
+        ] {
+            assert_eq!(accepts(from, to), Some(sample()), "{to}");
+        }
+        for (from, to) in [
+            // A known member that is there again, or a hidden name.
+            ("]}", "],\"version\":101}"),
+            (":1}", ":1,\"size\":2}"),
+            (":1}", ":1,\"x\":0,\"path\":\"packages/a/b/9.0.0.json\"}"),
+            (":1}", ":1,\"\\u0077ithdrawn\":\"x\"}"),
+            (withdrawn, "\"withdrawn\":\"a\",\"withdrawn\":\"b\"}"),
+            // Members before the known ones, open values and a cut document.
+            ("{\"path\"", "{\"x\":0,\"path\""),
+            (",\"expires\"", ",\"x\":0,\"expires\""),
+            ("]}", "],\"x\":[}"),
+            ("]}", "],\"x\":]}"),
+            ("]}", "],}"),
+        ] {
+            assert_eq!(accepts(from, to), None, "{to}");
         }
     }
 
