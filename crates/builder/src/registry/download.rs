@@ -332,6 +332,54 @@ mod tests {
         publisher.accept("2.0.0", &second);
     }
 
+    /// A later publisher adds a member to each document. This command reads them
+    /// as a device does. The check of a publication refuses them.
+    #[test]
+    fn accepts_added_members_as_a_device_does() {
+        let publisher = Publisher::new();
+        let site = publisher.path("site");
+        let entry = "packages/com/example/gateway/2.0.0.json";
+        let rotation = "rotations/com/example/gateway/2.json";
+        let replace = |path: &str, text: &str| {
+            let (seed, domain) = match path {
+                ROOT_PATH => ("keys/root.seed", ROOT_DOMAIN),
+                INDEX_PATH => ("keys/repository.seed", INDEX_DOMAIN),
+                _ if path == rotation => ("first.seed", ROTATION_DOMAIN),
+                _ => ("keys/repository.seed", ENTRY_DOMAIN),
+            };
+            let key = crate::key::read_signing_key(&publisher.path(seed)).unwrap();
+            let signature = key.sign_document(domain, text.as_bytes()).unwrap();
+            fs::write(site.join(path), text).unwrap();
+            fs::write(signature_path(&site.join(path)), signature).unwrap();
+        };
+        let extended = |path: &str| {
+            let text = fs::read_to_string(site.join(path)).unwrap();
+            format!("{},\"added\":1}}", text.strip_suffix('}').unwrap())
+        };
+        for changed in [&[entry][..], &[rotation], &[entry, rotation]] {
+            publisher.publish();
+            let index = fs::read(site.join(INDEX_PATH)).unwrap();
+            let mut index = decode_index(&index).unwrap();
+            for file in &mut index.files {
+                if changed.contains(&file.path.as_str()) {
+                    let text = extended(&file.path);
+                    file.sha256 = sha256_hex(text.as_bytes());
+                    file.size = text.len() as u64;
+                    replace(&file.path, &text);
+                }
+            }
+            replace(INDEX_PATH, &encode_index(&index).unwrap());
+            let root = publisher.path("registry/root.pub");
+            let error = verify_signed(&site, &root, None).unwrap_err().to_string();
+            assert!(error.contains(changed[0]), "{error}");
+            assert!(error.contains("not canonical"), "{error}");
+        }
+        for path in [INDEX_PATH, ROOT_PATH] {
+            replace(path, &extended(path));
+        }
+        publisher.accept("2.0.0", &[ROOT_PATH, INDEX_PATH, entry, rotation]);
+    }
+
     #[test]
     fn refuses_a_missing_or_changed_file() {
         let publisher = Publisher::new();
