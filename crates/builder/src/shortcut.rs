@@ -96,6 +96,28 @@ impl Shortcut {
     }
 }
 
+/// The extensions of the files that the application opens: at most 16 different
+/// ones, each with 1 to 16 lowercase ASCII letters or digits.
+///
+/// The value is not a member of [`Shortcut`], so that a generated shortcut does
+/// not contain `null`.
+fn validate_extensions(value: &json::Value) -> Result<()> {
+    let mut extensions = BTreeSet::new();
+    let valid = matches!(value, json::Value::Array(values) if values.len() <= 16
+    && values.iter().all(|value| {
+        matches!(value, json::Value::String(extension)
+            if (1..=16).contains(&extension.len())
+                && extension
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+                && extensions.insert(extension.as_str()))
+    }));
+    if !valid {
+        return Err(invalid("invalid Shell shortcut file extensions").into());
+    }
+    Ok(())
+}
+
 pub fn validate_paths<'a>(paths: impl IntoIterator<Item = &'a str>) -> Result<()> {
     let mut names = BTreeSet::new();
     for path in paths {
@@ -136,10 +158,14 @@ pub fn validate_bundle(root: &Path, manifest: &Manifest) -> Result<()> {
                     | "terminal"
                     | "icon_string"
                     | "icon_color"
+                    | "file_extensions"
             )
         }) || matches!(object.get("$schema"), Some(json::Value::Null))
         {
             return Err(invalid("unexpected Shell shortcut field").into());
+        }
+        if let Some(extensions) = object.get("file_extensions") {
+            validate_extensions(extensions)?;
         }
         let shortcut: Shortcut =
             json::from_str(text).map_err(|_| invalid("invalid Shell shortcut fields"))?;
@@ -152,6 +178,48 @@ pub fn validate_bundle(root: &Path, manifest: &Manifest) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use crate::bundle::{self, InitOptions};
+
+    #[test]
+    fn bundle_checks_the_file_extensions_of_a_shortcut() {
+        let temporary = tempfile::tempdir().unwrap();
+        let source = temporary.path().join("source");
+        bundle::init(InitOptions {
+            directory: &source,
+            name: "example.xila.greeting",
+            version: "1.0.0",
+            target: "wasm32-wasip1",
+            xila_version: xila_package_manifest::XilaVersion::new(0, 1),
+            entrypoint: None,
+            display_name: None,
+            standalone: false,
+        })
+        .unwrap();
+        std::fs::write(source.join("executables/main.wasm"), b"wasm").unwrap();
+        let path = source.join("shortcuts/main.json");
+        let original = std::fs::read_to_string(&path).unwrap();
+        let build = |extensions: &str| {
+            let member = format!("{{\"file_extensions\":{extensions},");
+            std::fs::write(&path, original.replacen('{', &member, 1)).unwrap();
+            bundle::build(&source, &temporary.path().join("greeting.app"), None)
+        };
+        for extensions in [
+            "null",
+            r#""txt""#,
+            "[7]",
+            r#"[""]"#,
+            r#"[".txt"]"#,
+            r#"["TXT"]"#,
+            r#"["txt","txt"]"#,
+            r#"["aaaaaaaaaaaaaaaaa"]"#,
+        ] {
+            let error = build(extensions).unwrap_err();
+            assert!(
+                error.to_string().contains("file extensions"),
+                "{extensions}"
+            );
+        }
+        build(r#"["txt","md"]"#).unwrap();
+    }
 
     #[test]
     fn bundle_rejects_shortcut_paths_outside_the_bundle() {

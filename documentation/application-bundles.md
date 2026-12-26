@@ -31,6 +31,10 @@ executable with different arguments. The Shell discovers installed descriptors
 at `/applications/bundles/<package-id>/shortcuts/<name>.json`. It grants no
 execution permissions or capabilities from shortcut content.
 
+A descriptor can list in `file_extensions` the files that the application
+opens: at most 16 different extensions, each with 1 to 16 lowercase ASCII
+letters or digits, without the period.
+
 A shortcut starts a program of its own bundle. Its `command` is
 `@bundle/<path>`, or `/applications/executables/wasm` with `@bundle/<path>` as
 the first argument. The builder refuses another command.
