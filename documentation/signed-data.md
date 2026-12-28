@@ -97,6 +97,21 @@ interface with an empty context. Each root role policy
 `SuitePolicy` in `crates/manifest/src/trust.rs`) selects the allowed suites
 for that role, and a policy can only be tightened, never relaxed.
 
+A reader refuses a suite that it does not know or cannot use, and never uses
+another suite in its place. The error is `UnsupportedSuite`, so that a device can
+tell its user that a later firmware is necessary. It applies to the suite byte of
+a detached signature and to the suite name of a key in `root.json`, a registry
+entry, a rotation record, a repository file or a fleet file. A damaged key or
+signature of a known suite has the error of its document, for example
+`InvalidRoot` or `InvalidSignature`.
+
+- A reader ignores a firmware key of a suite that it does not know, and the root
+  stays usable.
+- A new policy name increases the `format_version` of `root.json`. An earlier
+  reader must refuse this root, and its error is then `UnsupportedVersion`.
+- The error is information only. The suite byte comes before the signature check,
+  so a server without a trusted key can also cause it.
+
 ## External signer
 
 An external signer file names a program that signs, so the private key can stay

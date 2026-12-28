@@ -111,6 +111,9 @@ pub enum Error {
     InvalidJson,
     NoncanonicalDocument,
     UnsupportedVersion,
+    /// A key has a signature suite that this reader does not know or cannot use.
+    /// The document can be correct for a later reader.
+    UnsupportedSuite,
     InvalidIdentifier,
     InvalidPath,
     DuplicatePath,

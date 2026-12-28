@@ -4,6 +4,8 @@ use alloc::string::String;
 
 use xila_package_verification::MAX_PUBLIC_KEY_BYTES;
 
+use crate::Error;
+
 pub use xila_package_verification::{Suite, SuitePublicKey};
 
 const MAX_KEY_PAYLOAD_BYTES: usize = MAX_PUBLIC_KEY_BYTES - 1;
@@ -66,11 +68,37 @@ fn base64_value(byte: u8) -> Option<u8> {
     }
 }
 
+/// Whether `name` has the form of a suite name: `a`-`z`, `0`-`9`, `+` and `-`.
+fn valid_suite_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'+' | b'-')
+        })
+}
+
 /// Decode a public key with an exact suite name, length and canonical padding.
 pub fn decode_public_key(encoded: &str) -> Option<SuitePublicKey> {
-    let (name, encoded) = encoded.split_once(':')?;
-    let suite = Suite::from_name(name).ok()?;
-    let length = suite.public_key_bytes().ok()? - 1;
+    read_public_key(encoded, Error::InvalidPackageKey).ok()
+}
+
+/// Like [`decode_public_key`], but tell why there is no key.
+///
+/// The result is [`Error::UnsupportedSuite`] when the value has the form
+/// `<suite>:<payload>` and this reader does not know the suite, or has no key
+/// encoding for it (`ml-dsa-44` and its hybrid have none). It is `invalid` for a
+/// malformed value and for a damaged key of a usable suite.
+pub(crate) fn read_public_key(encoded: &str, invalid: Error) -> Result<SuitePublicKey, Error> {
+    let Some((name, payload)) = encoded.split_once(':') else {
+        return Err(invalid);
+    };
+    match Suite::from_name(name).and_then(|suite| Ok((suite, suite.public_key_bytes()? - 1))) {
+        Ok((suite, length)) => decode_payload(suite, length, payload).ok_or(invalid),
+        Err(_) if valid_suite_name(name) && !payload.is_empty() => Err(Error::UnsupportedSuite),
+        Err(_) => Err(invalid),
+    }
+}
+
+fn decode_payload(suite: Suite, length: usize, encoded: &str) -> Option<SuitePublicKey> {
     if encoded.len() != length.div_ceil(3) * 4 {
         return None;
     }
@@ -106,6 +134,51 @@ pub fn decode_public_key(encoded: &str) -> Option<SuitePublicKey> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unknown_suite_is_not_a_damaged_key() {
+        for unsupported in [
+            "future-suite:AAAA",
+            "ed25519+future-9:!",
+            "ml-dsa-44:AAAA",
+            "ed25519+ml-dsa-44:AAAA",
+        ] {
+            assert_eq!(
+                read_public_key(unsupported, Error::InvalidRoot),
+                Err(Error::UnsupportedSuite),
+                "{unsupported}"
+            );
+            assert_eq!(decode_public_key(unsupported), None);
+        }
+        let key = SuitePublicKey::from_payload(Suite::Ed25519, &[1; 32]).unwrap();
+        let encoded = encode_public_key(&key);
+        assert_eq!(read_public_key(&encoded, Error::InvalidRoot), Ok(key));
+        let payload = &encoded[8..];
+        for damaged in [
+            "",
+            ":",
+            "AAAA",
+            "ed25519:",
+            "ed25519:AAAA",
+            "slh-dsa-sha2-128s:AAAA",
+            "ed25519+slh-dsa-sha2-128s:AAAA",
+            "future-suite",
+            "future-suite:",
+            "Future:AAAA",
+            "future suite:AAAA",
+            &alloc::format!(":{payload}"),
+            &alloc::format!("Ed25519:{payload}"),
+            &alloc::format!("ed25519 :{payload}"),
+        ] {
+            for invalid in [Error::InvalidRoot, Error::InvalidPackageKey] {
+                assert_eq!(
+                    read_public_key(damaged, invalid.clone()),
+                    Err(invalid),
+                    "{damaged}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn canonical_public_key_round_trips() {

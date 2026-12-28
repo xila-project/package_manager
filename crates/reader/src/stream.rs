@@ -203,18 +203,9 @@ impl<'a> StreamingVerifier<'a> {
                 Ok(None)
             }
             State::AfterManifest if path == SIGNATURE_PATH => {
-                let valid_size = if let Some(trusted) = self.trusted {
-                    trusted.suite().signature_bytes() == Ok(size)
-                } else {
-                    [
-                        Suite::Ed25519,
-                        Suite::SlhDsaSha2_128s,
-                        Suite::Ed25519SlhDsaSha2_128s,
-                    ]
-                    .into_iter()
-                    .any(|suite| suite.signature_bytes() == Ok(size))
-                };
-                if !valid_size {
+                // The first byte names the suite, so `on_data` checks the size
+                // before it reserves memory.
+                if size == 0 {
                     return Err(Error::InvalidSignature);
                 }
                 self.state = State::Signature { size, received: 0 };
@@ -818,6 +809,60 @@ mod tests {
         assert_eq!(
             from_bytes::<core::convert::Infallible>(&archive, Some(&public)),
             Err(StreamError::Package(Error::MissingSignature))
+        );
+    }
+
+    #[test]
+    fn a_signature_of_an_unknown_suite_is_not_a_damaged_signature() {
+        let (archive, public, _) = fixture(true);
+        let manifest = xila_package_manifest::encode(&crate::inspect_unsigned(&archive).unwrap());
+        let header = BLOCKSIZE + manifest.unwrap().len().next_multiple_of(BLOCKSIZE);
+        let change = |suite: u8, size: usize| {
+            let mut entry = archive[header..header + BLOCKSIZE].to_vec();
+            entry[124..136].copy_from_slice(format!("{size:011o}\0").as_bytes());
+            update_checksum(&mut entry);
+            let mut content = vec![0; size.next_multiple_of(BLOCKSIZE)];
+            content[..size].fill(suite);
+            entry.extend_from_slice(&content);
+            let mut changed = archive.clone();
+            changed.splice(header..header + 2 * BLOCKSIZE, entry);
+            changed
+        };
+        for (suite, size, expected) in [
+            // Suites that this reader does not know or cannot use, in each size.
+            (9, 65, Error::UnsupportedSuite),
+            (9, 1, Error::UnsupportedSuite),
+            (9, 3310, Error::UnsupportedSuite),
+            (9, 60_000, Error::UnsupportedSuite),
+            (2, 2421, Error::UnsupportedSuite),
+            // Known suites with another size.
+            (1, 64, Error::InvalidSignature),
+            (1, 66, Error::InvalidSignature),
+            (3, 65, Error::InvalidSignature),
+            (5, 60_000, Error::InvalidSignature),
+        ] {
+            let changed = change(suite, size);
+            for trusted in [None, Some(&public)] {
+                let Err(StreamError::Package(error)) =
+                    from_bytes::<core::convert::Infallible>(&changed, trusted)
+                else {
+                    panic!("accepted suite {suite}, size {size}");
+                };
+                assert_eq!(error, expected, "suite {suite}, size {size}");
+            }
+            for result in [
+                crate::inspect_unsigned(&changed),
+                crate::verify_signed(&changed, &public),
+            ] {
+                assert_eq!(result.as_ref().err(), Some(&expected));
+            }
+        }
+        let mut empty = archive.clone();
+        empty[header + 124..header + 136].copy_from_slice(b"00000000000\0");
+        update_checksum(&mut empty[header..header + BLOCKSIZE]);
+        assert_eq!(
+            from_bytes::<core::convert::Infallible>(&empty, None),
+            Err(StreamError::Package(Error::InvalidSignature))
         );
     }
 

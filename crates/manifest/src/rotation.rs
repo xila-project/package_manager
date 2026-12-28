@@ -4,7 +4,7 @@ use alloc::{format, string::String};
 use miniserde::{Deserialize, Serialize};
 
 use crate::{
-    Error, decode_versioned, encode_public_key, public_key::decode_public_key, valid_identifier,
+    Error, decode_versioned, encode_public_key, public_key::read_public_key, valid_identifier,
 };
 
 pub const ROTATION_SCHEMA_URL: &str = "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/registry-rotation.schema.json";
@@ -45,7 +45,7 @@ impl PackageKey {
     }
 
     pub fn public_key_bytes(&self) -> Result<crate::SuitePublicKey, Error> {
-        decode_public_key(&self.public_key).ok_or(Error::InvalidPackageKey)
+        read_public_key(&self.public_key, Error::InvalidPackageKey)
     }
 }
 
@@ -70,8 +70,7 @@ impl Rotation {
         }
         if !valid_identifier(&self.name)
             || self.generation < 2
-            || self.previous_key_bytes()?
-                == decode_public_key(&self.new_key).ok_or(Error::InvalidRotation)?
+            || self.previous_key_bytes()? == read_public_key(&self.new_key, Error::InvalidRotation)?
         {
             return Err(Error::InvalidRotation);
         }
@@ -80,7 +79,7 @@ impl Rotation {
 
     /// Decode the key that must authorize this rotation.
     pub fn previous_key_bytes(&self) -> Result<crate::SuitePublicKey, Error> {
-        decode_public_key(&self.previous_key).ok_or(Error::InvalidRotation)
+        read_public_key(&self.previous_key, Error::InvalidRotation)
     }
 }
 
@@ -131,6 +130,27 @@ mod tests {
         pin.generation = 1;
         pin.public_key = "too short".into();
         assert_eq!(pin.validate(), Err(Error::InvalidPackageKey));
+        pin.public_key = "future-suite:AAAA".into();
+        assert_eq!(pin.validate(), Err(Error::UnsupportedSuite));
+        pin.generation = 0;
+        assert_eq!(pin.validate(), Err(Error::InvalidPackageKey));
+    }
+
+    #[test]
+    fn rotations_tell_an_unknown_suite_from_a_damaged_key() {
+        let valid = encode_rotation(&rotation()).unwrap();
+        for key in [rotation().previous_key, rotation().new_key] {
+            for (replacement, error) in [
+                ("future-suite:AAAA", Error::UnsupportedSuite),
+                ("ml-dsa-44:AAAA", Error::UnsupportedSuite),
+                ("ed25519:AAAA", Error::InvalidRotation),
+                ("future-suite", Error::InvalidRotation),
+            ] {
+                let changed = valid.replace(&key, replacement);
+                assert_ne!(changed, valid);
+                assert_eq!(decode_rotation(changed.as_bytes()), Err(error));
+            }
+        }
     }
 
     #[test]
