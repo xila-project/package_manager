@@ -107,8 +107,14 @@ signature of a known suite has the error of its document, for example
 
 - A reader ignores a firmware key of a suite that it does not know, and the root
   stays usable.
-- A new policy name increases the `format_version` of `root.json`. An earlier
-  reader must refuse this root, and its error is then `UnsupportedVersion`.
+- A new policy name, or a change of the suites that a name permits, increases the
+  `format_version` of `root.json`. A new suite of keys under the same policy does
+  not. An earlier reader refuses the root of a later format in each case. Its error
+  is `UnsupportedVersion` when the domain of the signature is the same. A later
+  format can also change this domain, as versions 2 and 3 did. The signature check of
+  a saved or a pinned key then gives `InvalidSignature`, and `first_use` gives
+  `UnsupportedVersion`. A caller can read the format from the refused text to select
+  its message.
 - The error is information only. The suite byte comes before the signature check,
   so a server without a trusted key can also cause it.
 

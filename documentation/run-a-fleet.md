@@ -248,7 +248,7 @@ nothing, so examine a device whose reports stop.
 | `registry-unknown` | Add the registry to the device, or correct its address in the list |
 | `not-listed` | Select a version that the registry lists for this device and did not withdraw |
 | `incompatible` | Select a version for this target and this version of Xila |
-| `verification-failed` | Look at the expiry date and the signature of the registry index. Then compare the list with the registry |
+| `verification-failed` | Look at the expiry date and the signature of the registry index. Then compare the list with the registry, and the SHA-256 of the published archive with its entry. A damaged archive also gives this reason |
 | `other-source` | Remove the package with one list, then install it with the next one |
 | `key-refused` | Select a version that the present package key signed |
 | `services-refused` | Approve the services in `fleet.json`, or select another package |

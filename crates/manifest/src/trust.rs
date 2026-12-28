@@ -57,8 +57,8 @@ pub fn signed_message(domain: &[u8], key: &SuitePublicKey, bytes: &[u8]) -> Resu
 
 /// The allowed suite set for a trust role, in migration order.
 ///
-/// A new policy increases [`TRUST_FORMAT_VERSION`]. A reader that does not know the
-/// policy must refuse the root, and the version tells it why.
+/// A new policy name, or a change of the suites that a name permits, increases
+/// [`TRUST_FORMAT_VERSION`]. A reader that does not know the policy must refuse the root.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub enum SuitePolicy {
     #[serde(rename = "ed25519")]
@@ -554,6 +554,19 @@ mod tests {
                 assert_eq!(decode_root(changed.as_bytes()), Err(error));
             }
         }
+    }
+
+    #[test]
+    fn the_format_of_a_root_is_checked_before_its_keys() {
+        let valid = encode_root(&root()).unwrap();
+        let later = valid
+            .replacen("\"format_version\":3", "\"format_version\":4", 1)
+            .replacen(KEY_A, "future-suite:AAAA", 1);
+        assert!(later.contains("\"format_version\":4") && later.contains("future-suite"));
+        assert_eq!(
+            decode_root(later.as_bytes()),
+            Err(Error::UnsupportedVersion)
+        );
     }
 
     /// A root with a new policy has a later format, see [`SuitePolicy`].
