@@ -8,7 +8,7 @@ use crate::{
     Result, invalid,
     key::{read_public_key, read_signing_key},
     manifest_error,
-    registry::{self, RegistryCopy, RotationFile, read_bounded},
+    registry::{self, RegistryCopy, RotationFile, failure, read_bounded},
 };
 use getargs_derive::{GetArgs, Subcommand};
 use miniserde::{Deserialize, Serialize, json};
@@ -238,10 +238,6 @@ struct SourceRegistry {
 struct SourcePackage {
     name: String,
     version: String,
-}
-
-fn failure(path: &Path, message: &str) -> Box<dyn std::error::Error> {
-    invalid(&format!("{}: {message}", path.display())).into()
 }
 
 fn read_source(path: &Path) -> Result<Source> {

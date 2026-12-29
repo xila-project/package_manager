@@ -183,7 +183,7 @@ fn collect_json(directory: &Path, output: &mut Vec<PathBuf>, signed: bool) -> Re
     Ok(())
 }
 
-fn failure(path: &Path, message: &str) -> Box<dyn std::error::Error> {
+pub(crate) fn failure(path: &Path, message: &str) -> Box<dyn std::error::Error> {
     invalid(&format!("{}: {message}", path.display())).into()
 }
 
