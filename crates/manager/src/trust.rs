@@ -47,7 +47,10 @@ pub enum Error {
 
 impl From<manifest::Error> for Error {
     fn from(error: manifest::Error) -> Self {
-        Self::Metadata(error)
+        match error {
+            manifest::Error::UnsupportedSuite => Self::UnsupportedSuite,
+            error => Self::Metadata(error),
+        }
     }
 }
 
@@ -1152,23 +1155,82 @@ mod tests {
     }
 
     #[test]
-    fn root_and_repository_keys_of_an_unknown_suite_are_errors() {
+    fn a_root_of_an_unknown_suite_is_refused_with_its_own_error() {
         let initial = trusted();
         let mut root = initial.root().clone();
         root.version += 1;
         let valid = encode_root(&root).unwrap();
         // `encode_root` refuses such a root, so edit the encoded document.
-        for role in [&root.root_keys[0], &root.repository_keys[0]] {
-            let bytes = valid.replacen(&role.public_key, "future-suite:AAAA", 1);
+        let damaged = Error::Metadata(manifest::Error::InvalidRoot);
+        for (old, new, expected) in [
+            (&*root.root_keys[0].public_key, "future-suite:AAAA", None),
+            (
+                &root.root_keys[0].public_key,
+                "ed25519:AAAA",
+                Some(&damaged),
+            ),
+            (&root.repository_keys[0].public_key, "ml-dsa-44:AAAA", None),
+            (
+                &root.repository_keys[0].public_key,
+                "ed25519:AAAA",
+                Some(&damaged),
+            ),
+        ] {
+            let expected = expected.unwrap_or(&Error::UnsupportedSuite);
+            let bytes = valid.replacen(old, new, 1);
             assert_ne!(bytes, valid);
+            let bytes = bytes.as_bytes();
+            let signature = sign(&key(1), ROOT_DOMAIN, bytes);
+            let pinned = [SuitePublicKey::from_ed25519(
+                &key(1).verifying_key().to_bytes(),
+            )];
+            let floor = PolicyFloor::default();
+            for result in [
+                initial.update(bytes, &signature),
+                TrustedRoot::bootstrap(bytes, &signature, &pinned, 0, floor),
+                TrustedRoot::resume(bytes, &signature, &pinned, 0, floor),
+                TrustedRoot::first_use(bytes, &signature).map(|(root, _)| root),
+            ] {
+                assert_eq!(result.err().as_ref(), Some(expected), "{new}");
+            }
+            // With a saved key, the signature is checked before the document.
+            let other = sign(&key(9), ROOT_DOMAIN, bytes);
+            for result in [
+                initial.update(bytes, &other),
+                TrustedRoot::bootstrap(bytes, &other, &pinned, 0, floor),
+                TrustedRoot::resume(bytes, &other, &pinned, 0, floor),
+            ] {
+                assert_eq!(result.err(), Some(Error::InvalidSignature), "{new}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_entry_of_an_unknown_suite_is_refused_with_its_own_error() {
+        let trusted = trusted();
+        let valid = encode_registry_entry(&entry()).unwrap();
+        for (new, expected) in [
+            ("future-suite:AAAA", Error::UnsupportedSuite),
+            ("ml-dsa-44:AAAA", Error::UnsupportedSuite),
+            (
+                "ed25519:AAAA",
+                Error::Metadata(manifest::Error::InvalidPackageKey),
+            ),
+        ] {
+            let bytes = valid.replacen(&entry().package_key.public_key, new, 1);
+            assert_ne!(bytes, valid);
+            let bytes = bytes.as_bytes();
+            let mut signature = sign(&key(2), ENTRY_DOMAIN, bytes);
+            assert_eq!(trusted.verify_entry(bytes, &signature), Err(expected));
+            let other = sign(&key(9), ENTRY_DOMAIN, bytes);
             assert_eq!(
-                initial
-                    .update(
-                        bytes.as_bytes(),
-                        &sign(&key(1), ROOT_DOMAIN, bytes.as_bytes()),
-                    )
-                    .err(),
-                Some(Error::Metadata(manifest::Error::InvalidRoot))
+                trusted.verify_entry(bytes, &other),
+                Err(Error::InvalidSignature)
+            );
+            signature[0] = 9;
+            assert_eq!(
+                trusted.verify_entry(bytes, &signature),
+                Err(Error::UnsupportedSuite)
             );
         }
     }
@@ -1815,6 +1877,69 @@ mod tests {
             ),
             Err(Error::Metadata(manifest::Error::TooLarge))
         );
+    }
+
+    #[test]
+    fn a_rotation_of_an_unknown_suite_is_refused_with_its_own_error() {
+        let current = pin(1, 3);
+        let offered = pin(2, 4);
+        let (valid, valid_signature) = rotation(PACKAGE_NAME, 2, 3, 4);
+        for old in [&current.public_key, &offered.public_key] {
+            for (new, expected) in [
+                ("future-suite:AAAA", Error::UnsupportedSuite),
+                (
+                    "ed25519:AAAA",
+                    Error::Metadata(manifest::Error::InvalidRotation),
+                ),
+            ] {
+                let bytes = valid.replacen(old.as_str(), new, 1);
+                assert_ne!(bytes, valid);
+                let signature = sign(&key(3), ROTATION_DOMAIN, bytes.as_bytes());
+                let record = (bytes, signature);
+                assert_eq!(
+                    verify_rotation(PACKAGE_NAME, &current, signed(&record)),
+                    Err(expected.clone())
+                );
+                assert_eq!(
+                    verify_key_continuity(PACKAGE_NAME, &current, &offered, &[signed(&record)]),
+                    Err(expected)
+                );
+                let other = sign(&key(9), ROTATION_DOMAIN, record.0.as_bytes());
+                assert_eq!(
+                    verify_rotation(PACKAGE_NAME, &current, signed(&(record.0, other))),
+                    Err(Error::InvalidSignature)
+                );
+            }
+        }
+        let mut later = (valid, valid_signature);
+        later.1[0] = 9;
+        assert_eq!(
+            verify_rotation(PACKAGE_NAME, &current, signed(&later)),
+            Err(Error::UnsupportedSuite)
+        );
+        // The installed key and the offered key of a continuity check.
+        let changed = |public_key: &str| PackageKey {
+            generation: 1,
+            public_key: public_key.into(),
+        };
+        for (new, expected) in [
+            ("future-suite:AAAA", Error::UnsupportedSuite),
+            (
+                "ed25519:AAAA",
+                Error::Metadata(manifest::Error::InvalidPackageKey),
+            ),
+        ] {
+            for (installed, offered) in [
+                (&changed(new), &current),
+                (&current, &changed(new)),
+                (&changed(new), &changed(new)),
+            ] {
+                assert_eq!(
+                    verify_key_continuity(PACKAGE_NAME, installed, offered, &[]),
+                    Err(expected.clone())
+                );
+            }
+        }
     }
 
     #[test]

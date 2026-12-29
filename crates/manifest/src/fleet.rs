@@ -403,6 +403,9 @@ mod tests {
         let mut value = configuration.clone();
         value.key = key(0);
         assert_eq!(value.validate(), Err(Error::InvalidPackageKey));
+        value.key = key(1);
+        value.key.public_key = "future-suite:AAAA".into();
+        assert_eq!(value.validate(), Err(Error::UnsupportedSuite));
         value = configuration;
         value.format_version = 2;
         assert_eq!(value.validate(), Err(Error::UnsupportedVersion));

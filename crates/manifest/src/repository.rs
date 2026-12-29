@@ -14,7 +14,7 @@ use miniserde::{
 };
 
 use crate::{
-    Error, MAX_MANIFEST_BYTES, PackageKey, metadata::is_https_url, public_key::decode_public_key,
+    Error, MAX_MANIFEST_BYTES, PackageKey, metadata::is_https_url, public_key::read_public_key,
     registry::valid_key_identifier, trust::valid_digest,
 };
 
@@ -79,8 +79,7 @@ impl Repository {
         }
         if !valid_key_identifier(&self.name)
             || !valid_registry_url(&self.url)
-            || decode_public_key(&self.root_key)
-                .is_none_or(|key| !crate::SuitePolicy::Ed25519OrHybrid.allows(key.suite()))
+            || !crate::SuitePolicy::Ed25519OrHybrid.allows(self.root_key_bytes()?.suite())
         {
             return Err(Error::InvalidRepository);
         }
@@ -88,7 +87,7 @@ impl Repository {
     }
 
     pub fn root_key_bytes(&self) -> Result<crate::SuitePublicKey, Error> {
-        decode_public_key(&self.root_key).ok_or(Error::InvalidRepository)
+        read_public_key(&self.root_key, Error::InvalidRepository)
     }
 
     /// Absolute URL of a registry-relative `path`.
@@ -425,6 +424,15 @@ mod tests {
                 Repository::new(name, url, key).err(),
                 Some(Error::InvalidRepository)
             );
+        }
+        let valid = encode_repository(&repository).unwrap();
+        for (key, error) in [
+            ("future-suite:AAAA", Error::UnsupportedSuite),
+            ("ed25519:AAAA", Error::InvalidRepository),
+        ] {
+            let changed = valid.replace(KEY, key);
+            assert_ne!(changed, valid);
+            assert_eq!(decode_repository(changed.as_bytes()), Err(error));
         }
     }
 

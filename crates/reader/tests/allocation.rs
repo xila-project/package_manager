@@ -263,3 +263,49 @@ fn an_invalid_signature_poisons_the_verifier() {
     assert_eq!(error, Some(Error::InvalidSignature));
     assert_eq!(verifier.push(&[0; 512]), Err(Error::InvalidArchive));
 }
+
+/// The size of the signature entry is not authenticated.
+#[test]
+fn a_refused_signature_reserves_no_memory() {
+    let (archive, public, manifest_length, first_payload_block) = large_manifest_archive(true);
+    let header = (first_payload_block - 2) * 512;
+    for (suite, size) in [
+        // A known suite with another size.
+        (1, 60_000),
+        // A correct size for a suite that is not the one of the trusted key.
+        (3, 7857),
+        (5, 7921),
+        (9, 60_000),
+    ] {
+        let mut changed = archive.clone();
+        changed[header + 124..header + 136].copy_from_slice(format!("{size:011o}\0").as_bytes());
+        changed[header + 148..header + 156].fill(b' ');
+        let checksum: u32 = changed[header..header + 512]
+            .iter()
+            .copied()
+            .map(u32::from)
+            .sum();
+        changed[header + 148..header + 156]
+            .copy_from_slice(format!("{checksum:06o}\0 ").as_bytes());
+        changed[header + 512] = suite;
+
+        LIVE_BYTES.with(|live| live.set(0));
+        PEAK_BYTES.with(|peak| peak.set(0));
+        TRACKING.with(|active| active.set(true));
+        let mut verifier = StreamingVerifier::new(Some(&public));
+        let mut blocks = changed.as_chunks::<512>().0.iter();
+        let error = blocks.find_map(|block| verifier.push(block).err());
+        TRACKING.with(|active| active.set(false));
+
+        let expected = if suite == 9 {
+            Error::UnsupportedSuite
+        } else {
+            Error::InvalidSignature
+        };
+        assert_eq!(error, Some(expected), "{suite}");
+        // The refusal comes with the first block of the signature.
+        assert_eq!(changed.len() / 512 - blocks.len(), first_payload_block);
+        let peak = PEAK_BYTES.with(Cell::get);
+        assert!(peak <= manifest_length + OVERHEAD_BYTES, "{suite}: {peak}");
+    }
+}

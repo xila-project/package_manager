@@ -56,6 +56,9 @@ fn manifest_error(context: &str, error: xila_package_manifest::Error) -> io::Err
         xila_package_manifest::Error::UnsupportedVersion => {
             invalid(&format!("{context}: unsupported format version"))
         }
+        xila_package_manifest::Error::UnsupportedSuite => {
+            invalid(&format!("{context}: unsupported signature suite of a key"))
+        }
         xila_package_manifest::Error::InvalidCapability => invalid(&format!(
             "{context}: invalid capability, or the same one two times"
         )),
@@ -1212,6 +1215,21 @@ pub fn execute(command_line: CommandLine<'_>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_later_format_or_suite_has_its_own_message() {
+        use xila_package_manifest::Error;
+        let message = |error| manifest_error("invalid root", error).to_string();
+        assert_eq!(message(Error::InvalidRoot), "invalid root");
+        assert_eq!(
+            message(Error::UnsupportedVersion),
+            "invalid root: unsupported format version"
+        );
+        assert_eq!(
+            message(Error::UnsupportedSuite),
+            "invalid root: unsupported signature suite of a key"
+        );
+    }
 
     #[test]
     fn run_prints_help_and_version_without_error() {

@@ -7,7 +7,7 @@ use miniserde::{
 };
 
 use crate::{
-    Error, MAX_MANIFEST_BYTES, Suite, SuitePublicKey, decode_public_key,
+    Error, MAX_MANIFEST_BYTES, Suite, SuitePublicKey, public_key::read_public_key,
     registry::valid_key_identifier,
 };
 
@@ -56,6 +56,9 @@ pub fn signed_message(domain: &[u8], key: &SuitePublicKey, bytes: &[u8]) -> Resu
 }
 
 /// The allowed suite set for a trust role, in migration order.
+///
+/// A new policy name, or a change of the suites that a name permits, increases
+/// [`TRUST_FORMAT_VERSION`]. A reader that does not know the policy must refuse the root.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub enum SuitePolicy {
     #[serde(rename = "ed25519")]
@@ -85,7 +88,7 @@ pub struct NamedKey {
 
 impl NamedKey {
     pub fn public_key_bytes(&self) -> Result<SuitePublicKey, Error> {
-        decode_public_key(&self.public_key).ok_or(Error::InvalidRoot)
+        read_public_key(&self.public_key, Error::InvalidRoot)
     }
 
     /// The key, or `None` when this reader does not know its suite name or
@@ -97,18 +100,9 @@ impl NamedKey {
     /// keys use this function: a reader skips a firmware key of an unusable
     /// suite instead of refusing the whole root (workspace decision 0020).
     pub fn known_public_key(&self) -> Result<Option<SuitePublicKey>, Error> {
-        let (name, payload) = self.public_key.split_once(':').ok_or(Error::InvalidRoot)?;
-        if name.is_empty()
-            || payload.is_empty()
-            || !name.bytes().all(|byte| {
-                byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'+' | b'-')
-            })
-        {
-            return Err(Error::InvalidRoot);
-        }
-        match Suite::from_name(name) {
-            Ok(suite) if suite.public_key_bytes().is_ok() => self.public_key_bytes().map(Some),
-            _ => Ok(None),
+        match self.public_key_bytes() {
+            Err(Error::UnsupportedSuite) => Ok(None),
+            result => result.map(Some),
         }
     }
 }
@@ -137,18 +131,24 @@ pub struct Root {
     pub firmware_keys: Vec<NamedKey>,
 }
 
-fn valid_keys(keys: &[NamedKey], policy: SuitePolicy) -> bool {
-    !keys.is_empty()
-        && keys.len() <= MAX_ROLE_KEYS
-        && keys.iter().enumerate().all(|(index, key)| {
-            valid_key_identifier(&key.id)
-                && key.public_key_bytes().is_ok_and(|public_key| {
-                    policy.allows(public_key.suite())
-                        && keys[..index].iter().all(|other| {
-                            other.id != key.id && other.public_key_bytes() != Ok(public_key)
-                        })
-                })
-        })
+fn valid_keys(keys: &[NamedKey], policy: SuitePolicy) -> Result<bool, Error> {
+    if keys.is_empty() || keys.len() > MAX_ROLE_KEYS {
+        return Ok(false);
+    }
+    for (index, key) in keys.iter().enumerate() {
+        if !valid_key_identifier(&key.id) {
+            return Ok(false);
+        }
+        let public_key = key.public_key_bytes()?;
+        if !policy.allows(public_key.suite())
+            || keys[..index]
+                .iter()
+                .any(|other| other.id == key.id || other.public_key_bytes() == Ok(public_key))
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Like [`valid_keys`], but a key of an unusable suite is allowed and not
@@ -183,8 +183,8 @@ impl Root {
             return Err(Error::UnsupportedVersion);
         }
         if self.version == 0
-            || !valid_keys(&self.root_keys, self.root_policy)
-            || !valid_keys(&self.repository_keys, self.repository_policy)
+            || !valid_keys(&self.root_keys, self.root_policy)?
+            || !valid_keys(&self.repository_keys, self.repository_policy)?
             || !valid_firmware_keys(&self.firmware_keys)?
         {
             return Err(Error::InvalidRoot);
@@ -431,7 +431,7 @@ mod tests {
 
     #[test]
     fn messages_are_domain_separated_and_length_prefixed() {
-        let key = decode_public_key(KEY_A).unwrap();
+        let key = crate::decode_public_key(KEY_A).unwrap();
         let message = signed_message(ENTRY_DOMAIN, &key, b"{}").unwrap();
         assert_eq!(&message[..ENTRY_DOMAIN.len()], ENTRY_DOMAIN);
         assert_eq!(
@@ -537,6 +537,54 @@ mod tests {
         let mut value = root();
         value.format_version = 1;
         assert_eq!(value.validate(), Err(Error::UnsupportedVersion));
+    }
+
+    #[test]
+    fn a_root_tells_an_unknown_suite_from_a_damaged_key() {
+        let valid = encode_root(&root()).unwrap();
+        for key in [KEY_A, KEY_B] {
+            for (replacement, error) in [
+                ("future-suite:AAAA", Error::UnsupportedSuite),
+                ("ml-dsa-44:AAAA", Error::UnsupportedSuite),
+                ("ed25519:AAAA", Error::InvalidRoot),
+                ("future-suite", Error::InvalidRoot),
+            ] {
+                let changed = valid.replacen(key, replacement, 1);
+                assert_ne!(changed, valid);
+                assert_eq!(decode_root(changed.as_bytes()), Err(error));
+            }
+        }
+    }
+
+    #[test]
+    fn the_format_of_a_root_is_checked_before_its_keys() {
+        let valid = encode_root(&root()).unwrap();
+        let later = valid
+            .replacen("\"format_version\":3", "\"format_version\":4", 1)
+            .replacen(KEY_A, "future-suite:AAAA", 1);
+        assert!(later.contains("\"format_version\":4") && later.contains("future-suite"));
+        assert_eq!(
+            decode_root(later.as_bytes()),
+            Err(Error::UnsupportedVersion)
+        );
+    }
+
+    /// A root with a new policy has a later format, see [`SuitePolicy`].
+    #[test]
+    fn a_new_policy_needs_a_later_format() {
+        let valid = encode_root(&root()).unwrap();
+        for role in ["root_policy", "repository_policy", "package_policy"] {
+            let member = |name: &str| alloc::format!("\"{role}\":\"{name}\"");
+            let same = valid.replacen(&member("ed25519"), &member("future-required"), 1);
+            assert_ne!(same, valid);
+            assert_eq!(decode_root(same.as_bytes()), Err(Error::InvalidJson));
+            let later = same.replacen("\"format_version\":3", "\"format_version\":4", 1);
+            assert_ne!(later, same);
+            assert_eq!(
+                decode_root(later.as_bytes()),
+                Err(Error::UnsupportedVersion)
+            );
+        }
     }
 
     #[test]
