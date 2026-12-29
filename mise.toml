@@ -63,16 +63,6 @@ run = "cargo llvm-cov --workspace --all-features --lcov --output-path lcov.info"
 description = "Build Rustdoc for all workspace crates and treat warnings as errors"
 run = "RUSTDOCFLAGS='-D warnings' cargo doc --workspace --all-features --no-deps --locked"
 
-[tasks."ci:toolchain"]
-description = "Install and report the mise-pinned Rust toolchain for shared CI setup"
-run = '''
-set -eu
-rustc --version
-if [ -n "${GITHUB_OUTPUT:-}" ]; then
-  echo "version={{ vars.rust_version }}" >> "$GITHUB_OUTPUT"
-fi
-'''
-
 [tasks."release:package"]
 description = "Build and verify crates.io archives locally without uploading them"
 run = "cargo package --workspace --locked"
