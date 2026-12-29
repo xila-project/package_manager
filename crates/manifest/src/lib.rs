@@ -201,6 +201,17 @@ impl ManifestFile {
     }
 }
 
+/// Fixed-width lowercase hexadecimal SHA-256 encoding.
+pub fn encode_sha256(digest: &[u8; 32]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut output = String::with_capacity(64);
+    for byte in digest {
+        output.push(HEX[(byte >> 4) as usize] as char);
+        output.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    output
+}
+
 /// Strict decoding of the manifest's fixed-width lowercase hexadecimal SHA-256.
 pub fn decode_sha256(hexadecimal: &str) -> Result<[u8; 32], Error> {
     const fn nibble(value: u8) -> Option<u8> {

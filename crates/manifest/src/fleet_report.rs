@@ -152,11 +152,7 @@ impl FleetReportEncoder {
                     "{{\"key_generation\":{},\"version\":{},\"sha256\":\"",
                     list.key_generation, list.version
                 );
-                for byte in list.sha256 {
-                    for digit in [byte >> 4, byte & 15] {
-                        text.push(char::from(b"0123456789abcdef"[usize::from(digit)]));
-                    }
-                }
+                text.push_str(&crate::encode_sha256(list.sha256));
                 text += "\"}";
             }
             None => text += "null",
