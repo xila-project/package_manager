@@ -1523,7 +1523,7 @@ mod tests {
         use xila_package_manifest::{
             ENTRY_DOMAIN, INDEX_FORMAT_VERSION, INDEX_SCHEMA_URL, IndexFile, NamedKey, ROOT_DOMAIN,
             ROOT_SCHEMA_URL, Root, encode_public_key, encode_registry_entry, encode_root,
-            signed_message,
+            encode_sha256, signed_message,
         };
         use xila_package_verification::Sha256Verifier;
 
@@ -1552,12 +1552,7 @@ mod tests {
         fn sha256_hex(bytes: &[u8]) -> String {
             let mut hasher = Sha256Verifier::new();
             hasher.update(bytes).unwrap();
-            hasher
-                .finalize()
-                .unwrap()
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect()
+            encode_sha256(&hasher.finalize().unwrap())
         }
 
         fn trusted() -> TrustedRoot {

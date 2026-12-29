@@ -24,15 +24,7 @@ pub enum Error {
 }
 
 /// Fixed-width lowercase hexadecimal SHA-256 encoding.
-pub fn encode_sha256(digest: &[u8; 32]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut output = String::with_capacity(64);
-    for byte in digest {
-        output.push(HEX[(byte >> 4) as usize] as char);
-        output.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    output
-}
+pub use xila_package_manifest::encode_sha256;
 
 /// Strict lower-case, fixed-width decoding shared by host writer and guest reader.
 pub fn decode_sha256(hex: &str) -> Result<[u8; 32], Error> {

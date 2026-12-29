@@ -8,7 +8,6 @@ use miniserde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    fmt::Write as _,
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -23,7 +22,7 @@ use xila_package_manifest::{
     ROTATION_FORMAT_VERSION, ROTATION_SCHEMA_URL, RegistryEntry, Repository, Root, Rotation,
     SIGNATURE_SUFFIX, TRUST_FORMAT_VERSION, decode_namespace, decode_registry_entry, decode_root,
     decode_rotation, encode_index, encode_public_key, encode_registry_entry, encode_repository,
-    encode_root, encode_rotation, root_version_path, valid_withdrawal_reason,
+    encode_root, encode_rotation, encode_sha256, root_version_path, valid_withdrawal_reason,
 };
 use xila_package_manifest::{
     PRESENTATION_DOMAIN, Presentation, decode_index, decode_presentation, encode_presentation,
@@ -65,12 +64,7 @@ pub(crate) fn read_bounded(path: &Path, limit: usize) -> std::io::Result<Vec<u8>
 }
 
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .fold(String::with_capacity(64), |mut hex, byte| {
-            let _ = write!(hex, "{byte:02x}");
-            hex
-        })
+    encode_sha256(&Sha256::digest(bytes).into())
 }
 
 /// Write the registry entry for `archive`, at `url`, and pin its signing key.
