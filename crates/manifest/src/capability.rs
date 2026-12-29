@@ -17,9 +17,6 @@ pub const RESOURCES: &str = "resources";
 pub const DOCUMENTS: &str = "documents";
 /// Prefix of the network rights.
 pub const NETWORK_PREFIX: &str = "network.";
-/// Prefix of the device classes. `devices.audio` is the directory
-/// `/devices/audio`.
-pub const DEVICES_PREFIX: &str = "devices.";
 
 /// Every capability that this version defines. A name without its device class
 /// is not in the list on purpose, for example raw storage and firmware slots.

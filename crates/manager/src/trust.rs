@@ -452,11 +452,6 @@ impl TrustedRoot {
         signature_limit(self.repository_keys().filter_map(Result::ok))
     }
 
-    /// Maximum detached signature size for the currently authenticated root keys.
-    pub fn root_signature_limit(&self) -> usize {
-        signature_limit(self.root_keys().filter_map(Result::ok))
-    }
-
     pub fn root(&self) -> &Root {
         &self.root
     }
