@@ -1,0 +1,21 @@
+name: CodeQL
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 4 * * 1"
+
+permissions: {}
+
+jobs:
+  codeql:
+    name: CodeQL
+    # Pull requests do not analyse Rust. The run on `main` and the weekly run do.
+    uses: xila-project/workspace/.github/workflows/codeql.yml@9c0d8f70c5057cf8dc8ce990b77617acb5fba612
+    permissions:
+      contents: read
+      security-events: write
+    with:
+      languages: '["actions", "python", "rust"]'
