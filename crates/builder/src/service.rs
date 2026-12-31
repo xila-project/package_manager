@@ -8,7 +8,9 @@
 use std::{io::Read, path::Path};
 
 use miniserde::{Deserialize, json};
-use xila_package_manifest::{Manifest, starts_own_program, validate_path};
+use xila_package_manifest::{
+    Manifest, PYTHON_RUNNER, is_webassembly, starts_own_program, validate_path,
+};
 
 use crate::{Result, invalid, safe_file};
 
@@ -134,15 +136,17 @@ fn validate(bytes: &[u8], manifest: &Manifest) -> core::result::Result<(), Strin
         }
     }
     // Native code has no limits, so another program gives it nothing more.
-    if manifest.target.starts_with("wasm32-")
-        && !starts_own_program(
-            BUNDLE_PREFIX,
-            &service.executable,
-            service.arguments.as_deref().unwrap_or_default(),
-        )
+    if is_webassembly(&manifest.target)
+        && (service.executable == PYTHON_RUNNER
+            || !starts_own_program(
+                BUNDLE_PREFIX,
+                &service.executable,
+                service.arguments.as_deref().unwrap_or_default(),
+            ))
     {
         return Err(
-            "a WebAssembly package must start its own program, as the first argument of the runner"
+            "a WebAssembly package must start its own program, as the first argument of the \
+             WebAssembly runner"
                 .into(),
         );
     }
@@ -252,6 +256,15 @@ mod tests {
             assert!(error.contains("services/sensor.json"), "{error}");
             assert!(error.contains(message), "{service}: {error}");
         }
+    }
+
+    #[test]
+    fn a_webassembly_service_does_not_start_the_python_runner() {
+        let error = error(
+            r#"{"executable":"/applications/executables/python_application",
+                "arguments":["@bundle/executables/main.wasm"]}"#,
+        );
+        assert!(error.contains("must start its own program"), "{error}");
     }
 
     #[test]

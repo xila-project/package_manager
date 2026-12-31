@@ -40,6 +40,7 @@ The device classes are `adc`, `audio`, `can`, `dac`, `gpio`, `human_interface`,
   approval.
 - A native package can ask only for the `network.` names, which its services need.
   Native code is trusted, and nothing limits it.
+- A Python package can ask for no capability. Its program has the rights of native code.
 - A manifest never contains a path. The firmware decides which directory a name
   opens.
 

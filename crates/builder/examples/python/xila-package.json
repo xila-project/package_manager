@@ -1,0 +1,19 @@
+{
+  "$schema": "https://raw.githubusercontent.com/xila-project/package_manager/main/schemas/developer-manifest.schema.json",
+  "format_version": 3,
+  "name": "example.xila.temperature",
+  "version": "1.0.0",
+  "target": "micropython",
+  "xila_version": "0.1",
+  "capabilities": [],
+  "metadata": {
+    "summary": "Converts temperatures from Celsius to Fahrenheit.",
+    "license": "Apache-2.0",
+    "source": "https://github.com/xila-project/package_manager"
+  },
+  "build": {
+    "artifact": "temperature.py",
+    "shortcuts": ["shortcuts/main.json"],
+    "libraries": ["libraries/units"]
+  }
+}

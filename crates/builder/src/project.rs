@@ -15,16 +15,21 @@ use miniserde::{
 };
 use xila_package_manifest::{
     DEVELOPER_FORMAT_VERSION, DEVELOPER_MANIFEST_FILENAME, DeveloperManifest,
-    EXECUTABLES_DIRECTORY, decode_developer, encode_developer, validate_path,
+    EXECUTABLES_DIRECTORY, PYTHON_TARGET, decode_developer, encode_developer, validate_path,
 };
 
 use crate::{Result, bundle, invalid, key, manifest_error, remap};
+
+const NO_PROJECT: &str = "expected Cargo.toml, Makefile or CMakeLists.txt, or an \
+     xila-package.json with the target micropython";
 
 #[derive(Clone, Copy)]
 enum BuildSystem {
     Cargo,
     Make,
     CMake,
+    /// There is nothing to compile.
+    Python,
 }
 
 impl BuildSystem {
@@ -39,9 +44,10 @@ impl BuildSystem {
             (None, false, true, true) => {
                 Err(invalid("both Makefile and CMakeLists.txt exist; select --build-system").into())
             }
-            (None, false, false, false) => {
-                Err(invalid("expected Cargo.toml, Makefile or CMakeLists.txt").into())
+            (None, false, false, false) if root.join(DEVELOPER_MANIFEST_FILENAME).is_file() => {
+                Ok(Self::Python)
             }
+            (None, false, false, false) => Err(invalid(NO_PROJECT).into()),
             (Some("make"), _, false, _) => Err(invalid("make requires a Makefile").into()),
             (Some("cmake"), _, _, false) => Err(invalid("CMake requires CMakeLists.txt").into()),
             (Some(_), _, _, _) => Err(invalid("--build-system must be make or cmake").into()),
@@ -57,6 +63,7 @@ impl BuildSystem {
     ) -> Result<PathBuf> {
         match self {
             Self::Cargo => return cargo_build(root, target, inputs, artifact),
+            Self::Python => {}
             Self::Make => run(&mut make(root)?, root, target, "make")?,
             Self::CMake => {
                 let directory = root.join("target/xila-package/cmake").join(target);
@@ -164,6 +171,8 @@ struct BuildInputs {
     artifact: Option<String>,
     shortcuts: Option<Vec<String>>,
     resources: Option<Vec<String>>,
+    /// Python packages (directories) and modules (`.py` files) of the project.
+    libraries: Option<Vec<String>>,
     features: Option<Vec<String>>,
     cargo_configuration: Option<String>,
     cmake_toolchain: Option<String>,
@@ -313,10 +322,10 @@ fn read_metadata(root: &Path, system: BuildSystem) -> Result<(DeveloperManifest,
                 .or_insert_with(|| Value::Array(Array::new()));
             (json::to_string(&xila), inputs)
         }
-        BuildSystem::Make | BuildSystem::CMake => {
+        BuildSystem::Make | BuildSystem::CMake | BuildSystem::Python => {
             let source = fs::read_to_string(root.join(DEVELOPER_MANIFEST_FILENAME))?;
             let metadata: CMetadata =
-                json::from_str(&source).map_err(|_| invalid("invalid C package build inputs"))?;
+                json::from_str(&source).map_err(|_| invalid("invalid package build inputs"))?;
             (source, metadata.build.unwrap_or_default())
         }
     };
@@ -424,6 +433,87 @@ fn copy_package_file(
     Ok(())
 }
 
+/// Copy the Python files of a library next to the program, where `import` finds them.
+///
+/// The files directly in `executables/` are programs. A module of one file thus becomes a
+/// directory with `__init__.py`, which has the same name for `import`.
+fn stage_library(
+    root: &Path,
+    library: &str,
+    staging: &Path,
+    signing_key: Option<&Path>,
+) -> Result<()> {
+    validate_project_path(library)?;
+    let failure = |message: &str| invalid(&format!("library {library}: {message}"));
+    let file = library.rsplit('/').next().unwrap_or_default();
+    let module = file.strip_suffix(".py");
+    let name = module.unwrap_or(file);
+    if !name.starts_with(|first: char| first.is_ascii_alphabetic() || first == '_')
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        return Err(failure(
+            "`import` cannot load this name. Use letters, digits and `_`, without a digit at \
+             the start",
+        )
+        .into());
+    }
+    let destination = format!("{EXECUTABLES_DIRECTORY}/{name}");
+    if staging.join(&destination).exists() {
+        return Err(failure("another library has the same name").into());
+    }
+    if module.is_some() {
+        let destination = format!("{destination}/__init__.py");
+        return stage_file(root, library, staging, &destination, signing_key);
+    }
+    let mut found = false;
+    let mut directories = vec![library.to_string()];
+    while let Some(directory) = directories.pop() {
+        let entries =
+            fs::read_dir(root.join(&directory)).map_err(|error| failure(&error.to_string()))?;
+        for entry in entries {
+            let entry = entry?;
+            let file = entry.file_name();
+            let file = file
+                .to_str()
+                .ok_or_else(|| failure("a name is not UTF-8"))?;
+            let path = format!("{directory}/{file}");
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                directories.push(path);
+                continue;
+            }
+            if kind.is_symlink() && entry.path().is_dir() {
+                return Err(failure(&format!("{path} is a symbolic link to a directory")).into());
+            }
+            match file.rsplit_once('.') {
+                Some((_, "py")) => {
+                    let inside = &path[library.len()..];
+                    let destination = format!("{destination}{inside}");
+                    stage_file(root, &path, staging, &destination, signing_key)?;
+                    found |= directory == library;
+                }
+                Some((_, "so" | "pyd" | "mpy")) => {
+                    return Err(failure(&format!(
+                        "{path} is compiled, and the interpreter loads only .py files"
+                    ))
+                    .into());
+                }
+                _ => {}
+            }
+        }
+    }
+    if !found {
+        return Err(failure(
+            "it has no .py file of its own. List the directory of each library, for example \
+             libraries/units",
+        )
+        .into());
+    }
+    Ok(())
+}
+
 pub fn build(
     project_directory: &Path,
     output: Option<&Path>,
@@ -437,6 +527,15 @@ pub fn build(
     if let Some(target) = target {
         manifest.target = target.into();
     }
+    let libraries = inputs.libraries.as_deref().unwrap_or_default();
+    let system = match system {
+        _ if manifest.target == PYTHON_TARGET => BuildSystem::Python,
+        BuildSystem::Python => return Err(invalid(NO_PROJECT).into()),
+        _ if !libraries.is_empty() => {
+            return Err(invalid("only a Python project has libraries").into());
+        }
+        system => system,
+    };
     let developer_manifest = encode_developer(&manifest)
         .map_err(|error| manifest_error("invalid project package metadata", error))?;
 
@@ -503,6 +602,9 @@ pub fn build(
     }
     for path in [&executable].into_iter().chain(shortcuts).chain(resources) {
         warn_about_local_paths(&root, &source, path)?;
+    }
+    for library in libraries {
+        stage_library(&root, library, &source, signing_key)?;
     }
 
     let bundle = staging.path().join("package.app");

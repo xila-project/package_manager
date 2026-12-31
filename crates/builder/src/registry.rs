@@ -32,7 +32,7 @@ use xila_package_manifest::{
 };
 use xila_package_verification::{MAX_SIGNATURE_BYTES, Suite, SuitePublicKey};
 
-use crate::{Result, invalid, manifest_error, package_verification_error, require_exact};
+use crate::{Result, invalid, manifest_error, package_verification_error, python, require_exact};
 
 mod download;
 pub use download::download;
@@ -79,6 +79,7 @@ pub fn entry(
     let key = read_public_key(public_key)?;
     let manifest =
         xila_package_reader::verify_signed(&bytes, &key).map_err(package_verification_error)?;
+    python::validate(&manifest)?;
     let location = Archive {
         url: url.into(),
         sha256: sha256_hex(&bytes),
@@ -102,7 +103,7 @@ fn verify_archive(entry: &RegistryEntry, bytes: &[u8]) -> Result<()> {
     entry
         .check_manifest(&manifest)
         .map_err(|_| invalid("registry entry differs from the signed package manifest"))?;
-    Ok(())
+    python::validate(&manifest)
 }
 
 fn read_entry(path: &Path) -> Result<RegistryEntry> {

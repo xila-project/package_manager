@@ -5,9 +5,19 @@
 //! package runs in the Xila virtual machine; any other target is a **native**
 //! package, whose code runs directly on the processor.
 //!
+//! [`PYTHON_TARGET`](crate::PYTHON_TARGET) is not a triple. The interpreter of the
+//! device runs the program, with the trust of native code. It matches only itself.
+//!
 //! The Xila version declared by the package (see [`crate::compatible`]) is
 //! the native application binary interface version: there is no separate
 //! number per target.
+
+/// Whether the programs of a package for `target` are WebAssembly modules, also the ones
+/// that a device does not run. The programs of each other package have the trust of native
+/// code.
+pub fn is_webassembly(target: &str) -> bool {
+    target.starts_with("wasm32-")
+}
 
 /// Whether a package built for `package` runs on a device whose target is
 /// `device`.
@@ -194,12 +204,27 @@ mod tests {
             ("xtensa-esp32-none-elf", "xtensa-esp32s3-none-elf", false),
             ("xtensa-esp32s3-none-elf", "xtensa-esp32s3-none-elf", true),
             ("wasm32-wasip1", "riscv32imac-unknown-none-elf", false),
+            ("micropython", "thumbv7em-none-eabihf", false),
+            ("micropython", "wasm32-wasip1", false),
         ] {
             assert_eq!(
                 target_compatible(package, device),
                 expected,
                 "{package} on {device}"
             );
+        }
+    }
+
+    #[test]
+    fn each_target_that_is_not_webassembly_has_the_trust_of_native_code() {
+        for (target, expected) in [
+            ("wasm32-wasip1", true),
+            ("wasm32-unknown-unknown", true),
+            ("micropython", false),
+            ("wasm32", false),
+            ("thumbv7em-none-eabihf", false),
+        ] {
+            assert_eq!(is_webassembly(target), expected, "{target}");
         }
     }
 }
