@@ -37,12 +37,21 @@ letters or digits, without the period.
 
 A shortcut starts a program of its own bundle. Its `command` is
 `@bundle/<path>`, or `/applications/executables/wasm` with `@bundle/<path>` as
-the first argument. The builder refuses another command.
+the first argument. The builder refuses another command. A shortcut of a Python
+package must start `/applications/executables/python_application` in the same way.
 
 ## Capabilities
 
 A WebAssembly program sees only the directories and devices that `capabilities`
 names. See [Capabilities](capabilities.md).
+
+## Python packages
+
+A package with the target `micropython` has one program, `executables/<name>.py`. Its
+libraries are in directories next to the program, for example
+`executables/units/__init__.py`. It has no service and no capability. The program has the
+rights of native code. See the
+[builder instructions](../crates/builder/README.md#python-projects).
 
 ## Services
 

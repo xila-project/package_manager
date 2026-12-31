@@ -319,7 +319,9 @@ another `format_version`.
 A package's `target` is a Rust target triple, dots included
 (`thumbv8m.main-none-eabihf`). `wasm32-*` packages are WebAssembly and run in
 the virtual machine; the device installer accepts only `wasm32-wasip1`. Every
-other target is native and runs directly on the processor.
+other target is native and runs directly on the processor. One target is not a
+triple: `micropython` marks a Python program, which the interpreter of the device
+runs with the rights of native code.
 
 `compatible` checks the target with
 `xila_package_manifest::target_compatible`, and the Xila version. Equal

@@ -39,3 +39,4 @@ This folder holds the decision records of this repository. Each record is one Ma
 | 0035   | Withdraw a version with a state in the signed index | Accepted | 2026-12-25 |
 | 0036   | Sign with an external program | Proposed | 2026-12-25 |
 | 0037   | Read the registry index as a stream | Accepted | 2026-12-25 |
+| 0046   | Package a Python application with its libraries | Accepted | 2026-12-31 |

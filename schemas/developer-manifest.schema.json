@@ -64,12 +64,12 @@
       }
     },
     "build": {
-      "description": "Optional C project inputs for xila-package build.",
+      "description": "Optional C or Python project inputs for xila-package build.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "artifact": {
-          "description": "Project-relative path of the executable produced by make or CMake. {target} expands to the selected target.",
+          "description": "Project-relative path of the executable produced by make or CMake, or of the Python program. {target} expands to the selected target.",
           "$ref": "#/$defs/relativePath"
         },
         "shortcuts": {
@@ -84,6 +84,14 @@
         "cmake_toolchain": {
           "description": "Project-relative CMake toolchain file. {target} expands to the selected target.",
           "$ref": "#/$defs/relativePath"
+        },
+        "libraries": {
+          "description": "Python libraries of a package with the target micropython: project-relative directories or .py files. The builder copies the .py files next to the program.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/relativePath"
+          }
         },
         "resources": {
           "description": "Project-relative resource paths to copy into the bundle at the same paths.",

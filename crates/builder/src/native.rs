@@ -7,7 +7,9 @@
 
 use std::path::Path;
 
-use xila_package_manifest::{Manifest, XilaVersion, compatible, is_bundle_executable};
+use xila_package_manifest::{
+    Manifest, PYTHON_TARGET, XilaVersion, compatible, is_bundle_executable, is_webassembly,
+};
 
 use crate::{Result, invalid, safe_file};
 
@@ -43,7 +45,8 @@ pub fn validate_bundle(root: &Path, manifest: &Manifest) -> Result<()> {
 /// Check one file of a package: each executable of a native package, and each
 /// other ELF file, such as a library, that is not a resource.
 pub fn validate_file(path: &str, bytes: &[u8], manifest: &Manifest) -> Result<()> {
-    let native = !manifest.target.starts_with("wasm32-")
+    let native = !is_webassembly(&manifest.target)
+        && manifest.target != PYTHON_TARGET
         && is_bundle_executable(path)
         && !path.ends_with(".wasm");
     if path.starts_with(RESOURCES) || !(native || bytes.starts_with(MAGIC)) {

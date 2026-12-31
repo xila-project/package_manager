@@ -13,12 +13,13 @@ use std::{
 use xila_package_bundle::{Inventory, verify_signature};
 use xila_package_manifest::{
     DEVELOPER_FORMAT_VERSION, DEVELOPER_MANIFEST_FILENAME, DEVELOPER_SCHEMA_URL, DeveloperManifest,
-    MANIFEST_PATH, Manifest, SIGNATURE_PATH, XilaVersion, decode_developer, encode_developer,
+    MANIFEST_PATH, Manifest, PYTHON_TARGET, SIGNATURE_PATH, XilaVersion, decode_developer,
+    encode_developer,
 };
 
 use crate::{
     InventoryMode, Result, capability, collect_files, hash_file, invalid, manifest_error, native,
-    pack, safe_file, service,
+    pack, python, safe_file, service,
     shortcut::{self, Shortcut},
 };
 
@@ -115,10 +116,10 @@ pub fn init(options: InitOptions<'_>) -> Result<()> {
     let shortcut = if standalone {
         None
     } else {
-        let default = if target == "wasm32-wasip1" {
-            "executables/main.wasm"
-        } else {
-            "executables/main"
+        let default = match target {
+            "wasm32-wasip1" => "executables/main.wasm",
+            PYTHON_TARGET => "executables/main.py",
+            _ => "executables/main",
         };
         Some(Shortcut::for_executable(
             display_name.unwrap_or(name),
@@ -189,6 +190,7 @@ fn inspect_bundle(root: &Path) -> Result<(Manifest, Vec<u8>, Option<Vec<u8>>)> {
     if actual != declared {
         return Err(invalid("bundle file inventory/hashes differ from runtime manifest").into());
     }
+    python::validate(&manifest)?;
     capability::validate(&manifest)?;
     native::validate_bundle(root, &manifest)?;
     shortcut::validate_bundle(root, &manifest)?;

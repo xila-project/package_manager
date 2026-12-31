@@ -11,20 +11,20 @@ use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use xila_package_manifest::SIGNATURE_PATH;
 
-fn copy_fixture(fixture: &str, output: &Path) {
-    fn copy_tree(source: &Path, destination: &Path) {
-        fs::create_dir_all(destination).unwrap();
-        for entry in fs::read_dir(source).unwrap() {
-            let entry = entry.unwrap();
-            let destination = destination.join(entry.file_name());
-            if entry.file_type().unwrap().is_dir() {
-                copy_tree(&entry.path(), &destination);
-            } else {
-                fs::copy(entry.path(), destination).unwrap();
-            }
+fn copy_tree(source: &Path, destination: &Path) {
+    fs::create_dir_all(destination).unwrap();
+    for entry in fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let destination = destination.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &destination);
+        } else {
+            fs::copy(entry.path(), destination).unwrap();
         }
     }
+}
 
+fn copy_fixture(fixture: &str, output: &Path) {
     copy_tree(
         &Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/project-build")
@@ -115,6 +115,145 @@ fn cargo_builds_and_signs_the_declared_artifact_and_shortcuts() {
         ]
     );
     assert!(!project.join("xila-package.json").exists());
+}
+
+fn copy_python_example(output: &Path) {
+    copy_tree(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/python"),
+        output,
+    );
+}
+
+#[test]
+fn python_packages_and_publishes_an_application_with_its_libraries() {
+    let directory = TempDir::new().unwrap();
+    let path = directory.path();
+    let project = path.join("project");
+    copy_python_example(&project);
+    // A library of one file, and files that the package does not need.
+    fs::write(project.join("libraries/clock.py"), "TICK = 1\n").unwrap();
+    fs::write(project.join("libraries/units/README.md"), "text").unwrap();
+    // Python projects often have a Makefile for other work.
+    fs::write(project.join("Makefile"), "all:\n\tfalse\n").unwrap();
+    let manifest = project.join("xila-package.json");
+    let text = fs::read_to_string(&manifest).unwrap();
+    let library = r#""libraries/units""#;
+    let changed = text.replace(library, &format!(r#"{library}, "libraries/clock.py""#));
+    assert_ne!(text, changed);
+    fs::write(&manifest, changed).unwrap();
+
+    success(package(path, &["key", "generate", "seed", "key"]));
+    success(package(
+        path,
+        &[
+            "build",
+            "project",
+            "--output",
+            "a.xpk",
+            "--signing-key",
+            "seed",
+        ],
+    ));
+    let key = fs::read(path.join("key")).unwrap();
+    let key = xila_package_verification::SuitePublicKey::from_bytes(&key).unwrap();
+    let archive = fs::read(path.join("a.xpk")).unwrap();
+    let manifest = xila_package_reader::verify_signed(&archive, &key).unwrap();
+    assert_eq!(manifest.target, "micropython");
+    let files: Vec<_> = manifest
+        .files
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect();
+    assert_eq!(
+        files,
+        [
+            "executables/clock/__init__.py",
+            "executables/temperature.py",
+            "executables/units/__init__.py",
+            "executables/units/temperature.py",
+            "shortcuts/main.json"
+        ]
+    );
+
+    let url = "https://example.com/a.xpk";
+    success(package(
+        path,
+        &["registry", "entry", "a.xpk", "key", url, "entry.json"],
+    ));
+    success(package(
+        path,
+        &["registry", "verify", "entry.json", "a.xpk"],
+    ));
+}
+
+#[test]
+fn python_refuses_a_library_that_the_interpreter_cannot_load() {
+    let directory = TempDir::new().unwrap();
+    let project = directory.path();
+    copy_python_example(project);
+    fs::create_dir(project.join("libraries/empty")).unwrap();
+    fs::create_dir_all(project.join("other/compiled")).unwrap();
+    fs::write(project.join("other/compiled/fast.so"), "").unwrap();
+    fs::write(project.join("other/units.py"), "").unwrap();
+    let path = project.join("xila-package.json");
+    let text = fs::read_to_string(&path).unwrap();
+    for (from, to, message) in [
+        ("libraries/units", "libraries/empty", "it has no .py file"),
+        ("libraries/units", "libraries", "List the directory of each"),
+        (
+            "libraries/units",
+            "libraries/python-units",
+            "`import` cannot load",
+        ),
+        (
+            r#""libraries/units""#,
+            r#""libraries/units", "other/units.py""#,
+            "another library has the same name",
+        ),
+        ("libraries/units", "other/compiled", "is compiled"),
+        (
+            "libraries/units",
+            "libraries/missing",
+            "library libraries/missing",
+        ),
+        (
+            "libraries/units",
+            "../units",
+            "invalid project-relative path",
+        ),
+        (
+            "micropython",
+            "wasm32-wasip1",
+            "with the target micropython",
+        ),
+    ] {
+        let changed = text.replace(from, to);
+        assert_ne!(changed, text);
+        fs::write(&path, changed).unwrap();
+        let output = package(project, &["build", ".", "--output", "a.xpk"]);
+        assert!(!output.status.success(), "{to}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(message), "{to}: {error}");
+        assert!(!project.join("a.xpk").exists());
+    }
+}
+
+/// The builder does not follow the link, so the package would miss the files behind it.
+#[cfg(unix)]
+#[test]
+fn python_refuses_a_link_to_a_directory_in_a_library() {
+    use std::os::unix::fs::symlink;
+
+    let directory = TempDir::new().unwrap();
+    let project = directory.path();
+    copy_python_example(project);
+    fs::create_dir(project.join("shared")).unwrap();
+    symlink("../../shared", project.join("libraries/units/shared")).unwrap();
+    let output = package(project, &["build", ".", "--output", "a.xpk"]);
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    let expected = "libraries/units/shared is a symbolic link to a directory";
+    assert!(error.contains(expected), "{error}");
 }
 
 #[test]

@@ -70,7 +70,7 @@ pub use trust::{
     signed_message, valid_withdrawal_reason,
 };
 
-pub use target::target_compatible;
+pub use target::{is_webassembly, target_compatible};
 pub use transaction::{
     DOWNLOAD_PREFIX, Operation, PREVIOUS_PREFIX, REMOVING_PREFIX, STAGING_PREFIX,
     TRANSACTION_FORMAT_VERSION, TRANSACTION_SCHEMA_URL, Transaction, decode_transaction,
@@ -97,6 +97,11 @@ pub const SIGNATURE_PATH: &str = ".xila/manifest.sig";
 pub const EXECUTABLES_DIRECTORY: &str = "executables";
 /// The program that runs WebAssembly executables on a device.
 pub const WEBASSEMBLY_RUNNER: &str = "/applications/executables/wasm";
+/// The target of a package whose program is a Python file. [`is_webassembly`] is false for
+/// it, so each rule for native code applies to it.
+pub const PYTHON_TARGET: &str = "micropython";
+/// The program that runs the Python programs of installed packages on a device.
+pub const PYTHON_RUNNER: &str = "/applications/executables/python_application";
 /// Bundle directory that contains launcher shortcut descriptors.
 pub const SHORTCUTS_DIRECTORY: &str = "shortcuts";
 /// Maximum size in bytes of one shortcut descriptor.
@@ -266,16 +271,16 @@ pub fn is_bundle_executable(path: &str) -> bool {
 }
 
 /// Whether a shortcut or a service starts a program of its own bundle: directly,
-/// or as the first argument of the WebAssembly runner. An option before that
-/// argument could give the program more than the manifest does. `bundle` is the
-/// prefix of the files of the bundle, with the final `/`.
+/// or as the first argument of the WebAssembly or the Python runner. An option
+/// before that argument could give the program more than the manifest does.
+/// `bundle` is the prefix of the files of the bundle, with the final `/`.
 pub fn starts_own_program(bundle: &str, program: &str, arguments: &[String]) -> bool {
     let owns = |path: &str| {
         path.strip_prefix(bundle)
             .is_some_and(|path| validate_path(path).is_ok())
     };
     owns(program)
-        || (program == WEBASSEMBLY_RUNNER
+        || (matches!(program, WEBASSEMBLY_RUNNER | PYTHON_RUNNER)
             && arguments.first().is_some_and(|argument| owns(argument)))
 }
 
@@ -619,6 +624,8 @@ mod tests {
         for (expected, program, arguments) in [
             (true, WEBASSEMBLY_RUNNER, vec![guest, "--", "/any"]),
             (true, guest, vec![]),
+            (true, PYTHON_RUNNER, vec!["@bundle/executables/a.py", "any"]),
+            (false, PYTHON_RUNNER, vec!["/users/a/b.py"]),
             (false, WEBASSEMBLY_RUNNER, vec![]),
             (
                 false,

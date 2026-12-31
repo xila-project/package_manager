@@ -4,7 +4,8 @@ use std::{collections::BTreeSet, io::Read, path::Path};
 
 use miniserde::{Deserialize, Serialize, json};
 use xila_package_manifest::{
-    MAX_SHORTCUT_BYTES, Manifest, is_bundle_shortcut, starts_own_program, validate_path,
+    MAX_SHORTCUT_BYTES, Manifest, PYTHON_RUNNER, PYTHON_TARGET, WEBASSEMBLY_RUNNER,
+    is_bundle_shortcut, starts_own_program, validate_path,
 };
 
 use crate::{Result, invalid, safe_file};
@@ -28,17 +29,18 @@ impl Shortcut {
     pub fn for_executable(name: &str, executable: &str, target: &str) -> Result<Self> {
         validate_path(executable).map_err(|_| invalid("invalid shortcut executable path"))?;
         let reference = format!("@bundle/{executable}");
-        let (command, arguments) = if target == "wasm32-wasip1" {
-            ("/applications/executables/wasm".into(), vec![reference])
-        } else {
-            (reference, vec![])
+        let (command, arguments) = match target {
+            "wasm32-wasip1" => (WEBASSEMBLY_RUNNER.into(), vec![reference]),
+            PYTHON_TARGET => (PYTHON_RUNNER.into(), vec![reference]),
+            _ => (reference, vec![]),
         };
         let shortcut = Self {
             schema: Some(SCHEMA.into()),
             name: name.into(),
             command,
             arguments,
-            terminal: false,
+            // A script has no other interface than its standard streams.
+            terminal: target == PYTHON_TARGET,
             icon_string: String::new(),
             icon_color: vec![125, 125, 125],
         };
@@ -87,9 +89,15 @@ impl Shortcut {
         }
         if !starts_own_program("@bundle/", &self.command, &self.arguments) {
             return Err(invalid(
-                "a shortcut must start @bundle/<path>, or the WebAssembly runner with \
+                "a shortcut must start @bundle/<path>, or the WebAssembly or Python runner with \
                  @bundle/<path> as its first argument",
             )
+            .into());
+        }
+        if (self.command == PYTHON_RUNNER) != (manifest.target == PYTHON_TARGET) {
+            return Err(invalid(&format!(
+                "a shortcut of a Python package, and no other shortcut, must start {PYTHON_RUNNER}"
+            ))
             .into());
         }
         Ok(())

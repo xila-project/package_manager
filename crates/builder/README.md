@@ -27,7 +27,8 @@ key pair once with `xila-package key generate <seed> <public-key>`. Omit the
 key to build an unsigned archive with a complete SHA-256 inventory.
 
 The on-device installer accepts `wasm32-wasip1` archives, and native archives
-whose target is compatible with the target of the firmware. Copy the archive to
+whose target is compatible with the target of the firmware. A device with the
+Python interpreter also accepts `micropython` archives. Copy the archive to
 the device. Only root can install it. When the archive is signed, also copy the
 public key and run `sudo package install <archive> --public-key <public-key>` in
 Xila. For an unsigned local development build, run
@@ -144,6 +145,44 @@ For both languages, `--target <triple>` overrides the target in the metadata
 and substitutes `{target}` in the artifact and CMake toolchain paths. The C
 build also receives the triple in the `XILA_PACKAGE_TARGET` environment variable.
 Configure the C build to produce an executable for that target.
+
+### Python projects
+
+Place `xila-package.json` next to the program, set `target` to `micropython` and
+`build.artifact` to the program. The directory [`examples/python`](examples/python) is a
+complete project with one library:
+
+```json
+"target": "micropython",
+"capabilities": [],
+"build": {
+  "artifact": "temperature.py",
+  "shortcuts": ["shortcuts/main.json"],
+  "libraries": ["libraries/units"]
+}
+```
+
+`build.libraries` lists directories and `.py` files of the project. The builder copies the
+`.py` files of each one next to the program, so `import units` finds them. It does not run
+the program and downloads nothing. Keep the libraries in the project at a fixed version, for
+example with `pip install --target libraries <name>==<version>`, and list the ones that the
+program needs. If the license of a library requires its text, add the file to `resources`.
+
+- List the directory of each library, not the directory that holds them. Its name has letters,
+  digits and `_`, and it has at least one `.py` file of its own. The builder refuses two
+  libraries with the same name, and a symbolic link to a directory.
+- The library must work with MicroPython. The builder refuses compiled files (`.so`, `.pyd`,
+  `.mpy`) and ignores each other file.
+- A package has at most 128 files. The path of an installed Python file has at most 127 bytes:
+  `/applications/bundles/<identifier>/executables/<library>/<file>.py`.
+- A shortcut starts `/applications/executables/python_application` with the program as the
+  first argument, and has `"terminal": true`, because a script writes only text.
+- A Python package cannot have a service, because a device runs one script at a time.
+- **A Python program has the rights of native code.** `capabilities` cannot limit it, so the
+  builder refuses them. Use WebAssembly for code from other people.
+
+[Decision 0046](../../documentation/decisions/0046-package-a-python-application-with-its-libraries.md)
+gives the reasons.
 
 ### Checks of native programs
 

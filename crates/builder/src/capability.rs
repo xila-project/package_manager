@@ -3,12 +3,12 @@
 //! A device ignores an optional name that it does not know. The builder refuses
 //! it, because it is more often an error in the name.
 
-use xila_package_manifest::{CAPABILITIES, Manifest, capability::NETWORK_PREFIX};
+use xila_package_manifest::{CAPABILITIES, Manifest, capability::NETWORK_PREFIX, is_webassembly};
 
 use crate::{Result, invalid};
 
 pub fn validate(manifest: &Manifest) -> Result<()> {
-    let webassembly = manifest.target.starts_with("wasm32-");
+    let webassembly = is_webassembly(&manifest.target);
     for entry in &manifest.capabilities {
         let name = entry.strip_suffix('?').unwrap_or(entry);
         if !CAPABILITIES.contains(&name) {

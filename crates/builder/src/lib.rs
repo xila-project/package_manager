@@ -21,6 +21,7 @@ mod key;
 mod native;
 mod presentation;
 mod project;
+mod python;
 mod registry;
 mod remap;
 mod service;
@@ -345,7 +346,7 @@ pub struct CommandLine<'a> {
 /// Subcommands of [`CommandLine`].
 #[derive(Debug, Subcommand)]
 pub enum Command<'a> {
-    /// Build a Cargo or C project and create a verified .xpk archive.
+    /// Build a Cargo, C or Python project and create a verified .xpk archive.
     Build {
         /// Project directory containing Cargo.toml or xila-package.json.
         project_directory: &'a str,
@@ -762,7 +763,8 @@ pub enum BundleOperation<'a> {
         /// Minimum Xila version (major.minor).
         #[arg(long, value_name = "major.minor")]
         xila_version: XilaVersion,
-        /// Bundle-relative executable path (default executables/main.wasm).
+        /// Bundle-relative executable path (default executables/main.wasm, or
+        /// executables/main.py for the target micropython).
         #[arg(long)]
         entrypoint: Option<&'a str>,
         /// Fallback launcher name (default package identifier).

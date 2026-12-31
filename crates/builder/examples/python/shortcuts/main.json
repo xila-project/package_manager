@@ -1,0 +1,9 @@
+{
+  "$schema": "https://raw.githubusercontent.com/xila-project/applications/main/schemas/shell-shortcut.schema.json",
+  "name": "Temperature",
+  "command": "/applications/executables/python_application",
+  "arguments": ["@bundle/executables/temperature.py"],
+  "terminal": true,
+  "icon_string": "T",
+  "icon_color": [214, 92, 53]
+}
